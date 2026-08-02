@@ -336,7 +336,7 @@ func TestComputeBLAKE3_KnownContent(t *testing.T) {
 
 	// Compute expected hash using the library directly
 	h := blake3.New()
-	h.Write(content)
+	_, _ = h.Write(content)
 	expected := fmt.Sprintf("%x", h.Sum(nil))
 
 	if got != expected {
@@ -384,7 +384,7 @@ func TestComputeBLAKE3_LargerFile(t *testing.T) {
 	}
 
 	h := blake3.New()
-	h.Write(content)
+	_, _ = h.Write(content)
 	expected := fmt.Sprintf("%x", h.Sum(nil))
 
 	if got != expected {

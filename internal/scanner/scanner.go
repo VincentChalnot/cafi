@@ -60,6 +60,9 @@ func WalkDirectory(sourceName, root string, gitIgnore *ignore.GitIgnore, verbose
 		if err != nil {
 			return nil
 		}
+		// Normalise to forward slashes so paths are stable across operating
+		// systems and round-trip with the server's SplitPath (foundations §3).
+		relPath = filepath.ToSlash(relPath)
 
 		// Apply ignore rules
 		if gitIgnore != nil && relPath != "." {

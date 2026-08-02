@@ -2,10 +2,18 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 )
 
 //go:embed migrations/*.sql
@@ -21,17 +29,140 @@ func New(pool *pgxpool.Pool) *DB {
 	return &DB{Pool: pool}
 }
 
-// RunMigrations reads and executes all embedded SQL migration files.
-func (d *DB) RunMigrations(ctx context.Context) error {
-	data, err := migrationsFS.ReadFile("migrations/001_initial.sql")
-	if err != nil {
-		return fmt.Errorf("reading migration: %w", err)
+// migrationsDir is the path of embedded goose SQL migrations within the
+// embed.FS. Goose resolves them relative to the SetBaseFS filesystem.
+const migrationsDir = "migrations"
+
+// stdlibDB opens a database/sql connection backed by pgx, reusing the pool's
+// connection config so goose and the application share credentials.
+func (d *DB) stdlibDB() (*sql.DB, error) {
+	if err := goose.SetDialect("postgres"); err != nil {
+		return nil, fmt.Errorf("setting goose dialect: %w", err)
 	}
-	_, err = d.Pool.Exec(ctx, string(data))
+	return stdlib.OpenDB(*d.Pool.Config().ConnConfig), nil
+}
+
+// migrationsFSRoot returns the embedded migrations rooted at their own
+// directory so goose sees the .sql files at the FS root.
+func migrationsFSRoot() (fs.FS, error) {
+	return fs.Sub(migrationsFS, migrationsDir)
+}
+
+// RunMigrations applies all pending embedded migrations via goose.
+func (d *DB) RunMigrations(ctx context.Context) error {
+	return d.Up(ctx)
+}
+
+// newMigrationProvider builds a goose provider over the embedded migrations.
+// The returned cleanup closes the underlying database/sql connection and must
+// be called when the provider is no longer needed.
+func (d *DB) newMigrationProvider() (*goose.Provider, func(), error) {
+	sqlDB, err := d.stdlibDB()
 	if err != nil {
-		return fmt.Errorf("running migration: %w", err)
+		return nil, nil, err
+	}
+	fsys, err := migrationsFSRoot()
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, nil, fmt.Errorf("locating migrations: %w", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, fsys)
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, nil, fmt.Errorf("creating migration provider: %w", err)
+	}
+	return provider, func() { _ = sqlDB.Close() }, nil
+}
+
+// Up applies all pending migrations.
+func (d *DB) Up(ctx context.Context) error {
+	provider, cleanup, err := d.newMigrationProvider()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if _, err := provider.Up(ctx); err != nil {
+		return fmt.Errorf("running migrations: %w", err)
 	}
 	return nil
+}
+
+// Down rolls back the most recently applied migration.
+func (d *DB) Down(ctx context.Context) error {
+	provider, cleanup, err := d.newMigrationProvider()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if _, err := provider.Down(ctx); err != nil {
+		return fmt.Errorf("rolling back migration: %w", err)
+	}
+	return nil
+}
+
+// Status reports applied and pending migrations to stdout.
+func (d *DB) Status(ctx context.Context) error {
+	provider, cleanup, err := d.newMigrationProvider()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	res, err := provider.Status(ctx)
+	if err != nil {
+		return fmt.Errorf("querying migration status: %w", err)
+	}
+	for _, s := range res {
+		fmt.Printf("%-6s %-40s %s\n", stateLabel(s.State), filepath.Base(s.Source.Path), appliedAtStr(s.AppliedAt))
+	}
+	return nil
+}
+
+// appliedAtStr formats the application timestamp for the status report.
+func appliedAtStr(t time.Time) string {
+	if t.IsZero() {
+		return "pending"
+	}
+	return t.Format("2006-01-02 15:04:05")
+}
+
+// stateLabel renders a short label for a migration state.
+func stateLabel(state goose.State) string {
+	switch state {
+	case goose.StateApplied:
+		return "applied"
+	default:
+		return string(state)
+	}
+}
+
+// CreateMigration writes a new, empty goose SQL migration into dir, choosing
+// the next sequential version after the highest existing one. It operates on
+// the real filesystem (a dev-time concern) rather than the embedded FS.
+func CreateMigration(dir, name string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("reading migration dir %q: %w", dir, err)
+	}
+	var maxVersion int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		var v int64
+		if _, err := fmt.Sscanf(e.Name(), "%d_", &v); err != nil {
+			continue
+		}
+		if v > maxVersion {
+			maxVersion = v
+		}
+	}
+	filename := fmt.Sprintf("%05d_%s.sql", maxVersion+1, name)
+	path := filepath.Join(dir, filename)
+	content := "-- +goose Up\n-- +goose StatementBegin\n\n-- +goose StatementEnd\n\n-- +goose Down\n-- +goose StatementBegin\n\n-- +goose StatementEnd\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return "", fmt.Errorf("writing migration %q: %w", path, err)
+	}
+	return path, nil
 }
 
 // --- Users ---
@@ -248,7 +379,7 @@ type TokenInfo struct {
 	Username  string
 	Name      string
 	TokenHash string
-	ExpireAt  string
+	ExpireAt  time.Time
 	SourceIDs []int
 }
 
@@ -266,11 +397,9 @@ func (d *DB) GetAllTokens(ctx context.Context) ([]TokenInfo, error) {
 	var tokens []TokenInfo
 	for rows.Next() {
 		var ti TokenInfo
-		var expireAt any
-		if err := rows.Scan(&ti.ID, &ti.UserID, &ti.Username, &ti.Name, &ti.TokenHash, &expireAt); err != nil {
+		if err := rows.Scan(&ti.ID, &ti.UserID, &ti.Username, &ti.Name, &ti.TokenHash, &ti.ExpireAt); err != nil {
 			return nil, err
 		}
-		ti.ExpireAt = fmt.Sprintf("%v", expireAt)
 		tokens = append(tokens, ti)
 	}
 	if err := rows.Err(); err != nil {
@@ -298,6 +427,43 @@ func (d *DB) GetAllTokens(ctx context.Context) ([]TokenInfo, error) {
 		}
 	}
 	return tokens, nil
+}
+
+// GetTokenByID fetches a single token by id for authentication, including its
+// linked source IDs and expiry. It returns (nil, nil) when the token does not
+// exist so the caller can distinguish "not found" from a real error.
+func (d *DB) GetTokenByID(ctx context.Context, id int) (*TokenInfo, error) {
+	var ti TokenInfo
+	err := d.Pool.QueryRow(ctx,
+		`SELECT t.id, t.user_id, u.username, t.name, t.token_hash, t.expire_at
+		 FROM tokens t
+		 JOIN users u ON t.user_id = u.id
+		 WHERE t.id = $1`, id).
+		Scan(&ti.ID, &ti.UserID, &ti.Username, &ti.Name, &ti.TokenHash, &ti.ExpireAt)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	srcRows, err := d.Pool.Query(ctx,
+		`SELECT source_id FROM token_sources WHERE token_id = $1`, ti.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer srcRows.Close()
+	for srcRows.Next() {
+		var sid int
+		if err := srcRows.Scan(&sid); err != nil {
+			return nil, err
+		}
+		ti.SourceIDs = append(ti.SourceIDs, sid)
+	}
+	if err := srcRows.Err(); err != nil {
+		return nil, err
+	}
+	return &ti, nil
 }
 
 // GetSourceCodeToID returns a map of source code to source ID for the given source IDs.
@@ -370,17 +536,14 @@ func (d *DB) QueryFilePaths(ctx context.Context, sourceIDs []int, likePattern st
 	          JOIN blobs b ON fp.blob_id = b.id
 	          WHERE fp.deleted_at IS NULL`
 	var args []any
-	argIdx := 1
 
 	if len(sourceIDs) > 0 {
-		query += fmt.Sprintf(" AND fp.source_id = ANY($%d)", argIdx)
+		query += fmt.Sprintf(" AND fp.source_id = ANY($%d)", len(args)+1)
 		args = append(args, sourceIDs)
-		argIdx++
 	}
 	if likePattern != "" {
-		query += fmt.Sprintf(" AND (fp.folder || '/' || fp.filename) LIKE $%d", argIdx)
+		query += fmt.Sprintf(" AND (fp.folder || '/' || fp.filename) LIKE $%d", len(args)+1)
 		args = append(args, likePattern)
-		argIdx++
 	}
 	query += " ORDER BY fp.source_id, fp.folder, fp.filename"
 

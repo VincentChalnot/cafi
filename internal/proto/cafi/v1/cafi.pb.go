@@ -353,11 +353,15 @@ func (*EndOfQueue) Descriptor() ([]byte, []int) {
 	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{3}
 }
 
-// EventAck confirms that an event was persisted on the server.
+// EventAck confirms that an event was persisted on the server. source_code
+// identifies the source the acknowledged event belonged to, so the client can
+// mark exactly one local state row instead of guessing across its sources
+// (foundations §5).
 type EventAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Blake3        string                 `protobuf:"bytes,1,opt,name=blake3,proto3" json:"blake3,omitempty"`
 	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	SourceCode    string                 `protobuf:"bytes,3,opt,name=source_code,json=sourceCode,proto3" json:"source_code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -402,6 +406,13 @@ func (x *EventAck) GetBlake3() string {
 func (x *EventAck) GetPath() string {
 	if x != nil {
 		return x.Path
+	}
+	return ""
+}
+
+func (x *EventAck) GetSourceCode() string {
+	if x != nil {
+		return x.SourceCode
 	}
 	return ""
 }
@@ -747,10 +758,12 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"endOfQueueB\t\n" +
 	"\amessage\"\f\n" +
 	"\n" +
-	"EndOfQueue\"6\n" +
+	"EndOfQueue\"W\n" +
 	"\bEventAck\x12\x16\n" +
 	"\x06blake3\x18\x01 \x01(\tR\x06blake3\x12\x12\n" +
-	"\x04path\x18\x02 \x01(\tR\x04path\"\r\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1f\n" +
+	"\vsource_code\x18\x03 \x01(\tR\n" +
+	"sourceCode\"\r\n" +
 	"\vPullRequest\"\x06\n" +
 	"\x04Stop\";\n" +
 	"\tSyncError\x12\x18\n" +

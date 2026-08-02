@@ -1,0 +1,23 @@
+# golangci-lint configuration (v2 schema).
+#
+# Keeps the standard linter set, including errcheck, but excludes a couple of
+# pervasive, deliberate idioms that would otherwise produce noise without
+# catching real bugs:
+#
+#   - Unchecked errors from deferred Close/Rollback: these run on cleanup paths
+#     where there is no useful recovery, and the CLI process is exiting anyway.
+#   - os.Setenv/os.Unsetenv in tests: failures there are programmer errors, not
+#     runtime conditions worth propagating.
+version: "2"
+
+linters:
+  default: standard
+  exclusions:
+    rules:
+      - linters: [errcheck]
+        source: "^\\s*defer .*\\.(Close|Rollback)\\("
+      - linters: [errcheck]
+        source: "\\.(Close|Rollback)\\(\\)\\s*$"
+      - linters: [errcheck]
+        path: _test\.go
+        text: "Error return value of `os\\.(Setenv|Unsetenv)"

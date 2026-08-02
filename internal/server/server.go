@@ -4,10 +4,10 @@ import (
 	"context"
 	"io"
 	"log"
-	"path"
 
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/paths"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -158,8 +158,9 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 		serverMsg := &cafiv1.ServerMessage{
 			Message: &cafiv1.ServerMessage_EventAck{
 				EventAck: &cafiv1.EventAck{
-					Blake3: fe.GetBlake3(),
-					Path:   fe.GetPath(),
+					Blake3:     fe.GetBlake3(),
+					Path:       fe.GetPath(),
+					SourceCode: sourceCode,
 				},
 			},
 		}
@@ -186,12 +187,12 @@ func (s *IndexerServer) handleUpsert(ctx context.Context, sourceID int, fe *cafi
 	if err != nil {
 		return err
 	}
-	folder, filename := path.Split(fe.GetPath())
+	folder, filename := paths.SplitPath(fe.GetPath())
 	return s.DB.UpsertFilePath(ctx, sourceID, folder, filename, blobID, fe.GetMtime())
 }
 
 func (s *IndexerServer) handleDelete(ctx context.Context, sourceID int, fe *cafiv1.FileEvent) error {
-	folder, filename := path.Split(fe.GetPath())
+	folder, filename := paths.SplitPath(fe.GetPath())
 	return s.DB.MarkFileDeleted(ctx, sourceID, folder, filename)
 }
 

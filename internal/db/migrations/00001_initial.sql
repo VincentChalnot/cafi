@@ -1,4 +1,7 @@
--- v1 initial migration (replaces all previous)
+-- +goose Up
+-- +goose StatementBegin
+
+-- v1 baseline schema (replaces all previous layouts)
 
 CREATE TABLE IF NOT EXISTS users (
     id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -39,6 +42,9 @@ CREATE TABLE IF NOT EXISTS blobs (
     first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- NOTE: file_paths uses a composite primary key here. Migration 00002
+-- introduces a surrogate BIGINT id and demotes this tuple to a UNIQUE
+-- constraint (required by ParadeDB's BM25 key_field in Phase 1).
 CREATE TABLE IF NOT EXISTS file_paths (
     source_id INT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
     folder TEXT NOT NULL,
@@ -88,3 +94,25 @@ CREATE TABLE IF NOT EXISTS errors (
     step SMALLINT NOT NULL,
     message TEXT NOT NULL
 );
+
+-- +goose StatementEnd
+
+-- +goose Down
+-- +goose StatementBegin
+
+DROP TABLE IF EXISTS errors;
+DROP TABLE IF EXISTS index_queue;
+DROP TABLE IF EXISTS jobs;
+DROP TABLE IF EXISTS blob_content;
+DROP TABLE IF EXISTS blob_metadata;
+DROP INDEX IF EXISTS idx_file_paths_filename;
+DROP INDEX IF EXISTS idx_file_paths_source_id;
+DROP INDEX IF EXISTS idx_file_paths_blob_id;
+DROP TABLE IF EXISTS file_paths;
+DROP TABLE IF EXISTS blobs;
+DROP TABLE IF EXISTS token_sources;
+DROP TABLE IF EXISTS tokens;
+DROP TABLE IF EXISTS sources;
+DROP TABLE IF EXISTS users;
+
+-- +goose StatementEnd

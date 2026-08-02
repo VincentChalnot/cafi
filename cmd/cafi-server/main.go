@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"fmt"
 	"log"
 	"net"
@@ -19,7 +17,6 @@ import (
 	"github.com/VincentChalnot/cafi/internal/server"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
-	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/grpc"
 )
 
@@ -30,6 +27,7 @@ func main() {
 	rootCmd.AddCommand(userCmd())
 	rootCmd.AddCommand(sourceCmd())
 	rootCmd.AddCommand(tokenCmd())
+	rootCmd.AddCommand(migrateCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -37,7 +35,9 @@ func main() {
 	}
 }
 
-func initDB(ctx context.Context) (*db.DB, *pgxpool.Pool, *config.Config, error) {
+// initDBNoMigrate connects to the database without running migrations, so
+// that the "migrate" subcommands can control migration execution explicitly.
+func initDBNoMigrate(ctx context.Context) (*db.DB, *pgxpool.Pool, *config.Config, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to load config: %w", err)
@@ -48,12 +48,19 @@ func initDB(ctx context.Context) (*db.DB, *pgxpool.Pool, *config.Config, error) 
 		return nil, nil, nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
 
-	database := db.New(pool)
+	return db.New(pool), pool, cfg, nil
+}
+
+// initDB connects to the database and applies all pending migrations.
+func initDB(ctx context.Context) (*db.DB, *pgxpool.Pool, *config.Config, error) {
+	database, pool, cfg, err := initDBNoMigrate(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	if err := database.RunMigrations(ctx); err != nil {
 		pool.Close()
 		return nil, nil, nil, fmt.Errorf("failed to run migrations: %w", err)
 	}
-
 	return database, pool, cfg, nil
 }
 
@@ -377,7 +384,7 @@ func tokenCmd() *cobra.Command {
 				expireAt = "9999-12-31T23:59:59Z"
 			}
 
-			token, hash, err := generateToken()
+			secret, hash, err := auth.GenerateSecret()
 			if err != nil {
 				return fmt.Errorf("failed to generate token: %w", err)
 			}
@@ -387,7 +394,7 @@ func tokenCmd() *cobra.Command {
 				return fmt.Errorf("failed to create token: %w", err)
 			}
 			fmt.Printf("Token %q created (id=%d)\n", args[1], id)
-			fmt.Printf("Token: %s\n", token)
+			fmt.Printf("Token: %s\n", auth.FormatToken(id, secret))
 			return nil
 		},
 	}
@@ -442,16 +449,21 @@ func tokenCmd() *cobra.Command {
 				refreshExpireAt = "9999-12-31T23:59:59Z"
 			}
 
-			token, hash, err := generateToken()
+			secret, hash, err := auth.GenerateSecret()
 			if err != nil {
 				return fmt.Errorf("failed to generate token: %w", err)
+			}
+
+			tokenID, err := database.GetTokenID(ctx, userID, args[1])
+			if err != nil {
+				return fmt.Errorf("failed to resolve token id: %w", err)
 			}
 
 			if err := database.RefreshToken(ctx, userID, args[1], hash, refreshExpireAt); err != nil {
 				return fmt.Errorf("failed to refresh token: %w", err)
 			}
 			fmt.Printf("Token %q refreshed\n", args[1])
-			fmt.Printf("New Token: %s\n", token)
+			fmt.Printf("New Token: %s\n", auth.FormatToken(tokenID, secret))
 			return nil
 		},
 	}
@@ -590,6 +602,77 @@ func tokenCmd() *cobra.Command {
 	return tokenCmd
 }
 
+func migrateCmd() *cobra.Command {
+	migrateCmd := &cobra.Command{
+		Use:   "migrate",
+		Short: "Manage database migrations (goose)",
+	}
+
+	migrateCmd.AddCommand(&cobra.Command{
+		Use:   "up",
+		Short: "Apply all pending migrations",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := context.Background()
+			database, pool, _, err := initDBNoMigrate(ctx)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			return database.Up(ctx)
+		},
+	})
+
+	migrateCmd.AddCommand(&cobra.Command{
+		Use:   "down",
+		Short: "Roll back the most recently applied migration",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := context.Background()
+			database, pool, _, err := initDBNoMigrate(ctx)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			return database.Down(ctx)
+		},
+	})
+
+	migrateCmd.AddCommand(&cobra.Command{
+		Use:   "status",
+		Short: "Show applied and pending migrations",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := context.Background()
+			database, pool, _, err := initDBNoMigrate(ctx)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			return database.Status(ctx)
+		},
+	})
+
+	var migrationsDir string
+	createCmd := &cobra.Command{
+		Use:   "create <name>",
+		Short: "Create a new empty SQL migration in the repo (dev only)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path, err := db.CreateMigration(migrationsDir, args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Created migration: %s\n", path)
+			return nil
+		},
+	}
+	createCmd.Flags().StringVar(&migrationsDir, "dir", "internal/db/migrations", "Directory containing migration files")
+	migrateCmd.AddCommand(createCmd)
+
+	return migrateCmd
+}
+
 func parseStrategy(s string) int {
 	switch s {
 	case "local":
@@ -599,17 +682,4 @@ func parseStrategy(s string) int {
 	default:
 		return 0
 	}
-}
-
-func generateToken() (string, string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", "", err
-	}
-	token := base64.StdEncoding.EncodeToString(b)
-	hash, err := bcrypt.GenerateFromPassword([]byte(token), bcrypt.DefaultCost)
-	if err != nil {
-		return "", "", err
-	}
-	return token, string(hash), nil
 }

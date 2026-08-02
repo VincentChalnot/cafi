@@ -10,10 +10,10 @@ import (
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/db"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
+	dockerclient "github.com/docker/docker/client"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
-	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -23,6 +23,7 @@ func TestSyncFlow(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping integration test in short mode")
 	}
+	skipIfNoDocker(t)
 
 	ctx := context.Background()
 
@@ -66,12 +67,11 @@ func TestSyncFlow(t *testing.T) {
 	if err := database.RunMigrations(ctx); err != nil {
 		t.Fatalf("Failed to run migrations: %v", err)
 	}
-
-	// Create test user, source, and token with a known bcrypt hash
-	const testToken = "tok_test_1234567890"
-	hash, err := bcrypt.GenerateFromPassword([]byte(testToken), bcrypt.MinCost)
+	// Create test user, source, and a machine token in the cafi_<id>_<secret>
+	// wire format. The hash is of the secret alone.
+	secret, hash, err := auth.GenerateSecret()
 	if err != nil {
-		t.Fatalf("Failed to hash token: %v", err)
+		t.Fatalf("Failed to generate token: %v", err)
 	}
 
 	userID, err := database.CreateUser(ctx, "test-user")
@@ -84,10 +84,11 @@ func TestSyncFlow(t *testing.T) {
 		t.Fatalf("Failed to create source: %v", err)
 	}
 
-	tokenID, err := database.CreateToken(ctx, userID, "test-token", string(hash), "9999-12-31T23:59:59Z")
+	tokenID, err := database.CreateToken(ctx, userID, "test-token", hash, "9999-12-31T23:59:59Z")
 	if err != nil {
 		t.Fatalf("Failed to create token: %v", err)
 	}
+	testToken := auth.FormatToken(tokenID, secret)
 
 	if err := database.AddTokenSources(ctx, tokenID, []int{sourceID}); err != nil {
 		t.Fatalf("Failed to add token sources: %v", err)
@@ -167,7 +168,7 @@ func TestSyncFlow(t *testing.T) {
 	if ack == nil {
 		t.Fatal("Expected EventAck, got something else")
 	}
-	if ack.Blake3 != "abc123def456" || ack.Path != "/test/file.txt" {
+	if ack.Blake3 != "abc123def456" || ack.Path != "/test/file.txt" || ack.SourceCode != "test-source" {
 		t.Fatalf("Unexpected ack: %+v", ack)
 	}
 
@@ -225,4 +226,20 @@ func TestSyncFlow(t *testing.T) {
 
 	// Close stream
 	_ = stream.CloseSend()
+}
+
+// skipIfNoDocker skips the test when no Docker daemon is reachable, so that
+// `mise run test` (and CI without Docker) stays green (foundations §7).
+func skipIfNoDocker(t *testing.T) {
+	t.Helper()
+	cli, err := dockerclient.NewClientWithOpts(dockerclient.FromEnv, dockerclient.WithAPIVersionNegotiation())
+	if err != nil {
+		t.Skipf("Docker client unavailable: %v", err)
+	}
+	defer cli.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := cli.Ping(ctx); err != nil {
+		t.Skipf("Docker daemon not reachable, skipping integration test: %v", err)
+	}
 }

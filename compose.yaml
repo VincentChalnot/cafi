@@ -1,6 +1,10 @@
 services:
   paradedb:
-    image: paradedb/paradedb:latest
+    # Pinned to an explicit tag (foundations §7): pg_search index syntax and
+    # tokenizer config have changed across ParadeDB releases, and a silent
+    # `:latest` update would break search without touching a line of code.
+    # 0.22.2 ships pg_search 0.22.2 on PostgreSQL 18.
+    image: paradedb/paradedb:0.22.2-pg18
     environment:
       POSTGRES_USER: cafi
       POSTGRES_PASSWORD: cafi

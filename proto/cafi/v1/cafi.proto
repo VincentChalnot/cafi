@@ -40,10 +40,14 @@ message ClientMessage {
 // EndOfQueue is sent by the client to signal it has no more events for now.
 message EndOfQueue {}
 
-// EventAck confirms that an event was persisted on the server.
+// EventAck confirms that an event was persisted on the server. source_code
+// identifies the source the acknowledged event belonged to, so the client can
+// mark exactly one local state row instead of guessing across its sources
+// (foundations §5).
 message EventAck {
   string blake3 = 1;
   string path = 2;
+  string source_code = 3;
 }
 
 // PullRequest is reserved for v1 and is never emitted in v0.

@@ -1,9 +1,12 @@
 [tools]
-go = "1.25.0"
+go = "1.25.7"
 buf = "latest"
 golangci-lint = "latest"
 "go:google.golang.org/protobuf/cmd/protoc-gen-go" = "latest"
 "go:google.golang.org/grpc/cmd/protoc-gen-go-grpc" = "latest"
+
+[env]
+DATABASE_URL = "postgres://cafi:cafi@localhost:5434/cafi"
 
 [tasks.proto]
 description = "Generate protobuf code using buf"
@@ -20,9 +23,35 @@ CGO_ENABLED=0 go build -o bin/cafi-server ./cmd/cafi-server/
 description = "Run golangci-lint"
 run = "golangci-lint run ./..."
 
+# Short mode: skips container-backed integration tests so it is green on a
+# machine without Docker. Use `mise run test-integration` to opt in.
 [tasks.test]
-description = "Run tests"
+description = "Run unit tests (short mode, no Docker required)"
+run = "CGO_ENABLED=1 go test -short ./..."
+
+[tasks.test-integration]
+description = "Run all tests including Docker-backed integration tests"
 run = "CGO_ENABLED=1 go test ./..."
+
+[tasks.vet]
+description = "Run go vet"
+run = "go vet ./..."
+
+[tasks.migrate-up]
+description = "Apply all pending database migrations"
+run = "go run ./cmd/cafi-server migrate up"
+
+[tasks.migrate-down]
+description = "Roll back the most recently applied migration"
+run = "go run ./cmd/cafi-server migrate down"
+
+[tasks.migrate-status]
+description = "Show applied and pending migrations"
+run = "go run ./cmd/cafi-server migrate status"
+
+[tasks.migrate-create]
+description = "Create a new empty SQL migration (usage: mise run migrate-create -- <name>)"
+run = "go run ./cmd/cafi-server migrate create"
 
 [tasks.docker-build]
 description = "Build Docker image for cafi-server"
@@ -30,6 +59,4 @@ run = "docker build -t cafi-server ."
 
 [tasks.run-server]
 description = "Run cafi-server"
-env.DATABASE_URL = "postgres://cafi:cafi@localhost:5434/cafi"
 run = "go run ./cmd/cafi-server serve"
-

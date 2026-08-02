@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/scanner"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
@@ -112,6 +115,31 @@ func promptInput(prompt string) string {
 	return strings.TrimSpace(text)
 }
 
+// resolveServerAddr parses the server address supplied to "connect". A
+// grpcs:// scheme requests TLS; grpc:// is accepted as plaintext. It returns
+// the dialable address and whether TLS was requested (foundations §9).
+func resolveServerAddr(addr string, tlsFlag bool) (dialAddr string, useTLS bool) {
+	useTLS = tlsFlag
+	switch {
+	case strings.HasPrefix(addr, "grpcs://"):
+		useTLS = true
+		addr = strings.TrimPrefix(addr, "grpcs://")
+	case strings.HasPrefix(addr, "grpc://"):
+		addr = strings.TrimPrefix(addr, "grpc://")
+	}
+	return addr, useTLS
+}
+
+// transportCredentials returns TLS credentials (system roots) when useTLS is
+// true, otherwise insecure credentials. The server itself speaks plaintext;
+// TLS is terminated by a reverse proxy in front of it (foundations §9).
+func transportCredentials(useTLS bool) grpc.DialOption {
+	if useTLS {
+		return grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12}))
+	}
+	return grpc.WithTransportCredentials(insecure.NewCredentials())
+}
+
 func main() {
 	rootCmd := &cobra.Command{
 		Use:   "cafi-client",
@@ -131,6 +159,7 @@ func main() {
 func connectCmd() *cobra.Command {
 	var token string
 	var noRemoteCheck bool
+	var useTLSFlag bool
 
 	cmd := &cobra.Command{
 		Use:     "connect <server>",
@@ -143,6 +172,10 @@ func connectCmd() *cobra.Command {
 				return err
 			}
 			defer db.Close()
+
+			// Resolve the server address: grpcs:// requests TLS, grpc:// is
+			// plaintext, and --tls forces TLS for a bare host:port (foundations §9).
+			dialAddr, useTLS := resolveServerAddr(args[0], useTLSFlag)
 
 			// Check existing config
 			existing, _ := getConfig(db, "server")
@@ -165,10 +198,8 @@ func connectCmd() *cobra.Command {
 			// Verify connectivity unless skipped
 			skipVerify := noRemoteCheck || os.Getenv("CAFI_SKIP_VERIFY") == "1"
 			if !skipVerify {
-				fmt.Printf("Verifying connectivity to %s...\n", args[0])
-				conn, err := grpc.NewClient(args[0],
-					grpc.WithTransportCredentials(insecure.NewCredentials()),
-				)
+				fmt.Printf("Verifying connectivity to %s...\n", dialAddr)
+				conn, err := grpc.NewClient(dialAddr, transportCredentials(useTLS))
 				if err != nil {
 					return fmt.Errorf("failed to connect to server: %w", err)
 				}
@@ -186,18 +217,22 @@ func connectCmd() *cobra.Command {
 				fmt.Println("Connection and token verified.")
 			}
 
-			if err := setConfig(db, "server", args[0]); err != nil {
+			if err := setConfig(db, "server", dialAddr); err != nil {
 				return fmt.Errorf("saving server config: %w", err)
 			}
 			if err := setConfig(db, "token", token); err != nil {
 				return fmt.Errorf("saving token config: %w", err)
 			}
-			fmt.Printf("Connected to %s\n", args[0])
+			if err := setConfig(db, "tls", strconv.FormatBool(useTLS)); err != nil {
+				return fmt.Errorf("saving tls config: %w", err)
+			}
+			fmt.Printf("Connected to %s (TLS: %v)\n", dialAddr, useTLS)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&token, "token", "", "Authentication token")
 	cmd.Flags().BoolVar(&noRemoteCheck, "no-remote-check", false, "Skip server connectivity check")
+	cmd.Flags().BoolVar(&useTLSFlag, "tls", false, "Connect to the server over TLS (grpcs:// also enables this)")
 	return cmd
 }
 
@@ -443,6 +478,8 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 	// Read config
 	serverAddr, _ := getConfig(clientDB, "server")
 	token, _ := getConfig(clientDB, "token")
+	tlsStr, _ := getConfig(clientDB, "tls")
+	useTLS := tlsStr == "true"
 
 	if serverAddr == "" || token == "" {
 		return fmt.Errorf("server connection not configured; run 'cafi-client connect --help'")
@@ -498,9 +535,7 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 	if !dryRun {
 		// Test connection to server
 		fmt.Printf("Testing connection to %s...\n", serverAddr)
-		conn, err := grpc.NewClient(serverAddr,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
+		conn, err := grpc.NewClient(serverAddr, transportCredentials(useTLS))
 		if err != nil {
 			return fmt.Errorf("connecting to server: %w", err)
 		}
@@ -553,13 +588,13 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 				switch msg := resp.Message.(type) {
 				case *cafiv1.ServerMessage_EventAck:
 					acked.Add(1)
+					sourceCode := msg.EventAck.GetSourceCode()
 					path := msg.EventAck.GetPath()
-					// We need to determine which source this ACK belongs to
+					// The server attributes the ACK to a single source, so we mark
+					// exactly one local state row instead of guessing across sources
+					// (foundations §5).
 					mu.Lock()
-					// Try each source - the path should only match one
-					for _, src := range sources {
-						_ = stateDB.MarkSent(src.Code, path)
-					}
+					_ = stateDB.MarkSent(sourceCode, path)
 					mu.Unlock()
 				case *cafiv1.ServerMessage_SyncError:
 					if msg.SyncError.GetFatal() {
