@@ -173,6 +173,11 @@ manual, with a `--older-than` flag.
 
 ## 7. Test and tooling repairs
 
+> **Update (C0).** Integration tests now go through `internal/testdb`: they use
+> `DATABASE_URL` when set (no container, one private schema per test), else a
+> container, and skip without Docker; CI runs them against a ParadeDB service and
+> checks migrations up/down/up. See `docs/testing.md`.
+
 - `internal/server.TestSyncFlow` calls `testcontainers.GenericContainer`, which
   **panics** when no Docker daemon is reachable rather than skipping. Detect
   Docker availability up front and `t.Skip` with a clear message. `mise run test`

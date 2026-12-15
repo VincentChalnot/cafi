@@ -17,6 +17,10 @@ Status: design document. Nothing in this file is implemented yet unless the
 - **Auth** — bearer tokens, bcrypt-hashed, scoped to a set of sources via
   `token_sources`.
 - **Admin CLI** — `cafi-server user|source|token`, `cafi-client connect|source|scan`.
+- **Test infrastructure (milestone C0)** — deterministic fixture generator with
+  an oracle manifest (`docs/fixtures.md`), fake OpenAI-compatible server,
+  integration tests on an external `DATABASE_URL`, multi-target Docker images
+  published to GHCR (`docs/testing.md`, `docs/decisions.md`).
 
 ### Schema that exists but has no code behind it
 
@@ -97,6 +101,11 @@ sources; `sources.path` is stored and forgotten.
 6. **Original file download is a live relay.** The server never serves an
    original from its own storage; it pulls from a client that is online and
    streams through. If no holder is connected, the download is unavailable.
+7. **The client state is portable.** `scan_state` is keyed by source code and
+   relative path and holds no machine identity: copied to another machine that
+   sees the same files at the same path, it makes the next scan a no-op. A scan
+   never reads "cannot see the files" (missing or empty source) as "files
+   deleted". Locked by `cmd/cafi-client/migration_test.go`.
 
 ## 3. Phase map
 
