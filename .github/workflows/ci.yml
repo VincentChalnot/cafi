@@ -115,6 +115,43 @@ jobs:
       - name: Test (all, against the service database)
         run: go test -count=1 ./...
 
+  sist2-fixtures:
+    name: sist2 importer, against fixtures built by the official sist2 image
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
+      DATABASE_URL: postgres://cafi:cafi@localhost:5432/cafi_test?sslmode=disable
+    services:
+      paradedb:
+        image: paradedb/paradedb:0.22.2-pg18
+        env:
+          POSTGRES_USER: cafi
+          POSTGRES_PASSWORD: cafi
+          POSTGRES_DB: cafi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cafi -d cafi_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build the sist2 fixtures with the official image
+        run: scripts/gen-sist2-fixture.sh "$RUNNER_TEMP/sist2-fixtures"
+
+      - name: Test the importers against them
+        env:
+          CAFI_SIST2_FIXTURE_DIR: ${{ runner.temp }}/sist2-fixtures
+        run: go test -count=1 ./internal/importer/...
+
   docker:
     name: Docker images build (cafi-client, cafi-server)
     runs-on: ubuntu-latest

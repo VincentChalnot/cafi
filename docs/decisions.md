@@ -803,7 +803,7 @@ built here (CI builds the server image, not this one).
 
 ## C6 — Embeddings (2026-12-16)
 
-(Numbering continues at D70 from here: D41–D48 are C3's, D60+ C5's.)
+(Numbering continues at D70 from here. After the stack was linearised, C3's importers are D105–D112 and C5's duplicates D113–D119.)
 
 ### D70. The model services have a configuration file of their own
 
@@ -1284,3 +1284,129 @@ under systemd or a container with a restart policy.
   is requeued) but the human measure does not flag.
 - A moved folder is a vanished folder and a new one: its human decision stays on
   the old path.
+
+
+## C3 — Importers (2026-12-16)
+
+(Written as D41–D48 on its own branch; renumbered D105–D112 when the stack was linearised after C9, because C4 already holds D41–D45. Where C5's entries refer to "C3's D41–D48", read D105–D112.)
+
+### D105. Imported data lives in its own tables, attached to blobs only when matched
+
+- **Context.** sist2 and Immich already extracted text, OCR, EXIF, hashes, CLIP
+  vectors and duplicate groups for the files Cafi indexes. Phase 3 will
+  redesign `blob_content`/`blob_metadata` (spec 04 §6); importing into them now
+  would be rewritten there and would lose provenance.
+- **Options.** (a) write into `blob_content` / `blob_metadata`; (b) own tables
+  keyed by an imported record, linked to the blob when matched.
+- **Choice.** (b): `imports` (tool, version, prefix map, report), `imported_files`
+  (external record, status, `blob_id` when matched), `imported_texts`,
+  `imported_metadata`, `immich_clip_embeddings`. Migration `00020` (C1 uses
+  `00003`, C2 `00004`/`00005`; the stack is rebased onto them later, expect a
+  renumbering, and note that goose needs `allowMissing` for a database that
+  applied `00020` before `00003`).
+- **Why.** Provenance and import date stay visible (plan §6 data model); phase 3
+  chooses between imported and extracted content per blob; deleting an import
+  cascades; nothing of Cafi's own data is touched.
+
+### D106. Matching is path + size + mtime, in SQL, with four statuses
+
+- **Choice.** One `UPDATE … FROM file_paths JOIN blobs` on `(source, folder,
+  filename)` classifies every record: `matched` (size and mtime equal),
+  `stale` (path indexed, size or mtime differs, or the tool did not record the
+  size), `orphan` (`not_indexed`, or `deleted` when soft-deleted). `blob_id` is
+  set only for `matched`; details are fetched only for them.
+- **Why.** Plan §3.18 (import only if the file did not change). Equal size and
+  mtime is the only identity available before hashing; the external hash is not
+  comparable (sist2 SHA-1 vs Cafi BLAKE3; Immich `sha1-path` hashes the path).
+  A file modified after the import: its rescan creates a new blob, imported rows
+  stay on the old one (they describe that content), the next import marks the
+  record `stale`: the new blob never inherits (tests in `importer_test.go`,
+  `sist2_test.go`). Limit, accepted: same size and mtime with other content is
+  undetectable.
+- **mtime precision.** Whole seconds: Immich stores sub-second times, the Cafi
+  client records `Unix()`. Immich's `fileModifiedAt` is floored.
+
+### D107. Prefix mapping is a repeatable `--map-prefix FROM=TO`, stored with the import
+
+- **Choice.** Whole-component prefixes, longest `FROM` first, `TO` may be empty;
+  no mapping means "external paths are source-relative"; with mappings, paths
+  outside every `FROM` are counted (`outside_map`) and not stored. The table is
+  saved in `imports.prefix_map`.
+- **Not chosen.** A config file or a database table of mappings: one import
+  command takes one source and a handful of prefixes; the instance keeps them in
+  its scripts. Easy to add later without changing the stored form.
+
+### D108. sist2: pure-Go SQLite driver, two layouts, no Elasticsearch
+
+- **Dependency (reason recorded as required).** `modernc.org/sqlite` v1.58.0
+  (go ≥ 1.25.0, matching this module; newer releases need Go 1.26). The server
+  binary is built `CGO_ENABLED=0` (D5) and the importer runs in it; `mattn/go-sqlite3`
+  (the client's driver) needs CGO. It was already in the module graph (testcontainers).
+- **Layouts.** `sist2 scan` output (`document`, `descriptor` with the version) and
+  `sist2 sqlite-index` output (`document_index`, path/name/extension split). Real
+  dumps from sist2 ≤ 4.0.2 keep the text in the search index; 4.1+ keep it only in
+  the scan index (observed with the official 4.2.3 image), so the importer takes
+  either file and imports text from whichever has it. Missing columns or tables
+  fail with "unsupported sist2 index format".
+- **OCR.** sist2 has no OCR field. Text of `image/*` documents is imported as
+  `ocr` (an image has no other source of text), the rest as `text`. A scanned PDF
+  is indistinguishable from a native one: reported as `text`.
+- **Archive members.** `a.zip#/member` records are skipped and counted
+  (`archive_member`): they have no path of their own. In the search index they are
+  recognised by a segment `.ext#` (a directory named `C#` is not one); in the scan
+  index by `parent IS NOT NULL`.
+- **Version.** Recorded from `descriptor`; a search index records none.
+- **Elasticsearch snapshots** are out of scope: the dump format is SQLite.
+
+### D109. sist2 CI fixture: the official image on the Cafi fixtures, committed small and regenerated in CI
+
+- **Choice.** `scripts/gen-sist2-fixture.sh` (Docker) writes `scan.sist2` and
+  `search.sist2` (sist2 4.2.3, `--checksums --content-size 32768`) from
+  `cafi-fixtures --seed 42` into `internal/importer/sist2/testdata/` (~0.5 MB,
+  committed). CI job `sist2-fixtures` regenerates them and runs the tests with
+  `CAFI_SIST2_FIXTURE_DIR`; a sist2 or fixture change that breaks the contract
+  fails there. Layout of 4.0-era dumps (text in the search index) is covered by a
+  database created in the test from the DDL of that layout.
+- **Not committed:** thumbnails (`--thumbnail-count 0`) and OCR (the test pictures
+  hold no text).
+
+### D110. Immich: read-only, versioned, explicit failure on another schema
+
+- **Target.** v3.4.2, last migration `1792568637987-AddAssetOwnerIdUpdateIdIndex`.
+  The newer v4 line adds migrations (e.g. a CLIP-model one): refused until checked.
+- **Safety.** DSN from `$IMMICH_DB_DSN` only; `default_transaction_read_only=on` on
+  the connection; every query in a `READ ONLY` transaction; the API is only asked
+  `GET /api/server/version` (`--api-url`).
+- **Schema check.** Required columns and types of five tables, then the last
+  migration; mismatch = explicit error naming both versions;
+  `--allow-other-schema` relaxes the migration check only (columns are always checked).
+- **What is imported.** `originalPath`, size (`asset_exif.fileSizeInByte`), mtime
+  (`fileModifiedAt`), checksum (algorithm kept: `immich:sha1-path` marks a hash of
+  the path), `duplicateId`, visible OCR lines (reading order), EXIF row (GPS
+  included, never logged) with type, width, height and duration, CLIP embedding.
+  Trashed assets are skipped and counted. Assets without a size cannot be verified
+  (`stale/unknown_size`).
+- **Fixture.** `scripts/gen-immich-schema.sh` runs Immich's server image on an empty
+  database and extracts the schema of the tables read: built from Immich's
+  migrations, never from a real database.
+
+### D111. CLIP embeddings: own table, `halfvec(512)`, model recorded
+
+- **Choice.** `immich_clip_embeddings(imported_file_id, model, embedding public.halfvec(512))`.
+  The model name is read from Immich's configuration (`system-config`), else its
+  default `ViT-B-32__openai` for 3.4, or `--clip-model`.
+- **Why.** The dimension and the model differ from Cafi's text embeddings (spec 06);
+  halfvec halves the storage (≈ 120 k vectors on the real library). The vector
+  extension is created in `public` by the migration under an advisory lock (two
+  concurrent `CREATE EXTENSION IF NOT EXISTS` collide) and referenced qualified.
+  No ANN index yet: nothing queries it.
+
+### D112. An import is one transaction and replaces the previous one
+
+- **Choice.** Records are staged with `COPY`, matched with one `UPDATE`, details
+  attached in pages of 500 matched files, the previous import of the same
+  (kind, source, label) deleted at the end, all in one transaction: a failure
+  leaves the previous import intact; two labels coexist.
+- **Not incremental.** Re-importing re-reads the origin. Acceptable: the origin is
+  static (a dump, an Immich database), and a re-run is what turns "not scanned
+  yet" orphans into matches once the scan is complete.

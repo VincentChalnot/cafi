@@ -292,3 +292,23 @@ names the paths.
   next slot and the schedule goes on; it stops with its context).
 - `internal/folders`: the maintainer tells when a source was rebuilt (after a
   scheduled rebuild and after a refresh).
+
+## Importer fixtures
+
+The importers (`docs/specs/07-importers.md`) are tested against data the real
+tools produce, never a copy of real data:
+
+- **sist2**: `scripts/gen-sist2-fixture.sh` runs the official `sist2app/sist2`
+  image on the fixtures tree (`cafi-fixtures --seed 42`) and writes
+  `internal/importer/sist2/testdata/{scan,search}.sist2` (committed). The tests
+  generate the same tree, index it in the database and import. The
+  `CAFI_SIST2_FIXTURE_DIR` variable points the tests at freshly generated files
+  (CI does this: job `sist2-fixtures`). If a Go toolchain change alters the
+  encoded fixture files (their sizes), the committed files are stale: records
+  show up `stale` and the tests say to regenerate.
+- **Immich**: `scripts/gen-immich-schema.sh [version]` runs the official Immich
+  server image on an empty database so that its own migrations build the schema,
+  and extracts the tables the importer reads to
+  `internal/importer/immich/testdata/immich-<version>-schema.sql` (committed).
+  Tests load it in their private schema and insert assets that describe the
+  fixtures.

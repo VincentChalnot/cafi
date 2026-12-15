@@ -16,6 +16,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -38,6 +39,14 @@ const ParadeDBImage = "paradedb/paradedb:0.22.2-pg18"
 // Pool returns a pool on an empty, private schema. The test is skipped in
 // short mode, and when neither DATABASE_URL nor a Docker daemon is available.
 func Pool(t testing.TB) *pgxpool.Pool {
+	t.Helper()
+	pool, _ := PoolDSN(t)
+	return pool
+}
+
+// PoolDSN is Pool, and also returns a connection URL on the same private
+// schema (search_path set), for code under test that opens its own connection.
+func PoolDSN(t testing.TB) (*pgxpool.Pool, string) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
@@ -86,7 +95,14 @@ func Pool(t testing.TB) *pgxpool.Pool {
 		}
 		_ = admin.Close(context.Background())
 	})
-	return pool
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parsing database URL: %v", err)
+	}
+	q := u.Query()
+	q.Set("options", "-c search_path="+schema)
+	u.RawQuery = q.Encode()
+	return pool, u.String()
 }
 
 func randomSchema(t testing.TB) string {

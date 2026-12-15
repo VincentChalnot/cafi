@@ -137,6 +137,13 @@ before the expensive machinery lands.
 Phases 3, and then 4/5/6 in any order, follow. Phase 3 defines the processor
 interface that 4 and 5 both build on.
 
+### Imported data (milestone C3)
+
+`cafi-server import sist2|immich` attaches data other tools produced to blobs
+(text, OCR, EXIF, hashes, duplicate groups; CLIP embeddings in their own table).
+Provenance-tagged, in `imports` / `imported_*`, never mixed into Cafi's own
+extraction tables: `specs/07-importers.md`.
+
 ## 4. Scale targets
 
 Design for these numbers; they drive several decisions below.

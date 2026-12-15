@@ -194,6 +194,17 @@ same files at the same path and the next scan sends nothing; if the path
 changes, run `cafi-client source update-path <code> <new path>`
 (see [docs/testing.md](docs/testing.md#the-client-migration-lock)).
 
+## Importing what other tools know
+
+`cafi-server import sist2 <index> --user U --source CODE` and
+`cafi-server import immich --user U --source CODE` (database URL in
+`$IMMICH_DB_DSN`) attach the text, OCR, hashes, EXIF, CLIP embeddings and
+duplicate groups of sist2 and Immich to the blobs Cafi indexed, **only** when
+the source-relative path, size and mtime are identical: a file that changed since
+inherits nothing. Paths are rewritten with `--map-prefix FROM=TO`. Both are
+read-only on their origin, the output is aggregate counts (matched / stale /
+orphan, per first-level folder). See [docs/specs/07-importers.md](docs/specs/07-importers.md).
+
 ## TLS
 
 The server speaks plaintext; terminate TLS at a reverse proxy. The client opts
@@ -254,6 +265,9 @@ token   add|remove|refresh|        Manage tokens and their source links
         add-source|remove-source|
         list
 migrate up|down|status|create      Manage database migrations (goose)
+import  sist2|immich|report         Import text, OCR, EXIF, CLIP embeddings and duplicate groups
+                                   produced by sist2 / Immich onto the indexed files
+                                   (docs/specs/07-importers.md)
 ```
 
 ### `cafi-client`
