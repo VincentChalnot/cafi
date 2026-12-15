@@ -117,6 +117,9 @@ changes, `cafi-client source update-path <code> <new path>` is enough.
 - `scripts/verify-client-migration.sh`: the same with real `cafi-client` and
   `cafi-server` containers, a PostgreSQL and docker volumes.
 
-Known limitation: a *sub*-directory that cannot be read (permissions) is still
-skipped silently by the walk, and its files are then reported deleted. Mount
-the source with the same user/permissions on the new machine.
+An unreadable *sub*-directory (permissions, I/O error) is reported by the walk
+with its error code; what is indexed below it is left exactly as it is (never
+reported deleted), and so is the state of a file that cannot be hashed.
+`cmd/cafi-client/unreadable_test.go` pins it (it needs a non-root user, and is
+skipped as root). The scan logs aggregates only (counts per error code); `-v`
+names the paths.

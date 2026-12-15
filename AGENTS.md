@@ -81,7 +81,9 @@ download is a live relay. Plus:
    (`cmd/cafi-client/migration_test.go`).
 3. **A scan never turns "I cannot see the files" into "the files are gone".** A
    source root that is missing, not a directory, or empty while files are
-   indexed fails the scan without sending deletions.
+   indexed fails the scan without sending deletions; an unreadable
+   sub-directory or file leaves its indexed state untouched. Logs carry
+   aggregates only (counts, error codes), paths appear at `-v`.
 4. **Identity of a file is the BLAKE3 of its full content**; paths are
    normalised (`internal/paths`): forward slashes, no leading or trailing slash,
    `""` for the root.

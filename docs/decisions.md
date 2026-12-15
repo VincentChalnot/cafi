@@ -154,7 +154,7 @@ and constraints between the two "up" states. Data is not part of it (migration
 
 - **Choices.** The test runs the real `runScan` and CLI commands (`source add`,
   `source update-path`) in-process against a recording fake `Indexer`, in the
-  short suite (no Docker, ~10 s: sqlite fsyncs dominate). "Another machine" =
+  short suite (no Docker, ~1 s). "Another machine" =
   state file copied, tree deleted and rebuilt from a copy at the same path (new
   inodes, same mtimes), new server address and token. A *tripwire* file with
   the same size and mtime but different bytes proves nothing is rehashed. A
@@ -164,13 +164,30 @@ and constraints between the two "up" states. Data is not part of it (migration
 - **Result.** The state format already satisfied the contract (relative paths,
   no machine identity); only the guards of D9 had to be added.
 
-### D11. Known limitations left as they are
+### D11. Unreadable sub-directories and files (supersedes the C0 limitation)
 
-- A **sub-directory** the walk cannot read is skipped silently and its files are
-  reported deleted on the next scan. Fixing it needs `WalkDirectory` to return
-  the unreadable prefixes; out of C0's scope, flagged for the maintainer.
-- Each file costs two SQLite commits (upsert, then ack), which makes a 220-file
-  scan take seconds. Batching in a transaction is a later optimisation.
+- **Context.** The first real scan covers a NAS home over read-only NFS, with
+  possibly unreadable sub-directories. The walk used to skip them silently, so
+  their indexed files were reported DELETED on the next scan; a file that could
+  not be hashed aborted the whole scan.
+- **Choices.**
+  - `WalkDirectory` returns a `WalkResult`: the files, and the *unreadable*
+    directories/entries with their error code (errno name: `EACCES`, `EIO`,
+    `ESTALE`…, `ERR` otherwise). An unlistable *root* still fails the scan.
+  - Deletions at or below an unreadable path are dropped (`FilterDeleted`), so
+    their state rows are untouched. `ProcessCandidates` returns the files it
+    could not read instead of failing: no event, state untouched, retried by the
+    next scan.
+  - The empty-source guard (D9) counts only the deletions that would really be
+    sent, so an all-unreadable source does not trip it.
+  - Logs are aggregates: `Unreadable: 3 directories/entries (EACCES 2, EIO 1); 120
+    indexed files below them left untouched`, and the same for files. Paths are
+    printed only with `-v`. Send errors no longer print the path either.
+  - An unreadable path does **not** make the scan exit non-zero (on a real home
+    it will be routine); the summary line is the signal. A skipped *source*
+    still does (D9).
+  - Something that is only visible once per file at scale is not logged per
+    file at info level: the operator sees counts and codes.
 
 ### D12. Client: serialise sends on the gRPC stream
 
@@ -179,3 +196,49 @@ gRPC streams do not support concurrent `Send` (data race). Sends now go through
 a mutex; hashing and state updates are unchanged. The first scan of the
 migration test runs with `--parallelism 4` (run the suite with `-race` to catch
 a regression).
+
+### D13. Scan state writes are batched
+
+- **Context.** Each file cost two SQLite commits (upsert after hashing, mark
+  sent on ack), each an fsync: scans were commit-bound (see numbers below).
+- **Choice.** `scanner.StateWriter`: one goroutine applies queued upserts, acks
+  and deletes in the order queued, in a transaction of up to 1000 operations or
+  500 ms, whichever first; `Flush` before the state is read again and at the end
+  of the scan. The state database now uses one connection (`busy_timeout` 5 s).
+- **Not chosen.** WAL mode: it would put state in `-wal`/`-shm` side files and
+  copying the single SQLite file to another machine (the migration contract)
+  could silently lose recent rows. The rollback journal is kept.
+- **Safety.** A crash loses at most one batch: the missing rows are hashed and
+  sent again by the next scan, and ingestion is idempotent. Order is preserved,
+  so an ack never precedes its upsert.
+
+
+Measured with `BenchmarkScan` (`go test ./cmd/cafi-client -run '^$' -bench Scan
+-benchtime 1x`; a complete first scan against a recording server, parallelism
+4, container filesystem on the host disk, ext4/overlay with real fsyncs):
+
+| Tree | Before (commit per op) | After (batched) |
+|---|---|---|
+| fixtures (220 files, 1.5 MB) | 4.51 s | 0.87 s |
+| synthetic, 5000 small files | 90.5 s (≈ 18 ms/file) | 0.71 s (≈ 0.14 ms/file) |
+
+The migration-lock test dropped from ~12 s to ~1 s. At that rate the state
+writes no longer matter; a real home will be bound by NFS reads and hashing.
+
+### D14. Finding: the `remote` source strategy does not exist yet
+
+`sources.strategy` is written by `cafi-server source add|update` and never read.
+The server never pulls: `PullRequest` in the proto is an empty reserved message
+that is never sent, the client ignores every server message but acks, errors
+and `Stop`, and the session ends at `EndOfQueue`. What is missing and where it
+is specified:
+
+- `specs/04-content-indexation.md` §2 (protocol: `PullRequest` with fields,
+  `CancelPull`, chunks, errors; session lifecycle §2.2 where the server drains
+  its pull queue between `EndOfQueue` and `Stop`; flow control §2.3; hash
+  verification §2.4), §3 (acquisition from `local` sources), §4 (staging store),
+  §6.3 (`index_queue` as the pull queue), §9 (acceptance criteria) — phase 3.
+- `specs/05-artifacts-and-streaming.md` §2–§5 — phase 6: long-lived client
+  daemon session, session registry, live download relay.
+
+No code for either exists; both are scheduled after the API/UI phases.

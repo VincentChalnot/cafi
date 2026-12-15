@@ -214,6 +214,9 @@ scan [--parallelism N] [--dry-run]     Scan all sources and sync to the server
      [--allow-empty]                   (a source that is missing, or empty while files are
                                         indexed, is refused so a missing mount is never read
                                         as "everything deleted")
+                                       (unreadable sub-directories and files are left
+                                        untouched and reported as counts per error code;
+                                        -v prints their paths)
 search                                 (not yet implemented)
 ```
 
