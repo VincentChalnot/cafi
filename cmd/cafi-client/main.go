@@ -580,6 +580,13 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 		var sendErrs atomic.Int64
 		recvDone := make(chan error, 1)
 		var mu sync.Mutex
+		// gRPC streams do not support concurrent Send: serialise the senders.
+		var sendMu sync.Mutex
+		send := func(m *cafiv1.ClientMessage) error {
+			sendMu.Lock()
+			defer sendMu.Unlock()
+			return stream.Send(m)
+		}
 
 		// Receiver goroutine
 		go func() {
@@ -685,7 +692,7 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 							},
 						},
 					}
-					if sendErr := stream.Send(clientMsg); sendErr != nil {
+					if sendErr := send(clientMsg); sendErr != nil {
 						sendErrs.Add(1)
 						log.Printf("Error sending event for %s: %v", c.Path, sendErr)
 					} else if verbose {
@@ -708,7 +715,7 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 							},
 						},
 					}
-					if sendErr := stream.Send(clientMsg); sendErr != nil {
+					if sendErr := send(clientMsg); sendErr != nil {
 						sendErrs.Add(1)
 						log.Printf("Error sending delete for %s: %v", p, sendErr)
 					} else if verbose {

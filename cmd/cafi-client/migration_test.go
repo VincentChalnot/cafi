@@ -31,7 +31,8 @@ func TestMigrationLock(t *testing.T) {
 	stateA := filepath.Join(t.TempDir(), "machine-a", "cafi.db")
 	useMachine(t, stateA, addrA, "token-a")
 	runCLI(t, sourceAddCmd(), source, root)
-	if err := scan(false); err != nil {
+	// Concurrent senders on the stream (the default parallelism).
+	if err := runScan(4, false, false, false, false); err != nil {
 		t.Fatalf("first scan: %v", err)
 	}
 	events := recA.take()
