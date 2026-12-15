@@ -17,6 +17,9 @@ Status: design document. Nothing in this file is implemented yet unless the
 - **Auth** — bearer tokens, bcrypt-hashed, scoped to a set of sources via
   `token_sources`.
 - **Admin CLI** — `cafi-server user|source|token`, `cafi-client connect|source|scan`.
+- **HTTP API and folders (milestone C1)** — JWT-authenticated read API (session,
+  sources, stats, filename search, blobs) and a `folders` table with recursive
+  statistics, derived from the indexed paths (`docs/api.md`).
 - **Test infrastructure (milestone C0)** — deterministic fixture generator with
   an oracle manifest (`docs/fixtures.md`), fake OpenAI-compatible server,
   integration tests on an external `DATABASE_URL`, multi-target Docker images
@@ -107,6 +110,11 @@ sources; `sources.path` is stored and forgotten.
    never reads "cannot see the files" (missing or empty source) as "files
    deleted". Locked by `cmd/cafi-client/migration_test.go`.
 
+8. **Folder statistics are derived data.** `folders` is a pure function of
+   `file_paths` and `blobs`, recomputed per source (`db.RebuildFolders`), never
+   edited and never updated by the ingestion hot path. They may lag a sync by a
+   few seconds; the API says so (`stale`).
+
 ## 3. Phase map
 
 Each phase is independently shippable and leaves the system in a working state.
@@ -114,7 +122,7 @@ Each phase is independently shippable and leaves the system in a working state.
 | Phase | Deliverable | Spec | Blocked by |
 |---|---|---|---|
 | 0 | Foundations: migration tooling, auth fix, schema repairs | `specs/01-foundations.md` | — |
-| 1 | HTTP/JSON API + JWT + metadata search (BM25 on filenames) | `specs/02-web-api.md` | 0 |
+| 1 | HTTP/JSON API + JWT + metadata search (BM25 on filenames) + folder tree (**implemented**, see `api.md`) | `specs/02-web-api.md` | 0 |
 | 2 | Static Web UI v1 — search, browse, blob detail | `specs/03-web-ui.md` | 1 |
 | 3 | Content pull protocol + staging + processor framework | `specs/04-content-indexation.md` | 0 |
 | 4 | Derived artifacts: thumbnails, previews, serving | `specs/05-artifacts-and-streaming.md` | 3 |

@@ -11,6 +11,8 @@
 # cafi-server is a base image: deployments extend it (FROM cafi-server) with
 # the extraction toolchain they need (poppler, tesseract, ffmpeg, ...).
 ARG GO_VERSION=1.25
+# Reported by /api/v1/session; the release workflow passes the tag.
+ARG VERSION=dev
 
 FROM golang:${GO_VERSION}-bookworm AS build-base
 WORKDIR /app
@@ -20,8 +22,9 @@ COPY . .
 
 # The server is pure Go.
 FROM build-base AS build-server
+ARG VERSION
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -o /out/cafi-server ./cmd/cafi-server/
+    CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/VincentChalnot/cafi/internal/httpapi.Version=${VERSION}" -o /out/cafi-server ./cmd/cafi-server/
 
 # The client links go-sqlite3 (its scan state), which needs CGO and glibc: the
 # runtime image must be Debian-based, not scratch/alpine.
@@ -56,6 +59,6 @@ LABEL org.opencontainers.image.source="https://github.com/VincentChalnot/cafi" \
       org.opencontainers.image.title="cafi-server" \
       org.opencontainers.image.description="Cafi indexing server (base image)"
 COPY --from=build-server /out/cafi-server /usr/local/bin/cafi-server
-EXPOSE 50051
+EXPOSE 50051 8080
 ENTRYPOINT ["cafi-server"]
 CMD ["serve"]

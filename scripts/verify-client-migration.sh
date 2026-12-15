@@ -32,13 +32,14 @@ docker build -q --target cafi-server -t "$id-server" . >/dev/null
 echo "== starting PostgreSQL and the server"
 docker network create "$net" >/dev/null
 docker run -d --name "$id-pg" --network "$net" \
-  -e POSTGRES_USER=cafi -e POSTGRES_PASSWORD=cafi -e POSTGRES_DB=cafi postgres:16-alpine >/dev/null
+  -e POSTGRES_USER=cafi -e POSTGRES_PASSWORD=cafi -e POSTGRES_DB=cafi paradedb/paradedb:0.22.2-pg18 >/dev/null
 for _ in $(seq 1 30); do
   docker exec "$id-pg" pg_isready -U cafi -d cafi >/dev/null 2>&1 && break
   sleep 1
 done
 docker run -d --name "$id-server" --network "$net" \
-  -e DATABASE_URL="postgres://cafi:cafi@$id-pg:5432/cafi?sslmode=disable" "$id-server" serve >/dev/null
+  -e DATABASE_URL="postgres://cafi:cafi@$id-pg:5432/cafi?sslmode=disable" \
+  -e CAFI_JWT_SECRET="migration-check-secret-0123456789abcdef" "$id-server" serve >/dev/null
 for _ in $(seq 1 30); do
   docker logs "$id-server" 2>&1 | grep -q "listening on" && break
   sleep 1

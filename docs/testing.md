@@ -6,6 +6,7 @@
 | Everything, including integration tests | `mise run test-integration` (`go test ./...`) | a PostgreSQL: `DATABASE_URL`, or Docker |
 | Migrations up / down / up | part of the integration suite (`internal/db` `TestMigrationsUpDownUp`) | idem |
 | Client migration with real containers | `mise run verify-client-migration` | Docker |
+| HTTP API with real images and `curl` | `mise run smoke-api` | Docker |
 
 CI (`.github/workflows/ci.yml`) runs the short suite, then the full suite
 against a ParadeDB service container (`DATABASE_URL`), and builds both Docker
@@ -20,9 +21,10 @@ Tests that need PostgreSQL call `testdb.Pool(t)` (`internal/testdb`):
 - **`DATABASE_URL` set**: that server is used and **no container is started**.
   This is how the tests run where there is no Docker socket (the `dev`
   container of the instance, CI service containers). Point it at a dedicated
-  test database; the tests only need the right to `CREATE SCHEMA`.
-- **`DATABASE_URL` unset**: a throwaway `postgres:16` container is started
-  (testcontainers). Without a Docker daemon the test is skipped.
+  test database on **ParadeDB** (the schema needs `pg_search`); the tests need
+  the right to `CREATE SCHEMA` and to `CREATE EXTENSION IF NOT EXISTS pg_search`.
+- **`DATABASE_URL` unset**: a throwaway ParadeDB container (the tag pinned in `compose.yaml`) is
+  started (testcontainers). Without a Docker daemon the test is skipped.
 - **Short mode** always skips.
 
 Either way each test gets its own fresh schema (`cafi_test_<random>`, selected
@@ -123,3 +125,21 @@ reported deleted), and so is the state of a file that cannot be hashed.
 `cmd/cafi-client/unreadable_test.go` pins it (it needs a non-root user, and is
 skipped as root). The scan logs aggregates only (counts per error code); `-v`
 names the paths.
+
+## Folders, the HTTP API and the oracle
+
+- `internal/db/folders_test.go`: statistics of a hand-made tree (recursive and
+  direct counts and sizes, MIME distribution, mtime range, markers, parents),
+  stable ids across rebuilds, additions and deletions, per-source independence,
+  and the **backfill** of a database migrated to version 2, populated, then
+  upgraded.
+- `internal/httpapi`: authentication (every endpoint rejects machine tokens;
+  revocation within the 60 s cache), strictness (unknown parameters and fields),
+  search (filters, facets, blob-centric results, typos, windows), folders, rate
+  limit, CORS, other users' data being invisible; `openapi_test.go` checks the
+  OpenAPI document against the routes and against live responses.
+- `cmd/cafi-client/api_acceptance_test.go` (`TestFolderTreeMatchesManifest`): the
+  milestone's acceptance test. Real client → real gRPC server → background
+  folder rebuild → HTTP API, walked from the root and compared, folder by folder,
+  with the fixture manifest (see `docs/decisions.md` D26).
+- `scripts/smoke-api.sh`: the same API with the real images, driven by `curl`.

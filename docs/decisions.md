@@ -243,7 +243,7 @@ is specified:
 
 No code for either exists; both are scheduled after the API/UI phases.
 
-### D15. Scan: parallel hashing, persisted and sent as it goes, with progress
+### D16. Scan: parallel hashing, persisted and sent as it goes, with progress
 
 - **Context.** The first real scan covers a 3.3 TB home over read-only NFS reached
   through Tailscale and Wi-Fi: a single stream reads at about 10-14 MB/s. The scan
@@ -278,3 +278,164 @@ No code for either exists; both are scheduled after the API/UI phases.
   256-directory tree, honours the ignore rules and reports an unlistable directory. The existing scan, migration and unreadable tests pass
   with `-race`.
 
+## C1 — HTTP API and folders (2026-12-15)
+
+### D16. Scope: phase 1 in full, plus folders
+
+C1 delivers specs/02-web-api.md as written (HTTP listener, JWT web tokens with
+revocation and CLI, session/sources/stats/search/blob endpoints, CORS, rate
+limit, structured logs, OpenAPI) and the `folders` table with its tree
+endpoints. The API is scoped to the token's user: sources, folders and blobs of
+other users do not exist for it (404, or 422 `unknown_source` in a filter).
+
+### D17. JWT implemented with the standard library
+
+- **Options.** `golang-jwt/jwt` or a hand-written HS256.
+- **Choice.** Hand-written (`internal/webauth/jwt.go`, ~100 lines). Only HS256
+  is accepted and the header never selects the algorithm; `iss` must be `cafi`;
+  `exp` required, `iat` with a 1-minute leeway; signature compared in constant
+  time. The database record is authoritative for user and scope: a validly signed
+  token whose claims disagree with its `web_tokens` row is refused.
+- **Why.** One algorithm, one issuer, one verifier in the same process: a library
+  would add a dependency and algorithm-agility we explicitly do not want.
+  Tests cover `alg: none`, HS512, tampered payloads, wrong key, expiry.
+- **Revocation.** The verdict on a token is cached 60 s, which is also how often
+  `last_used_at` is written (once per cache period, never per request).
+
+### D18. Folders are derived data, recomputed per source
+
+- **Context.** The classification works on folder nodes with aggregated
+  statistics; ingestion is a stream of one-file events.
+- **Options.** (a) Update every ancestor's counters on each event (depth × writes
+  per file; the root row is a hot spot; counters drift on any bug). (b) Recompute
+  a source's folders with set-based SQL after its sync session.
+- **Choice.** (b). `db.RebuildFolders(source)`: one transaction on a consistent
+  snapshot (REPEATABLE READ) under a per-source advisory lock; direct aggregates
+  per folder, each expanded to all its ancestors (recursive counts, sizes, MIME
+  distribution, mtime range), markers, then an upsert level by level so existing
+  folders **keep their ids**; folders that lost all their files are deleted.
+  Stats cannot drift: they are a pure function of `file_paths` and `blobs`.
+- **When.** A sync session records `sources.index_changed_at` when it ends
+  (however it ends) and schedules the source; a background worker coalesces
+  requests (2 s debounce) and rebuilds. The client never waits for it (the sync
+  session ends with its `Stop` as before). `folders_built_at` is the rebuild
+  transaction's start time, so a change committed during a rebuild leaves the
+  source stale (`index_changed_at > folders_built_at`) and another rebuild is
+  scheduled by that session. API responses expose `stale`/`folders_stale`.
+- **Existence.** A folder exists iff a non-deleted file is somewhere below it;
+  directories that only contain excluded or deleted files have no row.
+- **Cost.** A rebuild rewrites every folder row of the source (tens of thousands
+  for a home directory); set-based, seconds. Incremental maintenance can replace
+  it later behind the same function if rescans of huge trees demand it.
+
+### D19. Backfill of a database populated before folders existed
+
+The real scan runs before C1 is merged, so the migration only *adds* the empty
+tables and columns (`folders`, `sources.folders_built_at`, …) and a rebuild fills
+them:
+
+- `cafi-server serve` detects sources that have paths and `folders_built_at IS NULL`
+  at startup and schedules them (`folders.Maintainer.Backfill`); until done, the
+  folder endpoints answer `409 folders_not_built` instead of pretending the
+  source is empty.
+- `cafi-server folders rebuild [--source CODE]` does it on demand (idempotent, safe
+  with the server up, no restart), and is the way to refresh after a change of
+  the marker table.
+- Tested: a database migrated to version 2, populated, upgraded, detected and
+  rebuilt (`TestBackfillOfAPopulatedDatabase`), and through the API with the
+  fixtures (`TestFolderTreeMatchesManifest`).
+- A data migration in SQL was rejected: the rebuild needs the Go marker table
+  and should be re-runnable.
+
+### D20. Folder API shape
+
+- Folders are addressed by id (`/folders/{id}`, `/children`, `/files`) and
+  resolved from a path with `GET /sources/{code}/folder?path=`: paths in a query
+  parameter avoid slash and escaping traps in URL paths. `GET /folders?q=` finds
+  folders by name; files inside a subtree are searched with `POST /search` and
+  `path_prefix`.
+- Children and files are separate collections (a UI composes them). Orders are
+  explicit and byte-wise (`COLLATE "C"`: upper case sorts before lower case),
+  independent of the database locale; ties are broken by id.
+- No presentational fields: counts, bytes, RFC 3339 timestamps, and nothing else.
+  Unknown parameters are 400.
+- Source `code` is unique per user, not globally, so source codes resolve within
+  the caller's user.
+
+### D21. Project markers: a small default table, recorded per folder
+
+C1 records which markers are directly inside each folder (`folders.markers`),
+from `internal/markers`: ~60 entries covering the ecosystems and creative tools
+of the plan and the fixtures (exact names, extensions, directory names; weak
+markers flagged). It deliberately gives no verdict: priorities, nesting, the
+"`.tex` with `.bib`" and "`.blend` with assets" rules belong to C2, which extends
+this table. Stored as the matching keys (a file name, or a directory name plus
+`/`), resolved to type/category at read time.
+
+**Finding for C2: excluded markers are invisible.** With the default exclusions
+(`.git/` contents, `node_modules/`…), a `.git` directory has no indexed file, so
+no folder and no marker; the manifest's monorepo has `.git/` as its only marker.
+C2 must keep such markers, e.g. by excluding `.git/*` but keeping `.git/HEAD`
+(gitignore negation), or by having the client report marker directories. The
+acceptance test only requires projects with at least one non-excluded marker.
+
+### D22. Search on `pg_search`
+
+- Index on `file_paths (id, filename, folder)` with the `pdb.source_code`
+  tokenizer (splits on punctuation, `_`, `-`, camelCase) and `ascii_folding`
+  (`impots` finds `Impôts`), key field `id`.
+- A query is split into terms (letters and digits, lower-cased, at most 10);
+  each term must match the filename **or** the folder (`pdb.match`), terms are
+  ANDed, and user input never reaches the query parser (no syntax errors from
+  `:` or `"`). With no hit, one retry allows one typo in words of ≥ 4 letters,
+  never in numbers (so `2025` never matches `2024`).
+- Blob-centric: `DISTINCT ON (blob_id)` keeps the best path, then the page's
+  paths come from a second query (capped at 5, true `path_count`).
+- Counting is capped at 10 001 rows (`total_is_estimate` = lower bound); facets
+  run over the 1 000 best blobs (`facets_approximate`); the three facets of the
+  spec are implemented. Every search runs in a read-only transaction with
+  `SET LOCAL statement_timeout` (10 s).
+- Not done: highlights (`highlights` is always empty), ngram partial-word
+  matching.
+
+### D23. ParadeDB is now required
+
+The migration runs `CREATE EXTENSION IF NOT EXISTS pg_search` and builds the
+BM25 index, so plain PostgreSQL no longer works (README says so). `testdb` now
+starts the pinned ParadeDB image (`paradedb/paradedb:0.22.2-pg18`, same tag as
+`compose.yaml` and CI) and creates the extension under an advisory lock (test
+packages run in parallel). The migration's `Down` leaves the extension: it belongs
+to the database. Migration 00003 also adds the filter indexes of spec 02 §5.2
+(`text_pattern_ops` on `blobs.mime_type` and `file_paths.folder` so prefix `LIKE`
+can use them).
+
+### D24. `serve` refuses to start without `CAFI_JWT_SECRET`
+
+As the spec says; the other admin commands (`user`, `source`, `token`, `migrate`,
+`folders`) do not need it, `webtoken create` does. This is a behaviour change for
+existing deployments: `compose.yaml`, `mise.toml` (dev value) and the verification
+scripts now set it. `HTTP_PORT` (8080) and `HTTP_CORS_ORIGINS` as specified;
+`CAFI_LOG_LEVEL` added for the HTTP access log (`log/slog`, text, stderr; the
+gRPC side keeps `log.Printf`).
+
+### D25. The OpenAPI document is tested, not just written
+
+`api/openapi.yaml` is hand-written (spec 03 wants it as a contract artifact). Two
+tests keep it honest: its operations equal the server's route table
+(`Server.Routes`), and live responses from every endpoint, errors included,
+validate against its schemas. `gopkg.in/yaml.v3` (already in the module graph)
+became a direct dependency for that.
+
+### D26. How C1 is verified against the oracle
+
+`TestFolderTreeMatchesManifest` runs the real client (with the exclusion
+patterns of `fixtures.ExclusionPatterns()` as its ignore file) against the real
+gRPC server, waits for the background rebuild, then walks the tree through the
+HTTP API from the root and compares each folder with the manifest: counts, sizes,
+MIME distribution, mtime range, sub-folders (and their order), direct files with
+hash/size/type/mtime, markers (recomputed from the manifest with the same table),
+no markers on thematic blocks, a marker on every project that has a non-excluded
+one; excluded directories answer 404. It then edits a file (only its ancestors
+change), wipes the folders (409 `folders_not_built`) and backfills.
+Note the gitignore trap it found: `#recycle/` is a comment, the pattern must be
+`\#recycle/`.
