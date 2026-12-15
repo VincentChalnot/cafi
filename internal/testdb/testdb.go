@@ -30,6 +30,11 @@ import (
 // EnvURL is the environment variable naming an externally provided database.
 const EnvURL = "DATABASE_URL"
 
+// ParadeDBImage is the image of the throwaway container: the schema needs
+// pg_search (BM25 filename search), so plain PostgreSQL is not enough. Same
+// pinned tag as compose.yaml and CI.
+const ParadeDBImage = "paradedb/paradedb:0.22.2-pg18"
+
 // Pool returns a pool on an empty, private schema. The test is skipped in
 // short mode, and when neither DATABASE_URL nor a Docker daemon is available.
 func Pool(t testing.TB) *pgxpool.Pool {
@@ -49,6 +54,16 @@ func Pool(t testing.TB) *pgxpool.Pool {
 	admin, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connecting to the test database: %v", err)
+	}
+	// The extension belongs to the database, not to a schema; packages test in
+	// parallel, so create it under a lock (CREATE EXTENSION IF NOT EXISTS races).
+	if _, err := admin.Exec(ctx, "SELECT pg_advisory_lock(43434649)"); err == nil {
+		_, extErr := admin.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS pg_search")
+		_, _ = admin.Exec(ctx, "SELECT pg_advisory_unlock(43434649)")
+		if extErr != nil {
+			_ = admin.Close(ctx)
+			t.Fatalf("the test database needs the pg_search extension (use the ParadeDB image): %v", extErr)
+		}
 	}
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		_ = admin.Close(ctx)
@@ -88,7 +103,7 @@ func startContainer(t testing.TB) string {
 	ctx := context.Background()
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "postgres:16",
+			Image:        ParadeDBImage,
 			ExposedPorts: []string{"5432/tcp"},
 			Env: map[string]string{
 				"POSTGRES_USER":     "test",
@@ -96,7 +111,7 @@ func startContainer(t testing.TB) string {
 				"POSTGRES_DB":       "test",
 			},
 			WaitingFor: wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(60 * time.Second),
+				WithOccurrence(2).WithStartupTimeout(180 * time.Second),
 		},
 		Started: true,
 	})

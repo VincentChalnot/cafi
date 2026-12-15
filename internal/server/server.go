@@ -18,6 +18,14 @@ type IndexerServer struct {
 	cafiv1.UnimplementedIndexerServer
 	DB      *db.DB
 	Verbose bool
+	// Folders, when set, is told which sources a sync session changed so that
+	// their folder statistics are recomputed.
+	Folders FolderScheduler
+}
+
+// FolderScheduler asks for the folders of a source to be recomputed.
+type FolderScheduler interface {
+	Schedule(sourceID int)
 }
 
 // NewIndexerServer creates a new IndexerServer with the given database.
@@ -58,6 +66,14 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 		return sendFatalSyncError(stream, "source_code not accessible via this token")
 	}
 	log.Printf("Sync started: source=%s version=%s", hsSourceCode, hs.GetClientVersion())
+	if err := s.DB.TouchSourceSeen(ctx, sourceMap[hsSourceCode]); err != nil {
+		log.Printf("Recording handshake of source %s: %v", hsSourceCode, err)
+	}
+
+	// Sources whose paths this session changed: their folders are stale once
+	// the session is over, however it ends.
+	changed := map[int]bool{}
+	defer func() { s.sessionEnded(changed) }()
 
 	// Process file events
 	for {
@@ -154,6 +170,8 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 			continue
 		}
 
+		changed[sourceID] = true
+
 		// Send ACK
 		serverMsg := &cafiv1.ServerMessage{
 			Message: &cafiv1.ServerMessage_EventAck{
@@ -169,6 +187,19 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 		}
 		if s.Verbose {
 			log.Printf("Sent: %v", serverMsg)
+		}
+	}
+}
+
+// sessionEnded records the sources a session changed and schedules their
+// folders. It runs after the stream is over, with its own context.
+func (s *IndexerServer) sessionEnded(changed map[int]bool) {
+	for id := range changed {
+		if err := s.DB.MarkIndexChanged(context.Background(), id); err != nil {
+			log.Printf("Recording index change of source %d: %v", id, err)
+		}
+		if s.Folders != nil {
+			s.Folders.Schedule(id)
 		}
 	}
 }
