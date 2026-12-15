@@ -448,3 +448,48 @@ func TestDetectMIME_NonexistentFile(t *testing.T) {
 		t.Error("expected error for nonexistent file, got nil")
 	}
 }
+
+// An unusable root must fail loudly: an empty result would make every indexed
+// file of the source look deleted.
+func TestWalkDirectory_UnusableRoot(t *testing.T) {
+	tmp := t.TempDir()
+	file := filepath.Join(tmp, "plain.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(tmp, "dangling")
+	if err := os.Symlink(filepath.Join(tmp, "nowhere"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	for name, root := range map[string]string{
+		"missing":  filepath.Join(tmp, "nowhere"),
+		"file":     file,
+		"dangling": dangling,
+	} {
+		if files, err := WalkDirectory("test", root, nil, false); err == nil {
+			t.Errorf("%s root: no error (files: %v)", name, files)
+		}
+	}
+}
+
+func TestWalkDirectory_SymlinkRootIsFollowed(t *testing.T) {
+	tmp := t.TempDir()
+	real := filepath.Join(tmp, "real")
+	if err := os.MkdirAll(filepath.Join(real, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "sub", "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	found, err := WalkDirectory("test", link, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := found["sub/a.txt"]; len(found) != 1 || !ok {
+		t.Errorf("found %v, want only sub/a.txt", found)
+	}
+}

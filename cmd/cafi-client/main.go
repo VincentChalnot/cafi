@@ -49,8 +49,12 @@ func clientDBPath() string {
 	return filepath.Join(xdgDataDir(), "cafi.db")
 }
 
-// ignoreFilePath returns the path to the blocklist file.
+// ignoreFilePath returns the path to the blocklist file. CAFI_IGNORE_FILE
+// overrides the XDG location (containers have no meaningful home directory).
 func ignoreFilePath() string {
+	if v := os.Getenv("CAFI_IGNORE_FILE"); v != "" {
+		return v
+	}
 	return filepath.Join(xdgConfigDir(), "ignore.txt")
 }
 
@@ -440,19 +444,21 @@ func scanCmd() *cobra.Command {
 	var parallelism int
 	var dryRun bool
 	var resetState bool
+	var allowEmpty bool
 	var verbose bool
 
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Scan all configured sources and sync to server",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runScan(parallelism, dryRun, resetState, verbose)
+			return runScan(parallelism, dryRun, resetState, verbose, allowEmpty)
 		},
 	}
 	cmd.Flags().IntVar(&parallelism, "parallelism", 4, "Number of concurrent event sends")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Scan only, do not connect to server or modify state")
 	cmd.Flags().BoolVar(&resetState, "reset-state", false, "Clear scan_state before scanning")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Display every path scanned")
+	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a source that is now empty although files were indexed (otherwise it is refused: the volume is probably not mounted)")
 	return cmd
 }
 
@@ -468,7 +474,7 @@ func searchCmd() *cobra.Command {
 	return cmd
 }
 
-func runScan(parallelism int, dryRun, resetState, verbose bool) error {
+func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) error {
 	clientDB, err := openClientDB()
 	if err != nil {
 		return err
@@ -530,6 +536,7 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 	}
 	defer stateDB.Close()
 
+	var failed []string // sources left untouched because they could not be scanned safely
 	start := time.Now()
 
 	if !dryRun {
@@ -621,6 +628,7 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 			currentFiles, err := scanner.WalkDirectory(src.Code, src.Path, gitIgnore, verbose)
 			if err != nil {
 				log.Printf("Error walking %s: %v", src.Path, err)
+				failed = append(failed, src.Code)
 				continue
 			}
 
@@ -632,6 +640,11 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 				return fmt.Errorf("reading state for %s: %w", src.Code, err)
 			}
 
+			if err := guardEmptyScan(src.Code, currentFiles, stateEntries, allowEmpty); err != nil {
+				log.Print(err)
+				failed = append(failed, src.Code)
+				continue
+			}
 			candidates, deleted := scanner.DetectChanges(currentFiles, stateEntries)
 
 			if err := scanner.ProcessCandidates(src.Path, candidates); err != nil {
@@ -752,6 +765,9 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 		fmt.Printf("ACKed:        %d / %d\n", acked.Load(), totalCandidates+totalDeleted)
 		fmt.Printf("Send errors:  %d\n", sendErrs.Load())
 		fmt.Printf("Duration:     %.1fs\n", time.Since(start).Seconds())
+		if len(failed) > 0 {
+			return fmt.Errorf("%d source(s) could not be scanned and were left untouched: %s", len(failed), strings.Join(failed, ", "))
+		}
 	} else {
 		// Dry run mode
 		for _, src := range sources {
@@ -760,6 +776,7 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 			currentFiles, err := scanner.WalkDirectory(src.Code, src.Path, gitIgnore, verbose)
 			if err != nil {
 				log.Printf("Error walking %s: %v", src.Path, err)
+				failed = append(failed, src.Code)
 				continue
 			}
 
@@ -770,6 +787,11 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 				return fmt.Errorf("reading state for %s: %w", src.Code, err)
 			}
 
+			if err := guardEmptyScan(src.Code, currentFiles, stateEntries, allowEmpty); err != nil {
+				log.Print(err)
+				failed = append(failed, src.Code)
+				continue
+			}
 			candidates, deleted := scanner.DetectChanges(currentFiles, stateEntries)
 			if err := scanner.ProcessCandidates(src.Path, candidates); err != nil {
 				return fmt.Errorf("processing candidates for %s: %w", src.Code, err)
@@ -785,6 +807,21 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 			}
 		}
 		fmt.Printf("\nDuration: %.1fs\n", time.Since(start).Seconds())
+		if len(failed) > 0 {
+			return fmt.Errorf("%d source(s) could not be scanned: %s", len(failed), strings.Join(failed, ", "))
+		}
+	}
+	return nil
+}
+
+// guardEmptyScan refuses to treat a source as entirely deleted. A source that
+// walks to zero files while the scan state lists some is almost always a
+// volume that is not mounted (or mounted at the wrong path), not a user who
+// deleted everything: acting on it would tell the server that every file is
+// gone and make the next scan rehash them all.
+func guardEmptyScan(code string, current map[string]scanner.FileStat, state map[string]*scanner.StateEntry, allowEmpty bool) error {
+	if len(current) == 0 && len(state) > 0 && !allowEmpty {
+		return fmt.Errorf("source %q is empty but %d files are indexed: is its volume mounted at the registered path? refusing to mark them deleted (use --allow-empty to override)", code, len(state))
 	}
 	return nil
 }

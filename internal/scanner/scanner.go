@@ -49,9 +49,23 @@ type ScanResult struct {
 
 // WalkDirectory performs Step 1: recursive stat pass.
 // Returns a map of relative file paths to their FileStat.
+//
+// A root that cannot be read (missing, not a directory, dangling symlink) is
+// an error: silently returning no files would make every indexed file look
+// deleted. A root that is a symlink to a directory is followed.
 func WalkDirectory(sourceName, root string, gitIgnore *ignore.GitIgnore, verbose bool) (map[string]FileStat, error) {
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("source root %s: %w", root, err)
+	}
+	root = resolved
+	if info, err := os.Stat(root); err != nil {
+		return nil, fmt.Errorf("source root %s: %w", root, err)
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("source root %s is not a directory", root)
+	}
 	files := make(map[string]FileStat)
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil // skip files we can't stat
 		}
