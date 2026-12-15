@@ -27,31 +27,33 @@ func HashFile(path string) (blake3Hex, mime string, err error) {
 	}
 	defer f.Close()
 
-	buf := make([]byte, hashBufSize)
 	hasher := blake3.New()
-	first := true
-	for {
-		n, rerr := f.Read(buf)
-		if n > 0 {
-			if first {
-				head := buf[:n]
-				if len(head) > 512 {
-					head = head[:512]
-				}
-				mime = http.DetectContentType(head)
-			}
-			first = false
-			_, _ = hasher.Write(buf[:n])
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return "", "", fmt.Errorf("hashing file %s: %w", path, rerr)
-		}
+
+	// Sniff the MIME type from the first 512 bytes, like DetectMIME. A single
+	// Read may return fewer bytes than the file has (short reads on network
+	// filesystems), which would change the sniffed type: use ReadFull.
+	head := make([]byte, 512)
+	n, err := io.ReadFull(f, head)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", "", fmt.Errorf("reading file %s: %w", path, err)
 	}
-	if first { // empty file
-		mime = http.DetectContentType(nil)
+	mime = http.DetectContentType(head[:n])
+	_, _ = hasher.Write(head[:n])
+
+	if err == nil { // more than 512 bytes: hash the rest
+		buf := make([]byte, hashBufSize)
+		for {
+			m, rerr := f.Read(buf)
+			if m > 0 {
+				_, _ = hasher.Write(buf[:m])
+			}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				return "", "", fmt.Errorf("hashing file %s: %w", path, rerr)
+			}
+		}
 	}
 	return fmt.Sprintf("%x", hasher.Sum(nil)), mime, nil
 }

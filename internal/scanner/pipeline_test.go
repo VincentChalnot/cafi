@@ -149,3 +149,22 @@ func TestWalkDirectory_ParallelTree(t *testing.T) {
 		t.Errorf("unreadable: %+v", res.Unreadable)
 	}
 }
+
+// A reader that returns short reads (as NFS can) must not change the sniffed MIME type.
+func TestHashFile_MimeIndependentOfShortReads(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "doc.pdf")
+	data := append([]byte("%PDF-1.7\n"), bytes.Repeat([]byte("x"), 4096)...)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := DetectMIME(path)
+	got, mime, err := HashFile(path)
+	if err != nil || mime != want || mime != "application/pdf" {
+		t.Fatalf("mime %q (want %q), err %v", mime, want, err)
+	}
+	wantHash, _ := ComputeBLAKE3(path)
+	if got != wantHash {
+		t.Error("hash differs")
+	}
+}
