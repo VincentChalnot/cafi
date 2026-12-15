@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"testing"
@@ -311,4 +313,13 @@ func keys(m map[string]Folder) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func writeMarkers(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "markers.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

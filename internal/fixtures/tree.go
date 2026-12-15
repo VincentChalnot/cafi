@@ -20,6 +20,18 @@ func (b *builder) buildAll() {
 
 func (b *builder) exclude(rel string) { b.dir(rel, DirLabel{Excluded: true}) }
 
+// gitHeadOnly applies the instance's exclusion of git internals: of a .git
+// directory only HEAD is indexed (the client stores files, not directories, so
+// HEAD is what makes the .git marker visible); everything else is excluded.
+func (b *builder) gitHeadOnly(gitDir string) {
+	for p, f := range b.files {
+		if strings.HasPrefix(p, gitDir+"/") && p != gitDir+"/HEAD" {
+			f.Excluded = true
+		}
+	}
+	b.exclude(gitDir + "/refs")
+}
+
 const (
 	themeCode  = "Développement logiciel"
 	themeVideo = "Montage vidéo"
@@ -44,7 +56,7 @@ func (b *builder) buildCodeProjects() {
 			"node_modules/left-pad/package.json", "node_modules/left-pad/index.js",
 		},
 	})
-	b.exclude("Projets/site-vitrine/.git")
+	b.gitHeadOnly("Projets/site-vitrine/.git")
 	b.exclude("Projets/site-vitrine/node_modules")
 	// Nested projects: the topmost one wins, these are only noted.
 	b.project(projSpec{
@@ -118,7 +130,7 @@ func (b *builder) buildCodeProjects() {
 		markers: []string{".git/"},
 		files:   []string{".git/HEAD", ".git/config", "README.md", "docs/architecture.md"},
 	})
-	b.exclude("Projets/monorepo-entreprise/.git")
+	b.gitHeadOnly("Projets/monorepo-entreprise/.git")
 	b.project(projSpec{
 		path: "Projets/monorepo-entreprise/services/auth", typ: "go", category: CategoryCode,
 		markers: []string{"go.mod"}, files: []string{"main.go", "token.go"},

@@ -16,6 +16,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/folders"
+	"github.com/VincentChalnot/cafi/internal/markers"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"github.com/VincentChalnot/cafi/internal/server"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,7 +55,14 @@ func initDBNoMigrate(ctx context.Context) (*db.DB, *pgxpool.Pool, *config.Config
 		return nil, nil, nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
 
-	return db.New(pool), pool, cfg, nil
+	set, err := markers.Load(cfg.MarkersFile)
+	if err != nil {
+		pool.Close()
+		return nil, nil, nil, fmt.Errorf("failed to load the project markers: %w", err)
+	}
+	database := db.New(pool)
+	database.Markers = set
+	return database, pool, cfg, nil
 }
 
 // initDB connects to the database and applies all pending migrations.

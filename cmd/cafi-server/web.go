@@ -13,6 +13,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/httpapi"
+	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/VincentChalnot/cafi/internal/webauth"
 	"github.com/spf13/cobra"
 )
@@ -34,6 +35,7 @@ func newHTTPServer(cfg *config.Config, database *db.DB) (*http.Server, error) {
 	}
 	api := httpapi.New(httpapi.Config{
 		DB: database, Verifier: verifier, Logger: newLogger(cfg.LogLevel), CORSOrigins: cfg.CORSOrigins,
+		Markers: markerSet(database),
 	})
 	return &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -224,4 +226,13 @@ server is up.`,
 	rebuild.Flags().StringVar(&source, "source", "", "Only the source with this code")
 	c.AddCommand(rebuild)
 	return c
+}
+
+// markerSet is the marker table the folders are computed with (the default one
+// when the database handle does not carry one).
+func markerSet(database *db.DB) *markers.Set {
+	if database == nil || database.Markers == nil {
+		return markers.Default()
+	}
+	return database.Markers
 }

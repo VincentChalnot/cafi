@@ -1,0 +1,111 @@
+# Default project markers.
+#
+# A rule says: a folder that directly contains one of `names` (file names),
+# `exts` (file extensions), `dirs` (sub-directory names) or `dir_exts`
+# (sub-directory extensions, e.g. macOS packages) looks like the root of a
+# project of the given `type`. Matching is case-insensitive.
+#
+#   priority  breaks ties when a folder matches several types (the highest wins:
+#             an ecosystem manifest beats a Dockerfile, a git directory beats
+#             nothing)
+#   weak      the marker alone is a poor hint (a lone Makefile): the project is
+#             reported with low confidence and left for review
+#   requires  the rule only applies if the folder ALSO has one of these: files by
+#             name or extension, directories by name, or any sub-directory
+#             (any_subdir). Used for "a .blend with assets", "a .tex with a .bib".
+#
+# Extend or override this table with a file named by CAFI_MARKERS_FILE (same
+# format: `markers` adds rules, a rule with an existing id replaces it,
+# `disable` removes rules by id, `skip_dirs` adds directory names that are never
+# searched for projects).
+version: 1
+
+# Directory names that are never projects nor contain any: caches, build output,
+# vendored dependencies, trash, thumbnails.
+skip_dirs:
+  - node_modules
+  - .git
+  - .hg
+  - .svn
+  - __pycache__
+  - .venv
+  - venv
+  - .tox
+  - .cache
+  - target
+  - "@eaDir"
+  - "#recycle"
+  - .Trash
+
+markers:
+  # --- Code: language ecosystems -------------------------------------------
+  - { id: go,        type: go,        category: code, priority: 50, names: [go.mod] }
+  - { id: rust,      type: rust,      category: code, priority: 50, names: [Cargo.toml] }
+  - { id: node,      type: node,      category: code, priority: 50, names: [package.json] }
+  - { id: deno,      type: deno,      category: code, priority: 52, names: [deno.json, deno.jsonc] }
+  - { id: python,    type: python,    category: code, priority: 50, names: [pyproject.toml, setup.py, Pipfile] }
+  - { id: php,       type: php,       category: code, priority: 50, names: [composer.json] }
+  - { id: java,      type: java,      category: code, priority: 50, names: [pom.xml] }
+  - { id: gradle,    type: gradle,    category: code, priority: 48, names: [build.gradle, build.gradle.kts, settings.gradle, settings.gradle.kts] }
+  - { id: scala,     type: scala,     category: code, priority: 50, names: [build.sbt] }
+  - { id: dotnet,    type: dotnet,    category: code, priority: 50, exts: [.csproj, .fsproj, .vbproj, .sln] }
+  - { id: ruby,      type: ruby,      category: code, priority: 50, names: [Gemfile] }
+  - { id: elixir,    type: elixir,    category: code, priority: 50, names: [mix.exs] }
+  - { id: erlang,    type: erlang,    category: code, priority: 50, names: [rebar.config] }
+  - { id: dart,      type: dart,      category: code, priority: 50, names: [pubspec.yaml] }
+  - { id: swift,     type: swift,     category: code, priority: 50, names: [Package.swift] }
+  - { id: xcode,     type: xcode,     category: code, priority: 50, dir_exts: [.xcodeproj, .xcworkspace] }
+  - { id: cmake,     type: cmake,     category: code, priority: 40, names: [CMakeLists.txt] }
+  - { id: meson,     type: meson,     category: code, priority: 40, names: [meson.build] }
+  - { id: autotools, type: autotools, category: code, priority: 35, names: [configure.ac, Makefile.am] }
+  - { id: haskell,   type: haskell,   category: code, priority: 50, names: [stack.yaml], exts: [.cabal] }
+  - { id: clojure,   type: clojure,   category: code, priority: 50, names: [project.clj, deps.edn] }
+  - { id: ocaml,     type: ocaml,     category: code, priority: 50, names: [dune-project] }
+  - { id: zig,       type: zig,       category: code, priority: 50, names: [build.zig] }
+  - { id: nim,       type: nim,       category: code, priority: 50, exts: [.nimble] }
+  - { id: crystal,   type: crystal,   category: code, priority: 50, names: [shard.yml] }
+  - { id: julia,     type: julia,     category: code, priority: 45, names: [Project.toml] }
+  - { id: r,         type: r,         category: code, priority: 45, names: [DESCRIPTION], requires: { dirs: [R] } }
+  - { id: perl,      type: perl,      category: code, priority: 45, names: [cpanfile, Makefile.PL] }
+  - { id: lua,       type: lua,       category: code, priority: 45, exts: [.rockspec] }
+  - { id: gleam,     type: gleam,     category: code, priority: 50, names: [gleam.toml] }
+  - { id: elm,       type: elm,       category: code, priority: 50, names: [elm.json] }
+  - { id: vlang,     type: vlang,     category: code, priority: 50, names: [v.mod] }
+  - { id: terraform, type: terraform, category: code, priority: 45, exts: [.tf] }
+  - { id: nix,       type: nix,       category: code, priority: 45, names: [flake.nix] }
+  - { id: bazel,     type: bazel,     category: code, priority: 45, names: [MODULE.bazel, WORKSPACE, WORKSPACE.bazel] }
+  # --- Code: weak hints ----------------------------------------------------
+  - { id: docker,    type: docker,    category: code, priority: 15, weak: true, names: [Dockerfile, docker-compose.yml, docker-compose.yaml, compose.yaml, compose.yml] }
+  - { id: make,      type: make,      category: code, priority: 10, weak: true, names: [Makefile, makefile, GNUmakefile] }
+  - { id: pyreqs,    type: python-requirements, category: code, priority: 12, weak: true, names: [requirements.txt] }
+  # --- Version control -----------------------------------------------------
+  - { id: git,       type: git,        category: code, priority: 20, dirs: [.git] }
+  - { id: hg,        type: mercurial,  category: code, priority: 20, dirs: [.hg] }
+  - { id: svn,       type: subversion, category: code, priority: 20, dirs: [.svn] }
+  # --- Sites and documents -------------------------------------------------
+  - { id: hugo,      type: hugo,      category: code, priority: 70, names: [hugo.toml, hugo.yaml, hugo.json] }
+  - { id: jekyll,    type: jekyll,    category: code, priority: 60, names: [_config.yml] }
+  - { id: astro,     type: astro,     category: code, priority: 70, names: [astro.config.mjs, astro.config.ts, astro.config.js] }
+  - { id: mkdocs,    type: mkdocs,    category: code, priority: 60, names: [mkdocs.yml] }
+  - { id: latex,     type: latex,     category: creative, priority: 70, exts: [.tex], requires: { exts: [.bib, .cls] } }
+  # --- Creative tools ------------------------------------------------------
+  - { id: premiere,     type: premiere,     category: creative, priority: 80, exts: [.prproj] }
+  - { id: davinci,      type: davinci,      category: creative, priority: 80, exts: [.drp] }
+  - { id: kdenlive,     type: kdenlive,     category: creative, priority: 80, exts: [.kdenlive] }
+  - { id: aftereffects, type: aftereffects, category: creative, priority: 80, exts: [.aep] }
+  - { id: fcpx,         type: fcpx,         category: creative, priority: 80, dir_exts: [.fcpbundle] }
+  - { id: blender,      type: blender,      category: creative, priority: 80, exts: [.blend], requires: { any_subdir: true } }
+  - { id: lightroom,    type: lightroom,    category: creative, priority: 80, exts: [.lrcat] }
+  - { id: ableton,      type: ableton,      category: creative, priority: 80, exts: [.als] }
+  - { id: reaper,       type: reaper,       category: creative, priority: 80, exts: [.rpp] }
+  - { id: flstudio,     type: flstudio,     category: creative, priority: 80, exts: [.flp] }
+  - { id: logic,        type: logic,        category: creative, priority: 80, dir_exts: [.logicx] }
+  - { id: cubase,       type: cubase,       category: creative, priority: 80, exts: [.cpr] }
+  - { id: audacity,     type: audacity,     category: creative, priority: 75, exts: [.aup3] }
+  # --- Games, electronics, knowledge bases ---------------------------------
+  - { id: unity,     type: unity,    category: other, priority: 80, dirs: [ProjectSettings] }
+  - { id: unreal,    type: unreal,   category: other, priority: 80, exts: [.uproject] }
+  - { id: godot,     type: godot,    category: other, priority: 80, names: [project.godot] }
+  - { id: kicad,     type: kicad,    category: other, priority: 80, exts: [.kicad_pro] }
+  - { id: obsidian,  type: obsidian, category: other, priority: 60, dirs: [.obsidian] }
+  - { id: calibre,   type: calibre,  category: other, priority: 40, names: [metadata.db], requires: { any_subdir: true } }

@@ -74,7 +74,16 @@ type apiFolder struct {
 	Markers  []struct {
 		Name string `json:"name"`
 	} `json:"markers"`
-	Stale bool `json:"stale"`
+	Stale   bool `json:"stale"`
+	Project *struct {
+		Role            string `json:"role"`
+		Type            string `json:"type"`
+		Category        string `json:"category"`
+		Confidence      string `json:"confidence"`
+		RootID          *int64 `json:"root_id"`
+		SubprojectCount int    `json:"subproject_count"`
+		NeedsReview     bool   `json:"needs_review"`
+	} `json:"project"`
 }
 
 // startStack runs the real gRPC server (with the folder worker) and the HTTP
@@ -188,6 +197,7 @@ func TestFolderTreeMatchesManifest(t *testing.T) {
 	// The folders are computed in the background after the sync session.
 	waitFresh(t, api)
 	compareTree(t, api, m)
+	compareProjectList(t, api, m)
 
 	// A rescan that changes nothing leaves the statistics as they are; one that
 	// changes a file updates exactly its ancestors.
@@ -204,9 +214,28 @@ func TestFolderTreeMatchesManifest(t *testing.T) {
 	}
 	waitFreshAfterChange(t, api, m, "Notes", int64(len("a much longer todo list than before\n"))-m.File("Notes/todo.txt").Size)
 
+	// A database whose folders were computed by an older marker table (here:
+	// no recorded fingerprint) is detected and recomputed by the backfill, with
+	// the same result.
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `UPDATE sources SET folders_markers_hash = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := database.SourcesNeedingFolders(ctx); err != nil || len(ids) != 1 {
+		t.Fatalf("a stale marker fingerprint must make the source need a rebuild: %v %v", ids, err)
+	}
+	if err := worker.Backfill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := database.SourcesNeedingFolders(ctx); len(ids) != 0 {
+		t.Fatalf("still needing a rebuild: %v", ids)
+	}
+
 	// Backfill: a database populated before folders existed has paths and no
 	// folders. The API says so, and the backfill brings it to the same state.
-	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `DELETE FROM folders`); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +362,7 @@ func compareTree(t *testing.T, api *apiClient, m *fixtures.Manifest) {
 	}
 
 	// Excluded directories were never indexed: no folder.
-	for _, p := range []string{"@eaDir", "#recycle", "Projets/site-vitrine/node_modules", "Projets/site-vitrine/.git", "Projets/moteur-rust/target"} {
+	for _, p := range []string{"@eaDir", "#recycle", "Projets/site-vitrine/node_modules", "Projets/site-vitrine/.git/refs", "Projets/moteur-rust/target"} {
 		if code := api.get("/api/v1/sources/home/folder?path="+url.QueryEscape(p), nil); code != http.StatusNotFound {
 			t.Errorf("excluded %q: status %d, want 404", p, code)
 		}
@@ -379,16 +408,13 @@ func compareFolder(t *testing.T, api *apiClient, f apiFolder, d *fixtures.DirLab
 
 	// Markers: what the marker table finds among the folder's direct files and
 	// sub-folders in the manifest.
-	var wantMarkers []string
+	var fileNames []string
 	for _, fl := range filesOf[d.Path] {
-		if _, ok := markers.Match(path.Base(fl.Path), false); ok {
-			wantMarkers = append(wantMarkers, markers.Key(path.Base(fl.Path), false))
-		}
+		fileNames = append(fileNames, path.Base(fl.Path))
 	}
-	for _, kid := range childrenOf[d.Path] {
-		if _, ok := markers.Match(kid, true); ok {
-			wantMarkers = append(wantMarkers, markers.Key(kid, true))
-		}
+	var wantMarkers []string
+	if !markers.Default().SkipPath(d.Path) {
+		wantMarkers = markers.Keys(markers.Default().Evaluate(fileNames, childrenOf[d.Path]))
 	}
 	sort.Strings(wantMarkers)
 	var gotMarkers []string
@@ -399,16 +425,10 @@ func compareFolder(t *testing.T, api *apiClient, f apiFolder, d *fixtures.DirLab
 	if strings.Join(gotMarkers, "|") != strings.Join(wantMarkers, "|") {
 		t.Errorf("%q: markers %v, expected %v", d.Path, gotMarkers, wantMarkers)
 	}
-	// The table must find the marker-detectable projects, and nothing in the
-	// thematic blocks.
-	switch {
-	case d.Project != nil && d.Project.MarkerDetectable:
-		if expectedPresent := nonExcludedMarkers(m, d); expectedPresent && len(gotMarkers) == 0 {
-			t.Errorf("project %q (%s): no marker found, manifest markers %v", d.Path, d.Project.Type, d.Project.Markers)
-		}
-	case d.Kind == fixtures.KindThematicBlock && len(gotMarkers) > 0:
+	if d.Kind == fixtures.KindThematicBlock && len(gotMarkers) > 0 {
 		t.Errorf("thematic block %q has markers %v", d.Path, gotMarkers)
 	}
+	compareProject(t, f, d, m)
 
 	// Direct files, in filename byte order.
 	if d.DirectFileCount > 0 {
@@ -441,16 +461,117 @@ func compareFolder(t *testing.T, api *apiClient, f apiFolder, d *fixtures.DirLab
 	}
 }
 
-// nonExcludedMarkers reports whether at least one marker of the project lives
-// outside the excluded directories (an excluded ".git/" leaves nothing to see).
-func nonExcludedMarkers(m *fixtures.Manifest, d *fixtures.DirLabel) bool {
-	for _, mk := range d.Project.Markers {
-		first := strings.SplitN(strings.TrimSuffix(mk, "/"), "/", 2)[0]
-		dir := m.Dir(path.Join(d.Path, first))
-		if dir != nil && dir.Excluded {
-			continue
+// compareProject checks the project detection of a folder against the manifest:
+// every marker-detectable project is found with its type and confidence, nested
+// ones are subprojects of the topmost, and nothing else (thematic blocks
+// included) is a project.
+func compareProject(t *testing.T, f apiFolder, d *fixtures.DirLabel, m *fixtures.Manifest) {
+	t.Helper()
+	got := f.Project
+	detectable := func(p *fixtures.ProjectLabel) bool { return p != nil && p.MarkerDetectable }
+	switch {
+	case d.Kind == fixtures.KindProject && detectable(d.Project):
+		if got == nil || got.Role != "root" || got.Type != d.Project.Type || got.Category != d.Project.Category ||
+			got.Confidence != d.Project.Confidence || got.NeedsReview != (d.Project.Confidence == fixtures.ConfidenceLow) ||
+			got.SubprojectCount != len(d.Project.Subprojects) || got.RootID != nil {
+			t.Errorf("project %q: detected %+v, manifest %+v", d.Path, got, d.Project)
 		}
-		return true
+	case d.Subproject != nil && detectable(m.Dir(d.InsideProject).Project):
+		root := m.Dir(d.InsideProject)
+		if got == nil || got.Role != "subproject" || got.Type != d.Subproject.Type || got.Confidence != fixtures.ConfidenceHigh ||
+			got.RootID == nil || got.NeedsReview {
+			t.Errorf("subproject %q: detected %+v, manifest %+v (root %q)", d.Path, got, d.Subproject, root.Path)
+		}
+	case d.InsideProject != "" && detectable(m.Dir(d.InsideProject).Project):
+		if got == nil || got.Role != "inside" || got.RootID == nil || got.Type != "" {
+			t.Errorf("%q inside %q: detected %+v", d.Path, d.InsideProject, got)
+		}
+	default:
+		// Thematic blocks, mixed folders, the project nobody can detect and
+		// what is inside it: no project.
+		if got != nil {
+			t.Errorf("%q (kind %q) is not a detectable project but has %+v", d.Path, d.Kind, got)
+		}
 	}
-	return false
+}
+
+type apiProjects struct {
+	Total    int         `json:"total"`
+	Projects []apiFolder `json:"projects"`
+	Facets   struct {
+		Type []struct {
+			Value string `json:"value"`
+			Count int    `json:"count"`
+		} `json:"type"`
+		NeedsReview int `json:"needs_review"`
+	} `json:"facets"`
+}
+
+// compareProjectList checks the projects endpoint against the manifest: 100 %
+// of the marker-detectable projects, none of the others.
+func compareProjectList(t *testing.T, api *apiClient, m *fixtures.Manifest) {
+	t.Helper()
+	wantRoots := map[string]*fixtures.ProjectLabel{}
+	wantSubs := map[string]*fixtures.ProjectLabel{}
+	lowConf := 0
+	for _, d := range m.Dirs {
+		switch {
+		case d.Kind == fixtures.KindProject && d.Project != nil && d.Project.MarkerDetectable:
+			wantRoots[d.Path] = d.Project
+			if d.Project.Confidence == fixtures.ConfidenceLow {
+				lowConf++
+			}
+		case d.Subproject != nil && m.Dir(d.InsideProject).Project.MarkerDetectable:
+			wantSubs[d.Path] = d.Subproject
+		}
+	}
+	var roots apiProjects
+	if code := api.get("/api/v1/projects?limit=500&source=home", &roots); code != 200 {
+		t.Fatalf("projects: %d", code)
+	}
+	got := map[string]string{}
+	for _, p := range roots.Projects {
+		got[p.Path] = p.Project.Type
+	}
+	for path, pl := range wantRoots {
+		if got[path] != pl.Type {
+			t.Errorf("project %q: listed as %q, manifest %q", path, got[path], pl.Type)
+		}
+	}
+	if roots.Total != len(wantRoots) || len(got) != len(wantRoots) {
+		t.Errorf("%d projects listed (total %d), manifest has %d detectable", len(got), roots.Total, len(wantRoots))
+	}
+	if roots.Facets.NeedsReview != lowConf || lowConf == 0 {
+		t.Errorf("%d projects flagged for review, manifest has %d low-confidence", roots.Facets.NeedsReview, lowConf)
+	}
+	// The creative category only holds the creative tools.
+	var creative apiProjects
+	api.get("/api/v1/projects?category=creative&limit=500", &creative)
+	for _, p := range creative.Projects {
+		if wantRoots[p.Path] == nil || wantRoots[p.Path].Category != "creative" {
+			t.Errorf("%q listed as creative", p.Path)
+		}
+	}
+	// Review filter and the subprojects of one root.
+	var review apiProjects
+	api.get("/api/v1/projects?review=true&limit=500", &review)
+	if review.Total != lowConf {
+		t.Errorf("review filter: %d, want %d", review.Total, lowConf)
+	}
+	var subs apiProjects
+	api.get("/api/v1/projects?role=subproject&limit=500", &subs)
+	if subs.Total != len(wantSubs) {
+		t.Errorf("%d subprojects, manifest has %d", subs.Total, len(wantSubs))
+	}
+	mono := api.mustFolder("Projets/monorepo-entreprise")
+	var monoSubs apiProjects
+	api.get(fmt.Sprintf("/api/v1/projects?role=subproject&root_id=%d", mono.ID), &monoSubs)
+	if monoSubs.Total != 3 {
+		t.Errorf("monorepo subprojects: %d, want 3", monoSubs.Total)
+	}
+	for _, sp := range monoSubs.Projects {
+		if sp.Project.RootID == nil || *sp.Project.RootID != mono.ID {
+			t.Errorf("subproject %q has root %v", sp.Path, sp.Project.RootID)
+		}
+	}
 }

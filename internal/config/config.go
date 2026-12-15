@@ -33,6 +33,8 @@ type Config struct {
 	// admin commands that do not need it must keep working without it; `serve`
 	// and `webtoken create` require it.
 	JWTSecret string
+	// MarkersFile extends the default project marker table (CAFI_MARKERS_FILE).
+	MarkersFile string
 	// LogLevel is the slog level of the HTTP API: debug, info, warn, error.
 	LogLevel string
 }
@@ -45,7 +47,7 @@ func Load() (*Config, error) {
 	v.SetDefault("HTTP_PORT", "8080")
 	v.SetDefault("CAFI_LOG_LEVEL", "info")
 
-	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL"} {
+	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_MARKERS_FILE"} {
 		if err := v.BindEnv(name); err != nil {
 			return nil, fmt.Errorf("binding %s: %w", name, err)
 		}
@@ -57,6 +59,7 @@ func Load() (*Config, error) {
 	cfg.DatabaseURL = v.GetString("DATABASE_URL")
 	cfg.JWTSecret = v.GetString("CAFI_JWT_SECRET")
 	cfg.LogLevel = v.GetString("CAFI_LOG_LEVEL")
+	cfg.MarkersFile = v.GetString("CAFI_MARKERS_FILE")
 	for _, o := range strings.Split(v.GetString("HTTP_CORS_ORIGINS"), ",") {
 		if o = strings.TrimSpace(o); o != "" {
 			cfg.CORSOrigins = append(cfg.CORSOrigins, o)

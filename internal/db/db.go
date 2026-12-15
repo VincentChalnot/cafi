@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -22,6 +23,16 @@ var migrationsFS embed.FS
 // DB wraps a pgx connection pool and provides database operations.
 type DB struct {
 	Pool *pgxpool.Pool
+	// Markers is the project marker table used to detect projects when folders
+	// are computed; markers.Default() when nil.
+	Markers *markers.Set
+}
+
+func (d *DB) markerSet() *markers.Set {
+	if d.Markers != nil {
+		return d.Markers
+	}
+	return markers.Default()
 }
 
 // New creates a new DB instance from an existing pool.

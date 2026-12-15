@@ -16,6 +16,7 @@ tags:
   - name: session
   - name: sources
   - name: folders
+  - name: projects
   - name: search
   - name: blobs
 paths:
@@ -59,6 +60,32 @@ paths:
         "200": { description: The folder, content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } } }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/projects:
+    get:
+      tags: [projects]
+      summary: The detected projects
+      description: |
+        Projects are folders recognised by their markers (see `docs/projects.md`).
+        By default the topmost projects ("roots"); nested projects are only noted
+        (`role=subproject`). `confidence=low` projects were detected from weak
+        markers only and are flagged `needs_review`. Facets count the source's
+        projects by type, category and confidence, whatever the other filters.
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string }, description: Case-insensitive substring of the folder path }
+        - { name: type, in: query, schema: { type: string }, description: "Project type, e.g. `go`, `premiere`" }
+        - { name: category, in: query, schema: { type: string, enum: [code, creative, other] } }
+        - { name: confidence, in: query, schema: { type: string, enum: [high, low] } }
+        - { name: role, in: query, schema: { type: string, enum: [root, subproject, any], default: root } }
+        - { name: root_id, in: query, schema: { type: integer, format: int64 }, description: Only the projects nested in this root }
+        - { name: review, in: query, schema: { type: string, enum: ["true", "false"] }, description: "`true`: only those flagged for review" }
+        - { name: order, in: query, schema: { type: string, enum: [path, -size, -file_count, -mtime, type, -subprojects], default: path }, description: "`path` is the source code then the byte order of the path" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: Projects, content: { application/json: { schema: { $ref: "#/components/schemas/ProjectList" } } } }
+        "400": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /api/v1/folders:
     get:
@@ -199,7 +226,7 @@ components:
       properties: { value: { type: string }, count: { type: integer, format: int64 } }
     Folder:
       type: object
-      required: [id, source, path, name, parent_id, depth, folder_count, direct_file_count, file_count, direct_size, total_size, mime_types, min_mtime, max_mtime, markers, stale, computed_at]
+      required: [id, source, path, name, parent_id, depth, folder_count, direct_file_count, file_count, direct_size, total_size, mime_types, min_mtime, max_mtime, markers, project, stale, computed_at]
       properties:
         id: { type: integer, format: int64 }
         source: { type: string }
@@ -216,8 +243,38 @@ components:
         min_mtime: { type: string, format: date-time, nullable: true }
         max_mtime: { type: string, format: date-time, nullable: true }
         markers: { type: array, description: Project markers directly inside, items: { $ref: "#/components/schemas/Marker" } }
+        project: { $ref: "#/components/schemas/Project" }
         stale: { type: boolean, description: The source changed since these statistics were computed }
         computed_at: { type: string, format: date-time }
+    Project:
+      type: object
+      nullable: true
+      description: Project detection result; null for a folder that is not in a project
+      required: [role, type, category, confidence, markers, root_id, subproject_count, needs_review]
+      properties:
+        role: { type: string, enum: [root, subproject, inside], description: "`root` is the topmost project; `subproject` a strong project nested in a root (only noted); `inside` any other folder below a root" }
+        type: { type: string, nullable: true, description: "Set on roots and subprojects, e.g. `go`, `node`, `premiere`, `blender`" }
+        category: { type: string, nullable: true, enum: [code, creative, other] }
+        confidence: { type: string, nullable: true, enum: [high, low] }
+        markers: { type: array, items: { type: string }, description: The markers supporting the detection (a directory name ends with "/") }
+        root_id: { type: integer, format: int64, nullable: true, description: The topmost enclosing project, for subprojects and inside folders }
+        subproject_count: { type: integer }
+        needs_review: { type: boolean, description: Detected from weak markers only; to be settled by the LLM }
+    ProjectList:
+      type: object
+      required: [total, order, projects, facets]
+      properties:
+        total: { type: integer, format: int64 }
+        order: { type: string }
+        projects: { type: array, items: { $ref: "#/components/schemas/Folder" } }
+        facets:
+          type: object
+          required: [type, category, confidence, needs_review]
+          properties:
+            type: { type: array, items: { $ref: "#/components/schemas/Count" } }
+            category: { type: array, items: { $ref: "#/components/schemas/Count" } }
+            confidence: { type: array, items: { $ref: "#/components/schemas/Count" } }
+            needs_review: { type: integer, format: int64 }
     FolderFile:
       type: object
       required: [filename, blake3, size, mime_type, mtime]

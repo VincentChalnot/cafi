@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -29,10 +30,26 @@ type Folder struct {
 	MimeCounts      map[string]int64
 	Markers         []string
 	UpdatedAt       time.Time
+	// Project detection (nil Project: the folder is not in a project).
+	Project *ProjectInfo
 	// FoldersBuiltAt and IndexChangedAt are those of the source: the folder is
 	// stale when the index changed after the folders were computed.
 	FoldersBuiltAt *time.Time
 	IndexChangedAt *time.Time
+}
+
+// ProjectInfo is the project detection result of a folder.
+type ProjectInfo struct {
+	// Role is root, subproject or inside.
+	Role string
+	// Type, Category, Confidence and Markers are set on roots and subprojects.
+	Type            *string
+	Category        *string
+	Confidence      *string
+	Markers         []string
+	RootID          *int64
+	SubprojectCount int
+	NeedsReview     bool
 }
 
 // Stale reports whether the source changed since its folders were computed.
@@ -56,6 +73,7 @@ const advisoryNamespace = 0x43414649 // "CAFI"
 // backfill path for a database populated before folders existed
 // (`cafi-server folders rebuild`).
 func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
+	set := d.markerSet()
 	tx, err := d.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return 0, err
@@ -103,7 +121,11 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 			  ADD COLUMN name text, ADD COLUMN parent_path text,
 			  ADD COLUMN direct_count bigint NOT NULL DEFAULT 0, ADD COLUMN direct_size bigint NOT NULL DEFAULT 0,
 			  ADD COLUMN folder_count int NOT NULL DEFAULT 0,
-			  ADD COLUMN mime jsonb NOT NULL DEFAULT '{}', ADD COLUMN markers text[] NOT NULL DEFAULT '{}'`, nil},
+			  ADD COLUMN mime jsonb NOT NULL DEFAULT '{}', ADD COLUMN markers text[] NOT NULL DEFAULT '{}',
+			  ADD COLUMN project_role text, ADD COLUMN project_type text, ADD COLUMN project_category text,
+			  ADD COLUMN project_confidence text, ADD COLUMN project_markers text[] NOT NULL DEFAULT '{}',
+			  ADD COLUMN project_root_path text, ADD COLUMN subproject_count int NOT NULL DEFAULT 0,
+			  ADD COLUMN needs_review boolean NOT NULL DEFAULT false`, nil},
 		{"names", `
 			UPDATE cafi_nodes SET
 			  name = CASE WHEN depth = 0 THEN '' ELSE (string_to_array(path, '/'))[depth] END,
@@ -133,7 +155,7 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 		}
 	}
 
-	if err := markFolderMarkers(ctx, tx, sourceID); err != nil {
+	if err := detectFolderProjects(ctx, tx, sourceID, set); err != nil {
 		return 0, err
 	}
 
@@ -150,18 +172,27 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 	for depth := 0; depth <= maxDepth; depth++ {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO folders (source_id, path, name, parent_id, depth, folder_count, direct_file_count, file_count,
-			                     direct_size, total_size, min_mtime, max_mtime, mime_counts, markers, updated_at)
+			                     direct_size, total_size, min_mtime, max_mtime, mime_counts, markers, updated_at,
+			                     project_role, project_type, project_category, project_confidence, project_markers,
+			                     project_root_id, subproject_count, needs_review)
 			SELECT $1, n.path, n.name, p.id, n.depth, n.folder_count, n.direct_count, n.file_count,
-			       n.direct_size, n.total_size, n.min_mtime, n.max_mtime, n.mime, n.markers, now()
+			       n.direct_size, n.total_size, n.min_mtime, n.max_mtime, n.mime, n.markers, now(),
+			       n.project_role, n.project_type, n.project_category, n.project_confidence, n.project_markers,
+			       rt.id, n.subproject_count, n.needs_review
 			  FROM cafi_nodes n
 			  LEFT JOIN folders p ON p.source_id = $1 AND p.path = n.parent_path
+			  LEFT JOIN folders rt ON rt.source_id = $1 AND rt.path = n.project_root_path
 			 WHERE n.depth = $2
 			ON CONFLICT (source_id, path) DO UPDATE SET
 			  name = EXCLUDED.name, parent_id = EXCLUDED.parent_id, depth = EXCLUDED.depth,
 			  folder_count = EXCLUDED.folder_count, direct_file_count = EXCLUDED.direct_file_count,
 			  file_count = EXCLUDED.file_count, direct_size = EXCLUDED.direct_size, total_size = EXCLUDED.total_size,
 			  min_mtime = EXCLUDED.min_mtime, max_mtime = EXCLUDED.max_mtime,
-			  mime_counts = EXCLUDED.mime_counts, markers = EXCLUDED.markers, updated_at = now()`,
+			  mime_counts = EXCLUDED.mime_counts, markers = EXCLUDED.markers, updated_at = now(),
+			  project_role = EXCLUDED.project_role, project_type = EXCLUDED.project_type,
+			  project_category = EXCLUDED.project_category, project_confidence = EXCLUDED.project_confidence,
+			  project_markers = EXCLUDED.project_markers, project_root_id = EXCLUDED.project_root_id,
+			  subproject_count = EXCLUDED.subproject_count, needs_review = EXCLUDED.needs_review`,
 			sourceID, depth); err != nil {
 			return 0, fmt.Errorf("writing folders of source %d at depth %d: %w", sourceID, depth, err)
 		}
@@ -172,7 +203,7 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 	}
 	// now() is the transaction start: anything committed after it makes the
 	// source stale again (index_changed_at > folders_built_at).
-	if _, err := tx.Exec(ctx, `UPDATE sources SET folders_built_at = now() WHERE id = $1`, sourceID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE sources SET folders_built_at = now(), folders_markers_hash = $2 WHERE id = $1`, sourceID, set.Hash()); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -181,82 +212,139 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 	return count, nil
 }
 
-// markFolderMarkers fills cafi_nodes.markers: marker files directly inside a
-// folder, and marker directories that are direct children of it.
-func markFolderMarkers(ctx context.Context, tx pgx.Tx, sourceID int) error {
-	var paths, keys []string
+// detectFolderProjects fills cafi_nodes with the markers of each folder and the
+// project detection built on them (internal/markers).
+func detectFolderProjects(ctx context.Context, tx pgx.Tx, sourceID int, set *markers.Set) error {
+	// Files that can matter: a marker or something a rule requires.
+	files := map[string][]string{}
 	rows, err := tx.Query(ctx, `
-		SELECT folder, filename FROM file_paths
+		SELECT DISTINCT folder, filename FROM file_paths
 		 WHERE source_id = $1 AND deleted_at IS NULL
 		   AND (lower(filename) = ANY($2) OR lower(substring(filename from '\.[^.]*$')) = ANY($3))`,
-		sourceID, markers.FileNames(), markers.FileExts())
+		sourceID, set.PrefilterNames(), set.PrefilterExts())
 	if err != nil {
 		return fmt.Errorf("finding marker files of source %d: %w", sourceID, err)
 	}
-	seen := map[[2]string]bool{}
 	for rows.Next() {
 		var folder, filename string
 		if err := rows.Scan(&folder, &filename); err != nil {
 			rows.Close()
 			return err
 		}
-		if _, ok := markers.Match(filename, false); !ok {
-			continue
-		}
-		k := [2]string{folder, markers.Key(filename, false)}
-		if !seen[k] {
-			seen[k] = true
-			paths, keys = append(paths, folder), append(keys, k[1])
-		}
+		files[folder] = append(files[folder], filename)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
 
-	drows, err := tx.Query(ctx,
-		`SELECT parent_path, name FROM cafi_nodes WHERE depth > 0 AND lower(name) = ANY($1)`, markers.DirNames())
+	// The folder tree: directories of a folder are its child folders (a
+	// directory holding files only below sub-directories still has a folder).
+	subdirs := map[string][]string{}
+	var all []string
+	nrows, err := tx.Query(ctx, `SELECT path, coalesce(parent_path, ''), name, depth FROM cafi_nodes`)
 	if err != nil {
-		return fmt.Errorf("finding marker directories of source %d: %w", sourceID, err)
+		return err
 	}
-	for drows.Next() {
-		var parent, name string
-		if err := drows.Scan(&parent, &name); err != nil {
-			drows.Close()
+	for nrows.Next() {
+		var path, parent, name string
+		var depth int
+		if err := nrows.Scan(&path, &parent, &name, &depth); err != nil {
+			nrows.Close()
 			return err
 		}
-		if _, ok := markers.Match(name, true); ok {
-			paths, keys = append(paths, parent), append(keys, markers.Key(name, true))
+		all = append(all, path)
+		if depth > 0 {
+			subdirs[parent] = append(subdirs[parent], name)
 		}
 	}
-	drows.Close()
-	if err := drows.Err(); err != nil {
+	nrows.Close()
+	if err := nrows.Err(); err != nil {
 		return err
+	}
+
+	nodes := make([]markers.Node, 0, len(all))
+	keysOf := map[string][]string{}
+	for _, p := range all {
+		var keys []string
+		if !set.SkipPath(p) {
+			keys = markers.Keys(set.Evaluate(files[p], subdirs[p]))
+		}
+		if len(keys) > 0 {
+			keysOf[p] = keys
+		}
+		nodes = append(nodes, markers.Node{Path: p, Keys: keys})
+	}
+	detections := set.DetectProjects(nodes)
+
+	// One UPDATE for all folders that have something to record.
+	var paths, mk, roles, types, cats, confs, pmarkers, roots []string
+	var subs []int32
+	var review []bool
+	for _, p := range all {
+		det, keys := detections[p], keysOf[p]
+		if det == nil && len(keys) == 0 {
+			continue
+		}
+		paths = append(paths, p)
+		if keys == nil {
+			keys = []string{}
+		}
+		kb, _ := json.Marshal(keys)
+		mk = append(mk, string(kb))
+		role, typ, cat, conf, root := "", "", "", "", ""
+		pm := []string{}
+		var sc int32
+		var rv bool
+		if det != nil {
+			role, root, sc, rv = det.Role, det.RootPath, int32(det.Subprojects), det.NeedsReview
+			if det.Verdict != nil {
+				typ, cat, conf, pm = det.Verdict.Type, det.Verdict.Category, det.Verdict.Confidence, det.Verdict.Markers
+			}
+		}
+		pb, _ := json.Marshal(pm)
+		roles, types, cats, confs, pmarkers, roots = append(roles, role), append(types, typ), append(cats, cat), append(confs, conf), append(pmarkers, string(pb)), append(roots, root)
+		subs, review = append(subs, sc), append(review, rv)
 	}
 	if len(paths) == 0 {
 		return nil
 	}
 	_, err = tx.Exec(ctx, `
-		UPDATE cafi_nodes n SET markers = u.ks
-		  FROM (SELECT path, array_agg(key ORDER BY key COLLATE "C") AS ks FROM unnest($1::text[], $2::text[]) AS t(path, key) GROUP BY path) u
-		 WHERE u.path = n.path`, paths, keys)
+		UPDATE cafi_nodes n SET
+		  markers = ARRAY(SELECT jsonb_array_elements_text(u.mk::jsonb)),
+		  project_role = nullif(u.role, ''), project_type = nullif(u.typ, ''), project_category = nullif(u.cat, ''),
+		  project_confidence = nullif(u.conf, ''), project_markers = ARRAY(SELECT jsonb_array_elements_text(u.pm::jsonb)),
+		  project_root_path = nullif(u.root, ''), subproject_count = u.subs, needs_review = u.review
+		  FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::int[], $10::bool[])
+		       AS u(path, mk, role, typ, cat, conf, pm, root, subs, review)
+		 WHERE n.path = u.path`,
+		paths, mk, roles, types, cats, confs, pmarkers, roots, subs, review)
 	return err
 }
 
 const folderColumns = `f.id, f.source_id, s.code, f.path, f.name, f.parent_id, f.depth, f.folder_count,
 	f.direct_file_count, f.file_count, f.direct_size, f.total_size, f.min_mtime, f.max_mtime,
-	f.mime_counts, f.markers, f.updated_at, s.folders_built_at, s.index_changed_at`
+	f.mime_counts, f.markers, f.updated_at, s.folders_built_at, s.index_changed_at,
+	f.project_role, f.project_type, f.project_category, f.project_confidence, f.project_markers, f.project_root_id,
+	f.subproject_count, f.needs_review`
 
 func scanFolder(row pgx.Row) (*Folder, error) {
 	var f Folder
+	var pi ProjectInfo
+	var role *string
 	err := row.Scan(&f.ID, &f.SourceID, &f.SourceCode, &f.Path, &f.Name, &f.ParentID, &f.Depth, &f.FolderCount,
 		&f.DirectFileCount, &f.FileCount, &f.DirectSize, &f.TotalSize, &f.MinMtime, &f.MaxMtime,
-		&f.MimeCounts, &f.Markers, &f.UpdatedAt, &f.FoldersBuiltAt, &f.IndexChangedAt)
+		&f.MimeCounts, &f.Markers, &f.UpdatedAt, &f.FoldersBuiltAt, &f.IndexChangedAt,
+		&role, &pi.Type, &pi.Category, &pi.Confidence, &pi.Markers, &pi.RootID, &pi.SubprojectCount, &pi.NeedsReview)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if role != nil {
+		pi.Role = *role
+		f.Project = &pi
 	}
 	return &f, nil
 }
@@ -286,13 +374,14 @@ func (d *DB) GetSourceFolderState(ctx context.Context, userID int, code string) 
 }
 
 // SourcesNeedingFolders lists the sources that have paths but whose folders
-// were never built: a database populated before folders existed.
+// were never built (a database populated before folders existed), or were built
+// with a different marker table (an upgrade, a changed CAFI_MARKERS_FILE).
 func (d *DB) SourcesNeedingFolders(ctx context.Context) ([]int, error) {
 	rows, err := d.Pool.Query(ctx,
 		`SELECT s.id FROM sources s
-		  WHERE s.folders_built_at IS NULL
+		  WHERE (s.folders_built_at IS NULL OR s.folders_markers_hash IS DISTINCT FROM $1)
 		    AND EXISTS (SELECT 1 FROM file_paths fp WHERE fp.source_id = s.id AND fp.deleted_at IS NULL)
-		  ORDER BY s.id`)
+		  ORDER BY s.id`, d.markerSet().Hash())
 	if err != nil {
 		return nil, err
 	}
