@@ -243,7 +243,7 @@ is specified:
 
 No code for either exists; both are scheduled after the API/UI phases.
 
-### D16. Scan: parallel hashing, persisted and sent as it goes, with progress
+### D15. Scan: parallel hashing, persisted and sent as it goes, with progress
 
 - **Context.** The first real scan covers a 3.3 TB home over read-only NFS reached
   through Tailscale and Wi-Fi: a single stream reads at about 10-14 MB/s. The scan
@@ -376,7 +376,7 @@ markers flagged). It deliberately gives no verdict: priorities, nesting, the
 this table. Stored as the matching keys (a file name, or a directory name plus
 `/`), resolved to type/category at read time.
 
-**Finding for C2: excluded markers are invisible.** With the default exclusions
+**Finding for C2: excluded markers are invisible** (resolved in D31). With the default exclusions
 (`.git/` contents, `node_modules/`…), a `.git` directory has no indexed file, so
 no folder and no marker; the manifest's monorepo has `.git/` as its only marker.
 C2 must keep such markers, e.g. by excluding `.git/*` but keeping `.git/HEAD`
@@ -469,3 +469,100 @@ materialised `best` (they used to be two). The first query after a start is
 slower (a cold index). Browse keeps the sort shape because every path matches;
 a keyset cursor over `(mtime, blob)` is the way to make it cheap if the UI pages
 through the whole corpus.
+
+## C2 — Project detection (2026-12-16)
+
+### D28. The marker table is YAML, embedded, extensible
+
+`internal/markers/default.yaml` (embedded) replaces the Go table of C1. A rule
+has an id, a type, a category, a priority, `weak`, matchers (`names`, `exts`,
+`dirs`, `dir_exts`) and optional `requires` (names, extensions, directories, or
+`any_subdir`) for "a `.tex` with a `.bib`/`.cls`", "a `.blend` with assets",
+"`metadata.db` with a library below", "`DESCRIPTION` with an `R/`". `CAFI_MARKERS_FILE`
+adds rules, replaces one with the same id, disables by id and adds `skip_dirs`;
+mistakes (unknown field, bad category, empty rule) stop the server at startup
+rather than silently detecting less.
+
+The plan's "32 ecosystems of the Rust `project-detect` crate" was written from
+my knowledge of the ecosystems, **not** from the crate (not consulted): the table
+has 33 code ecosystems plus VCS, sites, 13 creative tools and games/KiCad/
+Obsidian/Calibre. Priorities: sites (Hugo, Astro 70) > language manifests (50)
+> build systems (35–45) > VCS (20) > Docker, requirements, Make (weak, 10–15).
+Vincent should check the list against the crate; adding a missing one is a
+YAML line.
+
+### D29. Detection rules
+
+Implemented in `markers.DetectProjects`, on the folders' markers, in memory (a
+source has at most tens of thousands of folders):
+
+- the folder carrying the marker is the root; the topmost wins; strong projects
+  below it are sub-projects (counted, not classified); weak-only folders below
+  a project are not noted at all;
+- a weak-only folder is `confidence: low`, `needs_review`; but if a strong
+  project lies below it, it is not a project (a `Makefile` over a monorepo
+  must not hide the monorepo's services);
+- the source root is never a project (a stray `package.json` at the top of a
+  home directory would otherwise swallow everything);
+- skipped directories (`node_modules`, `.git`, `target`, `__pycache__`, `.venv`,
+  `@eaDir`, `#recycle`…) never hold a marker or a project;
+- among several types in one folder: strong beats weak, then priority, then name.
+
+### D30. The verdict is stored on `folders` (migration 00004)
+
+Detection is derived data like the statistics and is computed in the same
+transaction by `RebuildFolders`: `project_role`, `project_type`,
+`project_category`, `project_confidence`, `project_markers`, `project_root_id`,
+`subproject_count`, `needs_review`. `sources.folders_markers_hash` stores the
+fingerprint of the table used; `SourcesNeedingFolders` also returns sources
+whose fingerprint differs, so an upgrade to C2 (NULL fingerprint) or an edited
+`CAFI_MARKERS_FILE` is applied by the startup backfill, with no manual step.
+Down drops the columns. Stored in `folders` rather than a `projects` table
+because a project *is* a folder and every consumer already joins on folders;
+C3 attaches the LLM's verdict to the same ids (stable across rebuilds).
+
+### D31. `.git` is detected from `.git/HEAD` (resolves the D21 finding)
+
+The client stores files only, so a `.git` directory exists in the index only if
+a file in it is indexed. Rather than adding a marker-directory report to the
+client protocol, the ignore file keeps `.git/HEAD` and drops the rest of `.git`
+(`**/.git/*`, `!**/.git/HEAD`). `fixtures.ExclusionPatterns` does exactly that
+and the manifest marks every `.git` file but `HEAD` as excluded, so the
+monorepo is now marker-detectable. The acceptance test scans with the real
+client and these patterns. **For Vincent: the real instance's ignore file must
+have those two lines**, or its repositories are only found via their other
+markers.
+
+### D32. API: `project` on folders, `GET /api/v1/projects`
+
+Every folder carries `project` (null outside projects). The list endpoint is a
+filter over the same rows: `source`, `q`, `type`, `category`, `confidence`,
+`role` (root by default; `subproject`; `any`), `root_id`, `review`, `order`
+(`path`, `-size`, `-file_count`, `-mtime`, `type`, `-subprojects`), paging, and
+facets over the source's roots (so the UI can fill its filters). Facets ignore
+the other filters on purpose. New capability string `projects`.
+
+### D33. Web UI: Svelte 5 + Vite 7 + TypeScript, generated client
+
+Plan §4 defaults. `openapi-typescript` generates `web/src/api/schema.d.ts` from
+`api/openapi.yaml` (committed; CI regenerates and fails on a diff, like the
+protobuf code) and `openapi-fetch` calls it. Choices:
+
+- `config.json` is read at runtime next to the bundle; `api_base_url` is accepted
+  with or without `/api/v1` because the generated paths carry the prefix.
+- The CSP (`default-src 'self'`, no inline scripts or styles) is injected into the
+  built `index.html` only: the dev server needs inline scripts for HMR.
+  `connect-src` allows http(s) as the API origin is a runtime setting.
+- All view state is in the URL hash (`#/projects?type=go&order=-size`); a request
+  superseded by a newer one is aborted (`AbortController`); a 401 anywhere clears
+  the token and returns to the setup screen; the error message of the server is
+  displayed as is.
+- Sorting and filtering of the project list are the server's (an order list the
+  API documents), not client-side, so they hold for any number of projects.
+- C2 builds the tree and project list only. Search, sources and blob screens are
+  later milestones; the tree's detail pane is deliberately minimal.
+- Verified by `svelte-check`, `vitest` on the pure functions, the build, and by
+  driving the built bundle in a headless browser against the real images
+  (token errors, tree, projects, sorting, filtering, 401). No component tests.
+- Serving the bundle is not part of C2 (no image, no reverse-proxy recipe):
+  `npm run build`, then copy `web/dist` behind the proxy that serves the API.

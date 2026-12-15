@@ -21,6 +21,11 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
   sent, so re-scans only transmit deltas.
 - **Gitignore-style blocklist** for excluding paths.
 - **MIME type detection** from magic bytes.
+- **Project detection** from names alone (33 ecosystems, version control, creative
+  tools, games, vaults; extensible table), topmost project wins, weak markers
+  flagged for review ([docs/projects.md](docs/projects.md)).
+- **HTTP API and web UI** — folder tree with statistics, search, project list
+  ([docs/api.md](docs/api.md), [`web/`](web/README.md)).
 - **Goose-managed schema migrations**, runnable in-process or standalone.
 
 ## Architecture
@@ -196,6 +201,7 @@ are used for verification.
 | `HTTP_CORS_ORIGINS` | *(empty)* | Comma-separated allowed browser origins. |
 | `CAFI_JWT_SECRET` | —    | HMAC key (≥ 32 bytes) signing web tokens; required by `serve` and `webtoken create`. |
 | `CAFI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (HTTP access log). |
+| `CAFI_MARKERS_FILE` | *(empty)* | YAML file extending the project marker table ([docs/projects.md](docs/projects.md)). |
 
 ### Client
 
@@ -265,6 +271,7 @@ Common tasks are defined in `mise.toml`:
 | `mise run fixtures -- --out DIR` | Generate the fixture tree and its oracle manifest ([docs/fixtures.md](docs/fixtures.md)). |
 | `mise run fakellm` | Run the fake OpenAI-compatible LLM server. |
 | `mise run verify-client-migration` | Check, with real containers, that the client state can move to another machine. |
+| `mise run web-build` | Install, check, test and build the web UI into `web/dist` ([web/README.md](web/README.md)). |
 | `mise run smoke-api` | Check the HTTP API with real images and `curl` (web token life cycle and revocation included; `--skip-revocation` saves 65 s). |
 
 `mise run test` skips the integration tests so it stays green on a machine without
