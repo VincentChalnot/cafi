@@ -227,25 +227,7 @@ func DetectMIME(path string) (string, error) {
 // that the next scan tries again and nothing is reported deleted.
 func ProcessCandidates(root string, candidates []Candidate) (ok []Candidate, failed []Unreadable) {
 	ok = candidates[:0:0]
-	for _, c := range candidates {
-		absPath := filepath.Join(root, c.Path)
-		// Step 3: BLAKE3 computation (skip for pending retries)
-		if c.Type != CandidatePendingRetry {
-			hash, err := ComputeBLAKE3(absPath)
-			if err != nil {
-				failed = append(failed, Unreadable{Path: c.Path, Code: ErrCode(err)})
-				continue
-			}
-			c.Blake3 = hash
-		}
-		// Step 4: MIME detection
-		mime, err := DetectMIME(absPath)
-		if err != nil {
-			failed = append(failed, Unreadable{Path: c.Path, Code: ErrCode(err)})
-			continue
-		}
-		c.MimeType = mime
-		ok = append(ok, c)
-	}
+	// One worker: results come back in input order.
+	failed = ProcessCandidatesStream(root, candidates, 1, nil, func(c Candidate) { ok = append(ok, c) })
 	return ok, failed
 }

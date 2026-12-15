@@ -242,3 +242,33 @@ is specified:
   daemon session, session registry, live download relay.
 
 No code for either exists; both are scheduled after the API/UI phases.
+
+### D15. Scan: parallel hashing, persisted and sent as it goes, with progress
+
+- **Context.** The first real scan covers a 3.3 TB home over read-only NFS reached
+  through Tailscale and Wi-Fi: a single stream reads at about 10-14 MB/s. The scan
+  hashed every candidate sequentially inside `planSource` (two opens per file, 32 KiB
+  reads) and only then wrote the state and sent the first event: at that rate, days with
+  no output, nothing persisted until the end (an interruption lost everything), nothing
+  visible on the server.
+- **Choices.**
+  - `scanner.ProcessCandidatesStream` hashes with a pool of `--parallelism` workers
+    (default 4; reads are latency-bound, concurrent reads multiply the throughput) and
+    hands each file to the caller as soon as it is ready. `ProcessCandidates` is kept
+    as the one-worker, order-preserving wrapper.
+  - `scanner.HashFile` computes the BLAKE3 and sniffs the MIME type with one open and
+    one pass, reading 1 MiB at a time (it equals `ComputeBLAKE3` + `DetectMIME`, tested).
+  - `planSource` no longer hashes. The scan loop persists each hashed file in the
+    scan state (batched, D13) and sends its event immediately; ordering per file is
+    unchanged (upsert queued before the send, ack after). A crash loses the files in
+    flight only; the next scan resumes (pending retries, nothing rehashed).
+  - A progress line (files, GB, average MB/s, ETA, unreadable count; aggregates
+    only) is printed every 30 s while hashing, and once at the end.
+  - `scan --dry-run` hashes in parallel too and prints in path order.
+- **Not changed.** The walk is still sequential (`filepath.Walk`): on the real home it
+  is minutes against hours of hashing.
+- **Tests.** `HashFile` equals the two separate steps (empty, small, multi-buffer);
+  parallel and sequential runs give the same hashes and report the unreadable file
+  once; progress counters add up. The existing scan, migration and unreadable tests pass
+  with `-race`.
+
