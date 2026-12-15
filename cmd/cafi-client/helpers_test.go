@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -64,7 +65,7 @@ func (r *recorder) take() []*cafiv1.FileEvent {
 	return ev
 }
 
-func startRecorder(t *testing.T) (*recorder, string) {
+func startRecorder(t testing.TB) (*recorder, string) {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -80,7 +81,7 @@ func startRecorder(t *testing.T) (*recorder, string) {
 
 // useMachine points the client at a state database and a server, the way a
 // different machine (its own home, its own state file) would be configured.
-func useMachine(t *testing.T, statePath, serverAddr, token string) {
+func useMachine(t testing.TB, statePath, serverAddr, token string) {
 	t.Helper()
 	t.Setenv("CAFI_DB_URL", statePath)
 	t.Setenv("HOME", t.TempDir())
@@ -98,7 +99,7 @@ func useMachine(t *testing.T, statePath, serverAddr, token string) {
 }
 
 // runCLI runs a cobra command as the user would.
-func runCLI(t *testing.T, cmd *cobra.Command, args ...string) {
+func runCLI(t testing.TB, cmd *cobra.Command, args ...string) {
 	t.Helper()
 	cmd.SetArgs(args)
 	cmd.SetOut(io.Discard)
@@ -114,7 +115,7 @@ func scan(allowEmpty bool) error { return runScan(1, false, false, false, allowE
 
 // copyTree copies a directory tree, preserving file modification times at
 // the precision the scanner uses.
-func copyTree(t *testing.T, src, dst string) {
+func copyTree(t testing.TB, src, dst string) {
 	t.Helper()
 	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -143,7 +144,7 @@ func copyTree(t *testing.T, src, dst string) {
 	}
 }
 
-func copyFile(t *testing.T, src, dst string) {
+func copyFile(t testing.TB, src, dst string) {
 	t.Helper()
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -158,7 +159,7 @@ func copyFile(t *testing.T, src, dst string) {
 }
 
 // dumpState returns the scan state of a source as path -> "blake3|mtime|size|sent".
-func dumpState(t *testing.T, statePath, source string) map[string]string {
+func dumpState(t testing.TB, statePath, source string) map[string]string {
 	t.Helper()
 	st, err := scanner.OpenStateDB(statePath)
 	if err != nil {
@@ -182,4 +183,27 @@ func dumpState(t *testing.T, statePath, source string) map[string]string {
 		out[p] = fmt.Sprintf("%s|%d|%d|%s", h, e.Mtime, e.Size, sent)
 	}
 	return out
+}
+
+// captureOutput returns what fn wrote to stdout and to the standard logger.
+func captureOutput(t testing.TB, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOut, oldLog := os.Stdout, log.Writer()
+	os.Stdout = w
+	log.SetOutput(w)
+	done := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	defer func() { os.Stdout = oldOut; log.SetOutput(oldLog) }()
+	fn()
+	os.Stdout = oldOut
+	log.SetOutput(oldLog)
+	_ = w.Close()
+	return <-done
 }

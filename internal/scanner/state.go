@@ -8,6 +8,14 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
+const (
+	upsertSQL = `INSERT INTO scan_state (source_id, path, blake3, mtime, size, sent_at)
+		 VALUES (?, ?, ?, ?, ?, NULL)
+		 ON CONFLICT(source_id, path) DO UPDATE SET blake3 = ?, mtime = ?, size = ?, sent_at = NULL`
+	markSentSQL = `UPDATE scan_state SET sent_at = ? WHERE source_id = ? AND path = ?`
+	deleteSQL   = `DELETE FROM scan_state WHERE source_id = ? AND path = ?`
+)
+
 // StateDB manages the local SQLite scan state.
 type StateDB struct {
 	db *sql.DB
@@ -28,6 +36,12 @@ func OpenStateDB(path string) (*StateDB, error) {
 	db, err := sql.Open("sqlite3", path)
 	if err != nil {
 		return nil, fmt.Errorf("opening state db: %w", err)
+	}
+	// One connection: a StateWriter batch holds it, and pragmas below apply to it.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("configuring state db: %w", err)
 	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS scan_state (
 		source_id TEXT NOT NULL DEFAULT '',
@@ -133,24 +147,18 @@ func (s *StateDB) GetAll(sourceID string) (map[string]*StateEntry, error) {
 
 // Upsert inserts or updates a state entry (for new/modified candidates after BLAKE3 computation).
 func (s *StateDB) Upsert(sourceID, path, blake3 string, mtime, size int64) error {
-	_, err := s.db.Exec(
-		`INSERT INTO scan_state (source_id, path, blake3, mtime, size, sent_at)
-		 VALUES (?, ?, ?, ?, ?, NULL)
-		 ON CONFLICT(source_id, path) DO UPDATE SET blake3 = ?, mtime = ?, size = ?, sent_at = NULL`,
-		sourceID, path, blake3, mtime, size, blake3, mtime, size)
+	_, err := s.db.Exec(upsertSQL, sourceID, path, blake3, mtime, size, blake3, mtime, size)
 	return err
 }
 
 // MarkSent updates sent_at for a given source_id and path.
 func (s *StateDB) MarkSent(sourceID, path string) error {
-	_, err := s.db.Exec(
-		`UPDATE scan_state SET sent_at = ? WHERE source_id = ? AND path = ?`,
-		time.Now().Unix(), sourceID, path)
+	_, err := s.db.Exec(markSentSQL, time.Now().Unix(), sourceID, path)
 	return err
 }
 
 // Delete removes a state entry by source_id and path.
 func (s *StateDB) Delete(sourceID, path string) error {
-	_, err := s.db.Exec(`DELETE FROM scan_state WHERE source_id = ? AND path = ?`, sourceID, path)
+	_, err := s.db.Exec(deleteSQL, sourceID, path)
 	return err
 }

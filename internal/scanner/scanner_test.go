@@ -30,10 +30,11 @@ func TestWalkDirectory_RelativePaths(t *testing.T) {
 		}
 	}
 
-	found, err := WalkDirectory("test", tmpDir, nil, false)
+	res, err := WalkDirectory("test", tmpDir, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := res.Files
 
 	if len(found) != len(files) {
 		t.Errorf("expected %d files, got %d", len(files), len(found))
@@ -73,10 +74,11 @@ func TestWalkDirectory_Ignore(t *testing.T) {
 	}
 	gitIgnore := ignore.CompileIgnoreLines(patterns...)
 
-	found, err := WalkDirectory("test", tmpDir, gitIgnore, false)
+	res, err := WalkDirectory("test", tmpDir, gitIgnore, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := res.Files
 
 	expected := []string{"a.txt", "sub/c.txt"}
 	if len(found) != len(expected) {
@@ -113,16 +115,16 @@ func TestProcessCandidates_RelativePaths(t *testing.T) {
 		},
 	}
 
-	err := ProcessCandidates(tmpDir, candidates)
-	if err != nil {
-		t.Fatalf("ProcessCandidates failed: %v", err)
+	ok, failed := ProcessCandidates(tmpDir, candidates)
+	if len(failed) != 0 || len(ok) != 1 {
+		t.Fatalf("ProcessCandidates: ok=%d failed=%v", len(ok), failed)
 	}
 
-	if candidates[0].Blake3 == "" {
+	if ok[0].Blake3 == "" {
 		t.Error("expected Blake3 to be computed")
 	}
-	if !strings.Contains(candidates[0].MimeType, "text/plain") {
-		t.Errorf("expected text/plain, got %s", candidates[0].MimeType)
+	if !strings.Contains(ok[0].MimeType, "text/plain") {
+		t.Errorf("expected text/plain, got %s", ok[0].MimeType)
 	}
 }
 
@@ -466,8 +468,8 @@ func TestWalkDirectory_UnusableRoot(t *testing.T) {
 		"file":     file,
 		"dangling": dangling,
 	} {
-		if files, err := WalkDirectory("test", root, nil, false); err == nil {
-			t.Errorf("%s root: no error (files: %v)", name, files)
+		if res, err := WalkDirectory("test", root, nil, false); err == nil {
+			t.Errorf("%s root: no error (files: %v)", name, res.Files)
 		}
 	}
 }
@@ -485,11 +487,121 @@ func TestWalkDirectory_SymlinkRootIsFollowed(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	found, err := WalkDirectory("test", link, nil, false)
+	res, err := WalkDirectory("test", link, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := res.Files
 	if _, ok := found["sub/a.txt"]; len(found) != 1 || !ok {
 		t.Errorf("found %v, want only sub/a.txt", found)
+	}
+}
+
+// skipIfRoot: file permissions do not apply to root, so the tests that rely on
+// EACCES cannot run (they do in CI and as a normal user).
+func skipIfRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: permission errors cannot be provoked")
+	}
+}
+
+func lockDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+}
+
+// An unreadable sub-directory is reported with its error code, the rest of
+// the walk goes on.
+func TestWalkDirectory_UnreadableSubdirectory(t *testing.T) {
+	skipIfRoot(t)
+	root := t.TempDir()
+	for _, f := range []string{"ok/a.txt", "locked/secret.txt", "locked/deep/b.txt", "top.txt"} {
+		p := filepath.Join(root, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(f), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lockDir(t, filepath.Join(root, "locked"))
+
+	res, err := WalkDirectory("test", root, nil, false)
+	if err != nil {
+		t.Fatalf("an unreadable sub-directory must not fail the walk: %v", err)
+	}
+	if len(res.Files) != 2 || res.Files["ok/a.txt"].Path == "" || res.Files["top.txt"].Path == "" {
+		t.Errorf("files: %v", res.Files)
+	}
+	if len(res.Unreadable) != 1 || res.Unreadable[0] != (Unreadable{Path: "locked", Code: "EACCES", IsDir: true}) {
+		t.Errorf("unreadable: %+v", res.Unreadable)
+	}
+}
+
+// An unreadable root is a failure, not a partial result.
+func TestWalkDirectory_UnlistableRootFails(t *testing.T) {
+	skipIfRoot(t)
+	root := filepath.Join(t.TempDir(), "root")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lockDir(t, root)
+	if _, err := WalkDirectory("test", root, nil, false); err == nil {
+		t.Error("unlistable root accepted")
+	}
+}
+
+func TestProcessCandidates_UnreadableFileIsReportedNotFatal(t *testing.T) {
+	skipIfRoot(t)
+	root := t.TempDir()
+	for _, f := range []string{"good.txt", "bad.txt", "also-good.txt"} {
+		if err := os.WriteFile(filepath.Join(root, f), []byte(f), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(root, "bad.txt"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	ok, failed := ProcessCandidates(root, []Candidate{
+		{Type: CandidateNew, Path: "good.txt"}, {Type: CandidateNew, Path: "bad.txt"}, {Type: CandidateNew, Path: "also-good.txt"},
+	})
+	if len(ok) != 2 || ok[0].Blake3 == "" || ok[1].Blake3 == "" {
+		t.Errorf("processed: %+v", ok)
+	}
+	if len(failed) != 1 || failed[0].Path != "bad.txt" || failed[0].Code != "EACCES" {
+		t.Errorf("failed: %+v", failed)
+	}
+}
+
+func TestFilterDeleted(t *testing.T) {
+	unreadable := []Unreadable{{Path: "locked", Code: "EACCES", IsDir: true}, {Path: "x/y", Code: "EIO"}}
+	deleted := []string{"locked/a.txt", "locked/deep/b.txt", "lockedother/c.txt", "x/y", "x/y/z.txt", "x/yy", "gone.txt"}
+	kept, shielded := FilterDeleted(deleted, unreadable)
+	if shielded != 4 {
+		t.Errorf("shielded %d, want 4", shielded)
+	}
+	want := []string{"lockedother/c.txt", "x/yy", "gone.txt"}
+	if strings.Join(kept, ",") != strings.Join(want, ",") {
+		t.Errorf("kept %v, want %v", kept, want)
+	}
+	if kept, n := FilterDeleted(deleted, nil); len(kept) != len(deleted) || n != 0 {
+		t.Error("no unreadable paths must keep everything")
+	}
+	if got := SummarizeCodes([]Unreadable{{Code: "EIO"}, {Code: "EACCES"}, {Code: "EACCES"}}); got != "EACCES 2, EIO 1" {
+		t.Errorf("summary %q", got)
+	}
+}
+
+func TestErrCode(t *testing.T) {
+	_, err := os.Open(filepath.Join(t.TempDir(), "missing"))
+	if got := ErrCode(err); got != "ENOENT" {
+		t.Errorf("ErrCode = %s", got)
+	}
+	if got := ErrCode(fmt.Errorf("plain")); got != "ERR" {
+		t.Errorf("ErrCode = %s", got)
 	}
 }
