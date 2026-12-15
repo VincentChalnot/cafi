@@ -5,14 +5,17 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/folders"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"github.com/VincentChalnot/cafi/internal/server"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +31,9 @@ func main() {
 	rootCmd.AddCommand(sourceCmd())
 	rootCmd.AddCommand(tokenCmd())
 	rootCmd.AddCommand(migrateCmd())
+	rootCmd.AddCommand(secretCmd())
+	rootCmd.AddCommand(webtokenCmd())
+	rootCmd.AddCommand(foldersCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -68,7 +74,7 @@ func serveCmd() *cobra.Command {
 	var verbose bool
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Run the gRPC server",
+		Short: "Run the gRPC and HTTP servers",
 		Run: func(cmd *cobra.Command, args []string) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -78,6 +84,20 @@ func serveCmd() *cobra.Command {
 				log.Fatal(err)
 			}
 			defer pool.Close()
+
+			// The HTTP API needs its signing key: fail before listening on anything.
+			httpServer, err := newHTTPServer(cfg, database)
+			if err != nil {
+				log.Fatal(err)
+			}
+
+			// Folder statistics are recomputed in the background after sync
+			// sessions; a database populated before they existed is backfilled now.
+			folderWorker := folders.NewMaintainer(database, folders.DefaultDebounce)
+			go folderWorker.Run(ctx)
+			if err := folderWorker.Backfill(ctx); err != nil {
+				log.Printf("Checking folder statistics: %v", err)
+			}
 
 			// Set up auth interceptor
 			authInterceptor := auth.NewInterceptor(database)
@@ -89,7 +109,9 @@ func serveCmd() *cobra.Command {
 				grpc.StreamInterceptor(authInterceptor.StreamInterceptor()),
 				grpc.UnaryInterceptor(authInterceptor.UnaryInterceptor()),
 			)
-			cafiv1.RegisterIndexerServer(grpcServer, server.NewIndexerServer(database, verbose))
+			indexer := server.NewIndexerServer(database, verbose)
+			indexer.Folders = folderWorker
+			cafiv1.RegisterIndexerServer(grpcServer, indexer)
 
 			lis, err := net.Listen("tcp", cfg.GRPCAddr)
 			if err != nil {
@@ -102,8 +124,18 @@ func serveCmd() *cobra.Command {
 			go func() {
 				sig := <-sigCh
 				log.Printf("Received signal %v, shutting down gracefully...", sig)
+				shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+				defer stop()
+				_ = httpServer.Shutdown(shutdownCtx)
 				grpcServer.GracefulStop()
 				cancel()
+			}()
+
+			go func() {
+				log.Printf("HTTP API listening on %s", cfg.HTTPAddr)
+				if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+					log.Fatalf("HTTP server error: %v", err)
+				}
 			}()
 
 			log.Printf("gRPC server listening on %s", cfg.GRPCAddr)

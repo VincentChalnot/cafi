@@ -49,3 +49,30 @@ func TestLoadConfigMissingDatabaseURL(t *testing.T) {
 		t.Fatal("Expected error due to missing DATABASE_URL, got nil")
 	}
 }
+
+func TestLoadHTTPSettings(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("HTTP_PORT", "")
+	t.Setenv("HTTP_CORS_ORIGINS", "")
+	t.Setenv("CAFI_JWT_SECRET", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTPAddr != ":8080" || len(cfg.CORSOrigins) != 0 || cfg.JWTSecret != "" || cfg.LogLevel != "info" {
+		t.Errorf("defaults: %+v", cfg)
+	}
+
+	t.Setenv("HTTP_PORT", "9000")
+	t.Setenv("HTTP_CORS_ORIGINS", " https://a.example.org , https://b.example.org,, ")
+	t.Setenv("CAFI_JWT_SECRET", "s3cret")
+	t.Setenv("CAFI_LOG_LEVEL", "debug")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTPAddr != ":9000" || cfg.JWTSecret != "s3cret" || cfg.LogLevel != "debug" ||
+		len(cfg.CORSOrigins) != 2 || cfg.CORSOrigins[0] != "https://a.example.org" || cfg.CORSOrigins[1] != "https://b.example.org" {
+		t.Errorf("configured: %+v", cfg)
+	}
+}

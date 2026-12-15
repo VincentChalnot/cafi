@@ -1,0 +1,320 @@
+// Package httpapi is the HTTP/JSON read API of Cafi (specs/02-web-api.md): a
+// UI-agnostic view of the index (sources, folders, blobs, search) behind JWT
+// authentication.
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/webauth"
+)
+
+// Version is the server version reported by /api/v1/session; set at link time.
+var Version = "dev"
+
+// Capabilities advertised by this server. The UI branches on this list, never
+// on the version. It grows as phases land (spec 02 §4.1).
+var Capabilities = []string{"search.filename", "folders"}
+
+// Config configures a Server.
+type Config struct {
+	DB       *db.DB
+	Verifier *webauth.Verifier
+	Logger   *slog.Logger
+	// CORSOrigins is the explicit allowlist of browser origins.
+	CORSOrigins []string
+	// RateLimit is requests per second per token; RateBurst the bucket size.
+	RateLimit float64
+	RateBurst int
+	// SearchTimeout is the statement timeout of every search.
+	SearchTimeout time.Duration
+	// SlowQuery is the duration above which a search is logged, with its body.
+	SlowQuery time.Duration
+	// Now is the clock; time.Now when nil.
+	Now func() time.Time
+}
+
+// Server is the HTTP API.
+type Server struct {
+	cfg     Config
+	log     *slog.Logger
+	limiter *limiter
+	origins map[string]bool
+	now     func() time.Time
+}
+
+// New builds a Server, filling defaults.
+func New(cfg Config) *Server {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.RateLimit <= 0 {
+		cfg.RateLimit = 20
+	}
+	if cfg.RateBurst <= 0 {
+		cfg.RateBurst = 50
+	}
+	if cfg.SearchTimeout <= 0 {
+		cfg.SearchTimeout = 10 * time.Second
+	}
+	if cfg.SlowQuery <= 0 {
+		cfg.SlowQuery = 500 * time.Millisecond
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	s := &Server{cfg: cfg, log: cfg.Logger, now: now, origins: map[string]bool{}}
+	for _, o := range cfg.CORSOrigins {
+		if o = strings.TrimSpace(o); o != "" {
+			s.origins[o] = true
+		}
+	}
+	s.limiter = newLimiter(cfg.RateLimit, cfg.RateBurst, now)
+	return s
+}
+
+type ctxKey int
+
+const (
+	principalKey ctxKey = iota
+	infoKey
+)
+
+// reqInfo carries per-request facts from handlers to the access log.
+type reqInfo struct {
+	jti     string
+	results int
+	body    []byte // search body, kept for the slow-query log
+}
+
+type route struct {
+	pattern string
+	h       func(http.ResponseWriter, *http.Request, *webauth.Principal) *apiError
+	plain   http.HandlerFunc
+}
+
+func (s *Server) routes() []route {
+	return []route{
+		{pattern: "GET /healthz", plain: func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		}},
+		{pattern: "GET /readyz", plain: s.readyz},
+		{pattern: "GET /api/v1/session", h: s.session},
+		{pattern: "GET /api/v1/sources", h: s.sources},
+		{pattern: "GET /api/v1/sources/{code}/folder", h: s.sourceFolder},
+		{pattern: "GET /api/v1/stats", h: s.stats},
+		{pattern: "POST /api/v1/search", h: s.search},
+		{pattern: "GET /api/v1/blobs/{blake3}", h: s.blob},
+		{pattern: "GET /api/v1/folders", h: s.folderSearch},
+		{pattern: "GET /api/v1/folders/{id}", h: s.folderByID},
+		{pattern: "GET /api/v1/folders/{id}/children", h: s.folderChildren},
+		{pattern: "GET /api/v1/folders/{id}/files", h: s.folderFiles},
+	}
+}
+
+// Routes lists the "METHOD /path" patterns the server answers (the paths use
+// the OpenAPI {name} syntax). The OpenAPI document must describe each of them.
+func (s *Server) Routes() []string {
+	var out []string
+	for _, r := range s.routes() {
+		out = append(out, r.pattern)
+	}
+	return out
+}
+
+// Handler returns the routed, wrapped handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	paths := newPathIndex()
+	for _, r := range s.routes() {
+		if r.plain != nil {
+			mux.HandleFunc(r.pattern, r.plain)
+		} else {
+			mux.HandleFunc(r.pattern, s.authenticated(r.h))
+		}
+		paths.add(r.pattern)
+	}
+	mux.HandleFunc("/", s.notFound(paths))
+	return s.recoverer(s.accessLog(s.cors(mux)))
+}
+
+// authenticated checks the bearer token, applies the rate limit and calls h.
+func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, *webauth.Principal) *apiError) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(auth, prefix) || strings.TrimSpace(auth[len(prefix):]) == "" {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="cafi"`)
+			writeAPIError(w, errf(http.StatusUnauthorized, CodeMissingToken, "an Authorization: Bearer <token> header is required"))
+			return
+		}
+		p, err := s.cfg.Verifier.Verify(r.Context(), strings.TrimSpace(auth[len(prefix):]))
+		if err != nil {
+			if errors.Is(err, webauth.ErrUnauthorized) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="cafi", error="invalid_token"`)
+				writeAPIError(w, errf(http.StatusUnauthorized, CodeInvalidToken, err.Error()))
+				return
+			}
+			s.log.Error("verifying token", "err", err)
+			writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+			return
+		}
+		if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
+			info.jti = p.JTI
+		}
+		if ok, wait := s.limiter.allow(p.JTI); !ok {
+			secs := int((wait + time.Second - 1) / time.Second)
+			w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
+			writeAPIError(w, errf(http.StatusTooManyRequests, CodeRateLimited, "too many requests").with("retry_after_seconds", max(secs, 1)))
+			return
+		}
+		if e := h(w, r.WithContext(context.WithValue(r.Context(), principalKey, p)), p); e != nil {
+			if e.Status >= 500 {
+				s.log.Error("request failed", "code", e.Code, "msg", e.Message, "path", r.URL.Path)
+			}
+			writeAPIError(w, e)
+		}
+	}
+}
+
+func internalErr(err error) *apiError {
+	return errf(http.StatusInternalServerError, CodeInternal, "internal error: "+err.Error())
+}
+
+func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.cfg.DB.Ping(ctx); err != nil {
+		writeAPIError(w, errf(http.StatusServiceUnavailable, CodeNotReady, "database not reachable"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+// statusWriter records the status for the access log.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (s *Server) accessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := s.now()
+		info := &reqInfo{}
+		sw := &statusWriter{ResponseWriter: w}
+		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), infoKey, info)))
+		if sw.status == 0 {
+			sw.status = http.StatusOK
+		}
+		dur := s.now().Sub(start)
+		attrs := []any{"method", r.Method, "path", r.URL.Path, "status", sw.status, "duration_ms", dur.Milliseconds()}
+		if info.jti != "" {
+			attrs = append(attrs, "jti", info.jti)
+		}
+		if r.URL.Path == "/api/v1/search" {
+			attrs = append(attrs, "results", info.results)
+			if dur >= s.cfg.SlowQuery && info.body != nil {
+				attrs = append(attrs, "slow", true, "request", string(info.body))
+				s.log.Warn("slow search", attrs...)
+				return
+			}
+		}
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+			s.log.Debug("http", attrs...)
+			return
+		}
+		s.log.Info("http", attrs...)
+	})
+}
+
+func (s *Server) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				s.log.Error("panic in handler", "panic", v, "stack", string(debug.Stack()))
+				writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// cors answers preflights and adds the CORS headers for allowlisted origins.
+// There is no wildcard: a token is involved (spec 02 §3).
+func (s *Server) cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" && s.origins[origin] {
+			w.Header().Add("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Max-Age", "86400")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		} else if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+			w.WriteHeader(http.StatusNoContent) // preflight from an unknown origin: no CORS headers
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func asMaxBytes(err error, target **http.MaxBytesError) bool { return errors.As(err, target) }
+
+// pathIndex knows which methods each route path accepts, to tell "no such
+// endpoint" (404) from "wrong method" (405) in JSON.
+type pathIndex struct {
+	mux     *http.ServeMux
+	methods map[string][]string // path pattern -> methods
+}
+
+func newPathIndex() *pathIndex {
+	return &pathIndex{mux: http.NewServeMux(), methods: map[string][]string{}}
+}
+
+// add registers a "METHOD /path" pattern.
+func (p *pathIndex) add(pattern string) {
+	method, path, _ := strings.Cut(pattern, " ")
+	if _, ok := p.methods[path]; !ok {
+		p.mux.HandleFunc(path, func(http.ResponseWriter, *http.Request) {})
+	}
+	p.methods[path] = append(p.methods[path], method)
+}
+
+// notFound answers requests no method-specific route took.
+func (s *Server) notFound(paths *pathIndex) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := paths.mux.Handler(r); pattern != "" {
+			allow := strings.Join(paths.methods[pattern], ", ")
+			w.Header().Set("Allow", allow)
+			writeAPIError(w, errf(http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed on this endpoint").with("allow", paths.methods[pattern]))
+			return
+		}
+		writeAPIError(w, errf(http.StatusNotFound, CodeNotFound, "no such endpoint"))
+	}
+}

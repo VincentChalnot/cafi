@@ -1,0 +1,253 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http"
+	"sort"
+	"time"
+
+	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/markers"
+	"github.com/VincentChalnot/cafi/internal/webauth"
+)
+
+// rfc3339 renders a Unix-seconds mtime the way the API does (spec 02 §3).
+func rfc3339(unix int64) string { return time.Unix(unix, 0).UTC().Format(time.RFC3339) }
+
+func rfc3339Ptr(unix *int64) *string {
+	if unix == nil {
+		return nil
+	}
+	s := rfc3339(*unix)
+	return &s
+}
+
+func timePtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
+}
+
+func strategyName(s int) string {
+	switch s {
+	case 1:
+		return "local"
+	case 2:
+		return "remote"
+	default:
+		return "none"
+	}
+}
+
+// GET /api/v1/session
+func (s *Server) session(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+	if q := newQuery(r); q.err != nil {
+		return q.err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":       map[string]any{"id": p.UserID, "username": p.Username},
+		"scope":      p.Scope,
+		"expires_at": p.ExpiresAt.UTC().Format(time.RFC3339),
+		"server": map[string]any{
+			"version":      Version,
+			"capabilities": Capabilities,
+		},
+	})
+	return nil
+}
+
+type sourceDTO struct {
+	Code           string  `json:"code"`
+	Strategy       string  `json:"strategy"`
+	Path           *string `json:"path"`
+	FileCount      int64   `json:"file_count"`
+	TotalSize      int64   `json:"total_size"`
+	LastSeenAt     *string `json:"last_seen_at"`
+	Online         bool    `json:"online"`
+	FoldersBuiltAt *string `json:"folders_built_at"`
+	// FoldersStale is true while file_count, total_size and the folder
+	// statistics do not yet reflect the latest sync.
+	FoldersStale bool `json:"folders_stale"`
+}
+
+// GET /api/v1/sources
+func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+	if q := newQuery(r); q.err != nil {
+		return q.err
+	}
+	list, err := s.cfg.DB.ListSourcesWithStats(r.Context(), p.UserID)
+	if err != nil {
+		return internalErr(err)
+	}
+	out := make([]sourceDTO, 0, len(list))
+	for _, src := range list {
+		out = append(out, sourceDTO{
+			Code: src.Code, Strategy: strategyName(src.Strategy), Path: src.Path,
+			FileCount: src.FileCount, TotalSize: src.TotalSize,
+			LastSeenAt: timePtr(src.LastSeenAt), Online: false,
+			FoldersBuiltAt: timePtr(src.FoldersBuiltAt),
+			FoldersStale:   src.FoldersStale(),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
+	return nil
+}
+
+// GET /api/v1/stats
+func (s *Server) stats(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+	if q := newQuery(r); q.err != nil {
+		return q.err
+	}
+	st, err := s.cfg.DB.GetIndexStats(r.Context(), p.UserID)
+	if err != nil {
+		return internalErr(err)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"paths":       st.Paths,
+		"blobs":       st.Blobs,
+		"total_bytes": st.TotalBytes,
+		"dedup_bytes": st.DedupBytes,
+		"index_queue": st.QueueByStatus,
+		"extraction": map[string]any{
+			"blobs_with_content": st.BlobsWithContent,
+			"blobs":              st.Blobs,
+		},
+		"folders_stale_sources": st.FoldersStaleCount,
+	})
+	return nil
+}
+
+type blobPathDTO struct {
+	Source   string `json:"source"`
+	Folder   string `json:"folder"`
+	Filename string `json:"filename"`
+	Path     string `json:"path"`
+	Mtime    string `json:"mtime"`
+}
+
+func joinPath(folder, filename string) string {
+	if folder == "" {
+		return filename
+	}
+	return folder + "/" + filename
+}
+
+func pathDTO(p db.BlobPath) blobPathDTO {
+	return blobPathDTO{Source: p.Source, Folder: p.Folder, Filename: p.Filename, Path: joinPath(p.Folder, p.Filename), Mtime: rfc3339(p.Mtime)}
+}
+
+// GET /api/v1/blobs/{blake3}
+func (s *Server) blob(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+	if q := newQuery(r); q.err != nil {
+		return q.err
+	}
+	hash := r.PathValue("blake3")
+	b, err := s.cfg.DB.GetBlobDetail(r.Context(), p.UserID, hash)
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		return errf(http.StatusNotFound, CodeBlobNotFound, "no such blob").with("blake3", hash)
+	case err != nil:
+		return internalErr(err)
+	}
+	paths := make([]blobPathDTO, 0, len(b.Paths))
+	for _, bp := range b.Paths {
+		paths = append(paths, pathDTO(bp))
+	}
+	metadata := make([]map[string]string, 0, len(b.Metadata))
+	for _, m := range b.Metadata {
+		metadata = append(metadata, map[string]string{"code": m.Code, "value": m.Value})
+	}
+	blocks := make([]map[string]any, 0, len(b.Content))
+	for _, c := range b.Content {
+		blocks = append(blocks, map[string]any{"code": c.Code, "length": c.Length})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"blake3":         b.Blake3,
+		"size":           b.Size,
+		"mime_type":      b.MimeType,
+		"first_seen_at":  b.FirstSeenAt.UTC().Format(time.RFC3339),
+		"paths":          paths,
+		"metadata":       metadata,
+		"content_blocks": blocks,
+		"artifacts":      []any{},
+		"availability": map[string]any{
+			"local_sources":   nonNil(b.LocalCodes),
+			"online_sources":  []string{}, // nothing holds a persistent session before daemon mode
+			"holding_sources": nonNil(b.HoldingCodes),
+		},
+		"index_status": b.IndexStatus,
+	})
+	return nil
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+type markerDTO struct {
+	// Name is the file name, or the directory name followed by "/".
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Category string `json:"category"`
+	Weak     bool   `json:"weak"`
+}
+
+type countDTO struct {
+	Value string `json:"value"`
+	Count int64  `json:"count"`
+}
+
+type folderDTO struct {
+	ID              int64       `json:"id"`
+	Source          string      `json:"source"`
+	Path            string      `json:"path"`
+	Name            string      `json:"name"`
+	ParentID        *int64      `json:"parent_id"`
+	Depth           int         `json:"depth"`
+	FolderCount     int         `json:"folder_count"`
+	DirectFileCount int64       `json:"direct_file_count"`
+	FileCount       int64       `json:"file_count"`
+	DirectSize      int64       `json:"direct_size"`
+	TotalSize       int64       `json:"total_size"`
+	MimeTypes       []countDTO  `json:"mime_types"`
+	MinMtime        *string     `json:"min_mtime"`
+	MaxMtime        *string     `json:"max_mtime"`
+	Markers         []markerDTO `json:"markers"`
+	// Stale is true while the statistics do not yet reflect the latest sync.
+	Stale      bool   `json:"stale"`
+	ComputedAt string `json:"computed_at"`
+}
+
+func toFolderDTO(f db.Folder) folderDTO {
+	mimes := make([]countDTO, 0, len(f.MimeCounts))
+	for v, n := range f.MimeCounts {
+		mimes = append(mimes, countDTO{Value: v, Count: n})
+	}
+	sort.Slice(mimes, func(i, j int) bool {
+		if mimes[i].Count != mimes[j].Count {
+			return mimes[i].Count > mimes[j].Count
+		}
+		return mimes[i].Value < mimes[j].Value
+	})
+	ms := make([]markerDTO, 0, len(f.Markers))
+	for _, key := range f.Markers { // stored sorted by key
+		m, ok := markers.Lookup(key)
+		if !ok {
+			ms = append(ms, markerDTO{Name: key, Type: "unknown", Category: "other"})
+			continue
+		}
+		ms = append(ms, markerDTO{Name: key, Type: m.Type, Category: m.Category, Weak: m.Weak})
+	}
+	return folderDTO{
+		ID: f.ID, Source: f.SourceCode, Path: f.Path, Name: f.Name, ParentID: f.ParentID, Depth: f.Depth,
+		FolderCount: f.FolderCount, DirectFileCount: f.DirectFileCount, FileCount: f.FileCount,
+		DirectSize: f.DirectSize, TotalSize: f.TotalSize, MimeTypes: mimes,
+		MinMtime: rfc3339Ptr(f.MinMtime), MaxMtime: rfc3339Ptr(f.MaxMtime), Markers: ms,
+		Stale: f.Stale(), ComputedAt: f.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}

@@ -1,0 +1,227 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/VincentChalnot/cafi/internal/config"
+	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/httpapi"
+	"github.com/VincentChalnot/cafi/internal/webauth"
+	"github.com/spf13/cobra"
+)
+
+func newLogger(level string) *slog.Logger {
+	var l slog.Level
+	if err := l.UnmarshalText([]byte(strings.ToUpper(level))); err != nil {
+		l = slog.LevelInfo
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
+}
+
+// newHTTPServer builds the HTTP API server. It refuses to start without a
+// valid CAFI_JWT_SECRET.
+func newHTTPServer(cfg *config.Config, database *db.DB) (*http.Server, error) {
+	verifier, err := webauth.NewVerifier(database, cfg.JWTSecret)
+	if err != nil {
+		return nil, fmt.Errorf("the HTTP API cannot start: %w", err)
+	}
+	api := httpapi.New(httpapi.Config{
+		DB: database, Verifier: verifier, Logger: newLogger(cfg.LogLevel), CORSOrigins: cfg.CORSOrigins,
+	})
+	return &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}, nil
+}
+
+func secretCmd() *cobra.Command {
+	c := &cobra.Command{Use: "secret", Short: "Manage the JWT signing secret"}
+	c.AddCommand(&cobra.Command{
+		Use:   "generate",
+		Short: "Print a random value suitable for CAFI_JWT_SECRET",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := webauth.GenerateSecret()
+			if err != nil {
+				return err
+			}
+			fmt.Println(s)
+			return nil
+		},
+	})
+	return c
+}
+
+func webtokenCmd() *cobra.Command {
+	c := &cobra.Command{Use: "webtoken", Short: "Manage web (JWT) tokens for the HTTP API"}
+
+	var name, ttlStr string
+	create := &cobra.Command{
+		Use:   "create <username>",
+		Short: "Issue a web token (printed once, not recoverable)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ttl, err := parseTTL(ttlStr)
+			if err != nil {
+				return err
+			}
+			ctx := context.Background()
+			database, pool, cfg, err := initDB(ctx)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			if err := webauth.ValidateSecret(cfg.JWTSecret); err != nil {
+				return err
+			}
+			userID, err := database.GetUserID(ctx, args[0])
+			if err != nil {
+				return fmt.Errorf("user %q not found: %w", args[0], err)
+			}
+			jwt, t, err := webauth.Issue(ctx, database, cfg.JWTSecret, userID, name, "admin", ttl, time.Now())
+			if err != nil {
+				return fmt.Errorf("issuing token: %w", err)
+			}
+			fmt.Fprintf(os.Stderr, "Web token %q created for %s (expires %s). It is shown once:\n", t.Name, args[0], t.ExpiresAt.UTC().Format(time.RFC3339))
+			fmt.Println(jwt)
+			return nil
+		},
+	}
+	create.Flags().StringVar(&name, "name", "browser", "Name of the token")
+	create.Flags().StringVar(&ttlStr, "ttl", "90d", "Lifetime (e.g. 90d, 12h)")
+
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List web tokens",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := context.Background()
+			database, pool, _, err := initDB(ctx)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			tokens, err := database.ListWebTokens(ctx)
+			if err != nil {
+				return err
+			}
+			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintln(tw, "USER\tNAME\tJTI\tEXPIRES\tSTATUS\tLAST USED")
+			for _, t := range tokens {
+				status := "active"
+				switch {
+				case t.RevokedAt != nil:
+					status = "revoked"
+				case time.Now().After(t.ExpiresAt):
+					status = "expired"
+				}
+				last := "never"
+				if t.LastUsedAt != nil {
+					last = t.LastUsedAt.UTC().Format(time.RFC3339)
+				}
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", t.Username, t.Name, t.JTI, t.ExpiresAt.UTC().Format(time.RFC3339), status, last)
+			}
+			return tw.Flush()
+		},
+	}
+
+	revoke := &cobra.Command{
+		Use:   "revoke <username> <name>",
+		Short: "Revoke a web token (effective within 60 s, no restart needed)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := context.Background()
+			database, pool, _, err := initDB(ctx)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			userID, err := database.GetUserID(ctx, args[0])
+			if err != nil {
+				return fmt.Errorf("user %q not found: %w", args[0], err)
+			}
+			if err := database.RevokeWebToken(ctx, userID, args[1]); err != nil {
+				return err
+			}
+			fmt.Printf("Web token %q of %s revoked\n", args[1], args[0])
+			return nil
+		},
+	}
+	c.AddCommand(create, list, revoke)
+	return c
+}
+
+// parseTTL accepts Go durations plus a "d" (days) suffix.
+func parseTTL(s string) (time.Duration, error) {
+	if strings.HasSuffix(s, "d") {
+		var days int
+		if _, err := fmt.Sscanf(strings.TrimSuffix(s, "d"), "%d", &days); err != nil || days <= 0 {
+			return 0, fmt.Errorf("invalid --ttl %q", s)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid --ttl %q", s)
+	}
+	return d, nil
+}
+
+func foldersCmd() *cobra.Command {
+	c := &cobra.Command{Use: "folders", Short: "Maintain the folder statistics"}
+	var source string
+	rebuild := &cobra.Command{
+		Use:   "rebuild",
+		Short: "Recompute folders and their statistics from the indexed paths",
+		Long: `Recompute the folders table (direct and recursive file counts and sizes, MIME
+distribution, mtime range, project markers) of every source, or of --source.
+
+Folders are maintained automatically after each sync session, and a database
+populated before they existed is backfilled when the server starts. Run this
+command to force a rebuild: after changing the marker table, or to backfill
+without restarting the server. It is idempotent and safe to run while the
+server is up.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := context.Background()
+			database, pool, _, err := initDB(ctx)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			var ids []int
+			if source != "" {
+				if ids, err = database.SourceIDByCode(ctx, source); err != nil {
+					return err
+				}
+				if len(ids) == 0 {
+					return fmt.Errorf("source %q not found", source)
+				}
+			} else if ids, err = database.AllSourceIDs(ctx); err != nil {
+				return err
+			}
+			for _, id := range ids {
+				start := time.Now()
+				n, err := database.RebuildFolders(ctx, id)
+				if err != nil {
+					return err
+				}
+				fmt.Printf("source %d: %d folders in %s\n", id, n, time.Since(start).Round(time.Millisecond))
+			}
+			return nil
+		},
+	}
+	rebuild.Flags().StringVar(&source, "source", "", "Only the source with this code")
+	c.AddCommand(rebuild)
+	return c
+}
