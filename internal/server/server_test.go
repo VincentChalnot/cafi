@@ -2,67 +2,23 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"testing"
-	"time"
 
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/db"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
-	dockerclient "github.com/docker/docker/client"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
+	"github.com/VincentChalnot/cafi/internal/testdb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 )
 
 func TestSyncFlow(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping integration test in short mode")
-	}
-	skipIfNoDocker(t)
-
 	ctx := context.Background()
-
-	// Start Postgres container
-	pgContainer, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "postgres:16",
-			ExposedPorts: []string{"5432/tcp"},
-			Env: map[string]string{
-				"POSTGRES_USER":     "test",
-				"POSTGRES_PASSWORD": "test",
-				"POSTGRES_DB":       "test",
-			},
-			WaitingFor: wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(30 * time.Second),
-		},
-		Started: true,
-	})
-	if err != nil {
-		t.Fatalf("Failed to start postgres: %v", err)
-	}
-	defer func() { _ = pgContainer.Terminate(ctx) }()
-
-	host, err := pgContainer.Host(ctx)
-	if err != nil {
-		t.Fatalf("Failed to get container host: %v", err)
-	}
-	port, err := pgContainer.MappedPort(ctx, "5432")
-	if err != nil {
-		t.Fatalf("Failed to get mapped port: %v", err)
-	}
-	dsn := fmt.Sprintf("postgres://test:test@%s:%s/test?sslmode=disable", host, port.Port())
-
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("Failed to connect: %v", err)
-	}
-	defer pool.Close()
-
+	// testdb skips in short mode and uses DATABASE_URL when set, otherwise a
+	// throwaway container.
+	pool := testdb.Pool(t)
 	database := db.New(pool)
 	if err := database.RunMigrations(ctx); err != nil {
 		t.Fatalf("Failed to run migrations: %v", err)
@@ -226,20 +182,4 @@ func TestSyncFlow(t *testing.T) {
 
 	// Close stream
 	_ = stream.CloseSend()
-}
-
-// skipIfNoDocker skips the test when no Docker daemon is reachable, so that
-// `mise run test` (and CI without Docker) stays green (foundations §7).
-func skipIfNoDocker(t *testing.T) {
-	t.Helper()
-	cli, err := dockerclient.NewClientWithOpts(dockerclient.FromEnv, dockerclient.WithAPIVersionNegotiation())
-	if err != nil {
-		t.Skipf("Docker client unavailable: %v", err)
-	}
-	defer cli.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if _, err := cli.Ping(ctx); err != nil {
-		t.Skipf("Docker daemon not reachable, skipping integration test: %v", err)
-	}
 }
