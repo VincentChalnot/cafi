@@ -122,7 +122,7 @@ survive recomputation as long as the folder exists.
 
 **Freshness.** Folders are derived from the indexed paths. After a sync session
 that changed a source, the server recomputes that source's folders in the
-background (within a few seconds); until then `stale` is `true` on its folders
+background (within a few seconds; during a long first scan, every two minutes); until then `stale` is `true` on its folders
 and `folders_stale` on the source. A source whose folders were never computed
 answers `409 folders_not_built`.
 

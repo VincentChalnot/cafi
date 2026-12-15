@@ -322,6 +322,10 @@ other users do not exist for it (404, or 422 `unknown_source` in a filter).
   transaction's start time, so a change committed during a rebuild leaves the
   source stale (`index_changed_at > folders_built_at`) and another rebuild is
   scheduled by that session. API responses expose `stale`/`folders_stale`.
+  A first scan of a large tree is a single session lasting hours, so a session
+  that keeps changing a source also schedules it every 2 minutes
+  (`IndexerServer.FolderRefreshInterval`): the tree and its counters grow while
+  the scan runs.
 - **Existence.** A folder exists iff a non-deleted file is somewhere below it;
   directories that only contain excluded or deleted files have no row.
 - **Cost.** A rebuild rewrites every folder row of the source (tens of thousands
@@ -440,7 +444,7 @@ change), wipes the folders (409 `folders_not_built`) and backfills.
 Note the gitignore trap it found: `#recycle/` is a comment, the pattern must be
 `\#recycle/`.
 
-### D26. Measured at 1 million paths
+### D27. Measured at 1 million paths
 
 Synthetic corpus on ParadeDB 0.22.2 (700 000 blobs, 1 000 000 paths in 5 102
 folders, one source), warm, 60 requests per row, `curl` against `serve`:

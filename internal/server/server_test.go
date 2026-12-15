@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"net"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/db"
@@ -14,8 +16,27 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
+// recordingScheduler records the sources the server asked to refresh.
+type recordingScheduler struct {
+	mu  sync.Mutex
+	ids []int
+}
+
+func (r *recordingScheduler) Schedule(id int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ids = append(r.ids, id)
+}
+
+func (r *recordingScheduler) calls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.ids)
+}
+
 func TestSyncFlow(t *testing.T) {
 	ctx := context.Background()
+	scheduled := &recordingScheduler{}
 	// testdb skips in short mode and uses DATABASE_URL when set, otherwise a
 	// throwaway container.
 	pool := testdb.Pool(t)
@@ -62,7 +83,10 @@ func TestSyncFlow(t *testing.T) {
 		t.Fatalf("Failed to listen: %v", err)
 	}
 	grpcServer := grpc.NewServer(grpc.StreamInterceptor(authInt.StreamInterceptor()))
-	cafiv1.RegisterIndexerServer(grpcServer, NewIndexerServer(database, false))
+	indexer := NewIndexerServer(database, false)
+	indexer.Folders = scheduled
+	indexer.FolderRefreshInterval = time.Nanosecond // refresh on every change
+	cafiv1.RegisterIndexerServer(grpcServer, indexer)
 	go func() { _ = grpcServer.Serve(lis) }()
 	defer grpcServer.Stop()
 
@@ -123,6 +147,11 @@ func TestSyncFlow(t *testing.T) {
 	ack := resp.GetEventAck()
 	if ack == nil {
 		t.Fatal("Expected EventAck, got something else")
+	}
+	// A long session refreshes the folders while it runs: the source was
+	// scheduled before the event was acknowledged, not only at the end.
+	if scheduled.calls() != 1 {
+		t.Fatalf("folders scheduled %d times after the first event, want 1", scheduled.calls())
 	}
 	if ack.Blake3 != "abc123def456" || ack.Path != "/test/file.txt" || ack.SourceCode != "test-source" {
 		t.Fatalf("Unexpected ack: %+v", ack)
