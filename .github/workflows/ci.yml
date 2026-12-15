@@ -58,3 +58,60 @@ jobs:
 
       - name: Test (short, no Docker)
         run: go test -short ./...
+
+  integration:
+    name: Integration tests (ParadeDB, migrations up/down/up)
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
+      # The tests use this server instead of starting their own container
+      # (internal/testdb), each in a private schema they drop afterwards.
+      DATABASE_URL: postgres://cafi:cafi@localhost:5432/cafi_test?sslmode=disable
+    services:
+      paradedb:
+        # Same pinned tag as compose.yaml.
+        image: paradedb/paradedb:0.22.2-pg18
+        env:
+          POSTGRES_USER: cafi
+          POSTGRES_PASSWORD: cafi
+          POSTGRES_DB: cafi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cafi -d cafi_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test (all, against the service database)
+        run: go test -count=1 ./...
+
+  docker:
+    name: Docker images build (cafi-client, cafi-server)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [cafi-client, cafi-server]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.target }} (not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,scope=${{ matrix.target }},mode=max

@@ -1,13 +1,61 @@
-FROM golang:1.25-bookworm AS builder
+# syntax=docker/dockerfile:1
+#
+# Multi-target image definition. Build one target at a time:
+#
+#   docker build --target cafi-server -t cafi-server .   # server (default target)
+#   docker build --target cafi-client -t cafi-client .   # client
+#
+# Both images are published to GHCR on a version tag (see
+# .github/workflows/release-images.yml), for linux/amd64.
+#
+# cafi-server is a base image: deployments extend it (FROM cafi-server) with
+# the extraction toolchain they need (poppler, tesseract, ffmpeg, ...).
+ARG GO_VERSION=1.25
 
+FROM golang:${GO_VERSION}-bookworm AS build-base
 WORKDIR /app
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /cafi-server ./cmd/cafi-server/
 
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /cafi-server /usr/local/bin/cafi-server
+# The server is pure Go.
+FROM build-base AS build-server
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -o /out/cafi-server ./cmd/cafi-server/
+
+# The client links go-sqlite3 (its scan state), which needs CGO and glibc: the
+# runtime image must be Debian-based, not scratch/alpine.
+FROM build-base AS build-client
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=1 go build -trimpath -o /out/cafi-client ./cmd/cafi-client/
+
+FROM debian:bookworm-slim AS runtime-base
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Client. The scan state (SQLite) and the server connection live in
+# /var/lib/cafi: mount a volume there. Mount the scanned tree read-only, at
+# the path the source was registered with (the state is keyed by source code
+# and relative path, so only `source update-path` is needed if it moves).
+# CAFI_IGNORE_FILE points at an optional gitignore-style blocklist.
+FROM runtime-base AS cafi-client
+LABEL org.opencontainers.image.source="https://github.com/VincentChalnot/cafi" \
+      org.opencontainers.image.title="cafi-client" \
+      org.opencontainers.image.description="Cafi scan client"
+COPY --from=build-client /out/cafi-client /usr/local/bin/cafi-client
+ENV CAFI_DB_URL=/var/lib/cafi/cafi.db \
+    CAFI_IGNORE_FILE=/etc/cafi/ignore.txt
+WORKDIR /var/lib/cafi
+VOLUME /var/lib/cafi
+ENTRYPOINT ["cafi-client"]
+
+# Server (last stage: the default target of a plain `docker build .`).
+FROM runtime-base AS cafi-server
+LABEL org.opencontainers.image.source="https://github.com/VincentChalnot/cafi" \
+      org.opencontainers.image.title="cafi-server" \
+      org.opencontainers.image.description="Cafi indexing server (base image)"
+COPY --from=build-server /out/cafi-server /usr/local/bin/cafi-server
+EXPOSE 50051
 ENTRYPOINT ["cafi-server"]
 CMD ["serve"]

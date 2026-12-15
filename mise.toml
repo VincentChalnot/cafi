@@ -23,14 +23,18 @@ CGO_ENABLED=0 go build -o bin/cafi-server ./cmd/cafi-server/
 description = "Run golangci-lint"
 run = "golangci-lint run ./..."
 
-# Short mode: skips container-backed integration tests so it is green on a
-# machine without Docker. Use `mise run test-integration` to opt in.
+# Short mode: skips integration tests so it is green on a machine without
+# Docker. Use `mise run test-integration` to opt in.
 [tasks.test]
 description = "Run unit tests (short mode, no Docker required)"
 run = "CGO_ENABLED=1 go test -short ./..."
 
+# Integration tests start their own PostgreSQL container unless DATABASE_URL is
+# set (in which case they use that server, in a private schema of their own).
+# Note: mise sets DATABASE_URL to the dev database below; export a dedicated
+# test database to avoid sharing the server with development data.
 [tasks.test-integration]
-description = "Run all tests including Docker-backed integration tests"
+description = "Run all tests including integration tests (container or DATABASE_URL)"
 run = "CGO_ENABLED=1 go test ./..."
 
 [tasks.vet]
@@ -54,9 +58,24 @@ description = "Create a new empty SQL migration (usage: mise run migrate-create 
 run = "go run ./cmd/cafi-server migrate create"
 
 [tasks.docker-build]
-description = "Build Docker image for cafi-server"
-run = "docker build -t cafi-server ."
+description = "Build the cafi-server and cafi-client Docker images"
+run = """
+docker build --target cafi-server -t cafi-server .
+docker build --target cafi-client -t cafi-client .
+"""
 
 [tasks.run-server]
 description = "Run cafi-server"
 run = "go run ./cmd/cafi-server serve"
+
+[tasks.fixtures]
+description = "Generate the fixture tree and its manifest (usage: mise run fixtures -- --out /tmp/home --seed 42)"
+run = "go run ./cmd/cafi-fixtures"
+
+[tasks.fakellm]
+description = "Run the fake OpenAI-compatible LLM server (usage: mise run fakellm -- --listen :8089)"
+run = "go run ./cmd/cafi-fakellm"
+
+[tasks.verify-client-migration]
+description = "Check with real containers that the client state can move to another machine"
+run = "scripts/verify-client-migration.sh"
