@@ -218,3 +218,11 @@ func (m *Manifest) Projects() []*DirLabel {
 	}
 	return out
 }
+
+// ExclusionPatterns are gitignore-style patterns that remove exactly what the
+// manifest marks as excluded (the default exclusion rules of the plan). A
+// scan that uses them as its ignore file indexes the manifest's non-excluded
+// files, so statistics can be compared with the manifest.
+func ExclusionPatterns() []string {
+	return []string{".git/", "node_modules/", "target/", "__pycache__/", "@eaDir/", `\#recycle/`}
+}
