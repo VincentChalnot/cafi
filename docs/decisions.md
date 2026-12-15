@@ -439,3 +439,29 @@ one; excluded directories answer 404. It then edits a file (only its ancestors
 change), wipes the folders (409 `folders_not_built`) and backfills.
 Note the gitignore trap it found: `#recycle/` is a comment, the pattern must be
 `\#recycle/`.
+
+### D26. Measured at 1 million paths
+
+Synthetic corpus on ParadeDB 0.22.2 (700 000 blobs, 1 000 000 paths in 5 102
+folders, one source), warm, 60 requests per row, `curl` against `serve`:
+
+| Request | p50 | p95 |
+|---|---|---|
+| one selective term (1 match), source + PDF filter | 53 ms | 55 ms |
+| `facture 2021` (two terms), source filter | 60 ms | 63 ms |
+| one very common term (matches 17 % of all paths), source + PDF filter | 247 ms | 259 ms |
+| the same, no filter | 264 ms | 277 ms |
+| browse (empty `q`), newest first, no filter | 511 ms | 521 ms |
+| `GET /sources/{code}/folder` | ~1 ms | |
+| `GET /stats` | ~30 ms | |
+| `cafi-server folders rebuild` (1 M paths) | 2.6 s | |
+
+Spec 02 §9 asks for < 200 ms p95 on a single-term filtered filename search: met
+for selective terms; a term present in a sixth of the corpus costs ~250 ms (the
+grouping of 167 000 matches per blob). Two changes got there: grouping the
+matches per blob with a hash aggregate instead of sorting them (DISTINCT ON cost
+2× more), and computing the page and the capped total in one pass over a
+materialised `best` (they used to be two). The first query after a start is
+slower (a cold index). Browse keeps the sort shape because every path matches;
+a keyset cursor over `(mtime, blob)` is the way to make it cheap if the UI pages
+through the whole corpus.

@@ -175,14 +175,25 @@ func buildCTE(p SearchParams, sourceIDs []int, terms []string, fuzzy bool, a *sq
 	if len(terms) > 0 {
 		score = "pdb.score(fp.id)::float8"
 	}
+	// The best path of every blob. With terms, a hash aggregate is much cheaper
+	// than sorting every match; browsing (no terms, every path matches) sorts
+	// once and keeps the newest path.
+	best := `best AS MATERIALIZED (
+	  SELECT blob_id, max(score) AS score, max(mtime) AS mtime,
+	         (array_agg(path_id ORDER BY score DESC, mtime DESC, path_id))[1] AS path_id
+	    FROM hits GROUP BY blob_id
+	)`
+	if len(terms) == 0 {
+		best = `best AS MATERIALIZED (
+	  SELECT DISTINCT ON (blob_id) blob_id, path_id, score, mtime
+	    FROM hits ORDER BY blob_id, mtime DESC, path_id
+	)`
+	}
 	return `WITH hits AS (
 	  SELECT fp.id AS path_id, fp.blob_id, ` + score + ` AS score, fp.mtime
 	    FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
 	   WHERE ` + strings.Join(where, "\n	     AND ") + `
-	), best AS (
-	  SELECT DISTINCT ON (blob_id) blob_id, path_id, score, mtime
-	    FROM hits ORDER BY blob_id, score DESC, mtime DESC, path_id
-	)`
+	), ` + best
 }
 
 func orderClause(terms []string) string {
@@ -238,38 +249,31 @@ func (d *DB) searchOnce(ctx context.Context, userID int, p SearchParams, sourceI
 			return nil, err
 		}
 	}
+	// Grouping a few hundred thousand matches must not spill to disk.
+	if _, err := tx.Exec(ctx, "SET LOCAL work_mem = '64MB'"); err != nil {
+		return nil, err
+	}
 	res := &SearchResult{Fuzzy: fuzzy, Facets: map[string][]FacetValue{}}
 	order := orderClause(terms)
 
-	// Total, capped.
+	// The page and the (capped) total come from one pass over the matches: the
+	// best path of every blob is computed once (best is materialised).
 	var a sqlArgs
 	cte := buildCTE(p, sourceIDs, terms, fuzzy, &a)
-	var total int64
-	if err := tx.QueryRow(ctx, cte+` SELECT count(*) FROM (SELECT 1 FROM best LIMIT `+fmt.Sprint(SearchTotalCap+1)+`) t`, a.vals...).Scan(&total); err != nil {
-		return nil, err
-	}
-	res.Total = total
-	if total > SearchTotalCap {
-		res.Total, res.TotalIsEstimate = SearchTotalCap, true
-	}
-	if total == 0 {
-		return res, nil
-	}
-
-	// The page.
-	a = sqlArgs{}
-	cte = buildCTE(p, sourceIDs, terms, fuzzy, &a)
 	lim, off := a.add(p.Limit), a.add(p.Offset)
-	rows, err := tx.Query(ctx, cte+` SELECT best.blob_id, best.path_id, best.score FROM best ORDER BY `+order+` LIMIT `+lim+` OFFSET `+off, a.vals...)
+	rows, err := tx.Query(ctx, cte+` SELECT best.blob_id, best.path_id, best.score,
+	       (SELECT count(*) FROM (SELECT 1 FROM best LIMIT `+fmt.Sprint(SearchTotalCap+1)+`) c) AS total
+	  FROM best ORDER BY `+order+` LIMIT `+lim+` OFFSET `+off, a.vals...)
 	if err != nil {
 		return nil, err
 	}
 	var blobIDs, bestPathIDs []int64
 	scores := map[int64]float64{}
+	var total int64
 	for rows.Next() {
 		var blobID, pathID int64
 		var score float64
-		if err := rows.Scan(&blobID, &pathID, &score); err != nil {
+		if err := rows.Scan(&blobID, &pathID, &score, &total); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -279,6 +283,21 @@ func (d *DB) searchOnce(ctx context.Context, userID int, p SearchParams, sourceI
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(blobIDs) == 0 && p.Offset > 0 {
+		// A page past the end: the total is still wanted.
+		var b sqlArgs
+		c := buildCTE(p, sourceIDs, terms, fuzzy, &b)
+		if err := tx.QueryRow(ctx, c+` SELECT count(*) FROM (SELECT 1 FROM best LIMIT `+fmt.Sprint(SearchTotalCap+1)+`) t`, b.vals...).Scan(&total); err != nil {
+			return nil, err
+		}
+	}
+	res.Total = total
+	if total > SearchTotalCap {
+		res.Total, res.TotalIsEstimate = SearchTotalCap, true
+	}
+	if len(blobIDs) == 0 {
+		return res, nil
 	}
 
 	hits := make(map[int64]*SearchHit, len(blobIDs))
