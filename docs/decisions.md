@@ -265,10 +265,16 @@ No code for either exists; both are scheduled after the API/UI phases.
   - A progress line (files, GB, average MB/s, ETA, unreadable count; aggregates
     only) is printed every 30 s while hashing, and once at the end.
   - `scan --dry-run` hashes in parallel too and prints in path order.
-- **Not changed.** The walk is still sequential (`filepath.Walk`): on the real home it
-  is minutes against hours of hashing.
+  - `WalkDirectory` lists directories with 16 concurrent workers instead of
+    `filepath.Walk`. Measured on the real NFS home: the sequential walk made about
+    150 lookups/s (each `lstat` is a round trip), i.e. 20+ minutes for a 190 k-file
+    subtree and over an hour for the whole home, repeated by every incremental scan.
+    Same contract: ignored entries are skipped without being stat'ed, an unlistable
+    root fails the scan, an unlistable directory (not descended into) or an entry that
+    cannot be stat'ed is reported in `Unreadable` (now sorted by path).
 - **Tests.** `HashFile` equals the two separate steps (empty, small, multi-buffer);
   parallel and sequential runs give the same hashes and report the unreadable file
-  once; progress counters add up. The existing scan, migration and unreadable tests pass
+  once; progress counters add up; the parallel walk finds exactly the files of a
+  256-directory tree, honours the ignore rules and reports an unlistable directory. The existing scan, migration and unreadable tests pass
   with `-race`.
 
