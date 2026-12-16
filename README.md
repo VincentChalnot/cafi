@@ -47,6 +47,9 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
 - **Dependency directories** (`vendor/`, `node_modules/`…, configurable in the marker table):
   never projects, not indexed, not classified; a folder known only by its `vendor/` is a
   low-confidence candidate flagged for review ([docs/projects.md](docs/projects.md#dependency-directories)).
+- **Next** (specifications only, [roadmap](docs/architecture.md#7-roadmap-after-v1)): the tidy plan
+  ([09](docs/specs/09-tidy-plan.md)), triage workflows and previews ([10](docs/specs/10-triage-workflows.md)),
+  OIDC identity and multi-user ([11](docs/specs/11-identity-and-multi-user.md)).
 - **HTTP API and web UI** — folder tree with statistics, search, project list
   ([docs/api.md](docs/api.md), [`web/`](web/README.md)).
 - **Content extraction** on the server with sandboxed, declarative processors
