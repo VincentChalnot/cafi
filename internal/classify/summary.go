@@ -32,11 +32,23 @@ type Summary struct {
 	Subfolders *Subfolders    `json:"subfolders,omitempty"`
 	Excerpts   []ExcerptEntry `json:"text_excerpts,omitempty"`
 	Project    *ProjectInfo   `json:"project_detection,omitempty"`
-	Vocabulary []string       `json:"theme_vocabulary,omitempty"`
-	Examples   []Example      `json:"corrected_examples,omitempty"`
+	// DependencyDirs are the dependency directories (vendor, node_modules…)
+	// below the folder, by name and count only: what is in them is nobody's
+	// work and is left out of every figure and list above.
+	DependencyDirs []DependencyInfo `json:"dependency_dirs,omitempty"`
+	Vocabulary     []string         `json:"theme_vocabulary,omitempty"`
+	Examples       []Example        `json:"corrected_examples,omitempty"`
 }
 
-// Stats are the figures of the folder.
+// DependencyInfo names the dependency directories of one name below a folder.
+type DependencyInfo struct {
+	Name        string `json:"name"`
+	Directories int    `json:"directories"`
+	Files       int64  `json:"files"`
+}
+
+// Stats are the figures of the folder. The files of its dependency directories
+// are not in them (see Summary.DependencyDirs).
 type Stats struct {
 	FilesHere  int64    `json:"files_here"`
 	FilesTotal int64    `json:"files_total"`
@@ -59,7 +71,9 @@ type SubEntry struct {
 	Name        string `json:"name"`
 	Informative bool   `json:"informative_name"`
 	Files       int64  `json:"files"`
-	Decision    *Known `json:"decision,omitempty"`
+	// DependencyDir marks a dependency directory: counted, never decided.
+	DependencyDir bool   `json:"dependency_dir,omitempty"`
+	Decision      *Known `json:"decision,omitempty"`
 }
 
 // Known is a decision already taken on a node.
@@ -85,6 +99,9 @@ type ProjectInfo struct {
 	Confidence  string   `json:"confidence,omitempty"`
 	Markers     []string `json:"markers,omitempty"`
 	Subprojects int      `json:"nested_projects,omitempty"`
+	// ReviewReason is why the detection is only a guess when it is not the
+	// weakness of the markers: "dependency dir without manifest".
+	ReviewReason string `json:"review_reason,omitempty"`
 }
 
 // Example is a decision a human took on a similar folder.
@@ -279,8 +296,29 @@ func (b *Builder) Build(ctx context.Context, f *db.Folder) (*Summary, error) {
 	if s.Path == nil {
 		s.Path = []Segment{}
 	}
-	st := Stats{FilesHere: f.DirectFileCount, FilesTotal: f.FileCount, Subfolders: f.FolderCount, SizeMB: f.TotalSize >> 20}
-	st.Types = topTypes(f.MimeCounts, 8)
+	uses, err := b.DB.DependencyUses(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	// The dependency directories are named and counted, and taken out of the figures.
+	total, size, mimes := f.FileCount, f.TotalSize, f.MimeCounts
+	if len(uses) > 0 {
+		mimes = make(map[string]int64, len(f.MimeCounts))
+		for m, n := range f.MimeCounts {
+			mimes[m] = n
+		}
+		for _, u := range uses {
+			total, size = total-u.Files, size-u.Size
+			for m, n := range u.Mimes {
+				if mimes[m] -= n; mimes[m] <= 0 {
+					delete(mimes, m)
+				}
+			}
+			s.DependencyDirs = append(s.DependencyDirs, DependencyInfo{Name: u.Name, Directories: u.Dirs, Files: u.Files})
+		}
+	}
+	st := Stats{FilesHere: f.DirectFileCount, FilesTotal: total, Subfolders: f.FolderCount, SizeMB: size >> 20}
+	st.Types = topTypes(mimes, 8)
 	if f.MinMtime != nil {
 		st.OldestFile = day(*f.MinMtime)
 	}
@@ -302,7 +340,7 @@ func (b *Builder) Build(ctx context.Context, f *db.Folder) (*Summary, error) {
 		}
 		sub := &Subfolders{}
 		for _, k := range kids {
-			e := SubEntry{Name: k.Folder.Name, Informative: !b.Namer.Generic(k.Folder.Name), Files: k.Folder.FileCount}
+			e := SubEntry{Name: k.Folder.Name, Informative: !b.Namer.Generic(k.Folder.Name), Files: k.Folder.FileCount, DependencyDir: k.Folder.DependencyDir != nil}
 			if d := k.Decision; d != nil {
 				e.Decision = &Known{Kind: d.Kind, Theme: d.Theme, Confidence: round2(d.Confidence), Source: d.Source}
 			}
@@ -326,6 +364,7 @@ func (b *Builder) Build(ctx context.Context, f *db.Folder) (*Summary, error) {
 	case f.Project != nil && f.Project.Role == "root":
 		p := &ProjectInfo{Detected: true, Markers: f.Project.Markers, Subprojects: f.Project.SubprojectCount}
 		p.Type, p.Category, p.Confidence = deref(f.Project.Type), deref(f.Project.Category), deref(f.Project.Confidence)
+		p.ReviewReason = deref(f.Project.ReviewReason)
 		s.Project = p
 	default:
 		s.Project = &ProjectInfo{}

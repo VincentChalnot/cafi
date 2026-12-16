@@ -164,7 +164,12 @@ survive recomputation as long as the folder exists.
   (a strong project nested in a root: noted, not classified) or `inside` (a folder
   below a root; `type`, `category` and `confidence` are then null and `root_id`
   names the root). `confidence` is `low` when only weak markers were found, with
-  `needs_review: true`.
+  `needs_review: true`; `review_reason` says why when it is not that
+  (`dependency dir without manifest`: a folder known only by its `vendor/`).
+- `dependency_dir` is the name of the dependency directory (`vendor`,
+  `node_modules`…) the folder is or is below, `null` elsewhere. Such folders are
+  not classified, their files are not indexed and their markers make no project
+  ([projects.md](projects.md#dependency-directories)).
 - Paths are relative to the source root, with no leading or trailing slash.
   `?path=/docs/` and `?path=docs` are the same folder; `.` and `..` segments are
   refused (422).

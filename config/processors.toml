@@ -12,7 +12,8 @@
 # What content indexation leaves alone.
 [content]
 # Files that only exist inside a detected project (C2) are not indexed: the
-# project is classified as a whole.
+# project is classified as a whole. The same goes for dependency directories
+# (vendor, node_modules…): other people's code.
 skip_projects = true
 # Subtrees another tool manages (the Immich library), "<source>:<folder>", "*"
 # for any source. A blob that also lives elsewhere is still indexed.

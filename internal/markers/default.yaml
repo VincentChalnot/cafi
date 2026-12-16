@@ -17,25 +17,60 @@
 # Extend or override this table with a file named by CAFI_MARKERS_FILE (same
 # format: `markers` adds rules, a rule with an existing id replaces it,
 # `disable` removes rules by id, `skip_dirs` adds directory names that are never
-# searched for projects).
+# searched for projects, `dependency_dirs` adds dependency directories (same
+# name: replaced) and `disable_dependency_dirs` removes some by name).
 version: 1
 
 # Directory names that are never projects nor contain any: caches, build output,
-# vendored dependencies, trash, thumbnails.
+# trash, thumbnails. (Dependency directories are below.)
 skip_dirs:
-  - node_modules
   - .git
   - .hg
   - .svn
   - __pycache__
-  - .venv
-  - venv
   - .tox
   - .cache
   - target
   - "@eaDir"
   - "#recycle"
   - .Trash
+
+# Dependency directories: installed or vendored third-party code, not the user's
+# work. A project marker at or below one never makes a root nor a subproject; the
+# directory is "inside" the project that encloses it; when no project encloses it,
+# its parent folder becomes a low-confidence project candidate flagged for review
+# ("dependency dir without manifest": a vendor/ almost always means the parent was
+# a project whose manifest is missing or elsewhere). Content extraction and the
+# classification model leave its files alone; summaries only name it and count it.
+#
+#   name              directory name, case-insensitive
+#   type              the project type it suggests for its parent when no marker
+#                     below says better
+#   next_to           (conditional) counts when the parent folder is itself marked
+#                     as a project of one of these types
+#   contains_projects (conditional) counts when a project marker lies below it
+#
+# A name without a condition is specific enough on its own. A name people also use
+# for their own folders ("vendor" for suppliers, "packages", "deps", "third_party")
+# counts only under a condition (any one of them), so a thematic folder that
+# merely carries the name is never taken for a dependency directory.
+dependency_dirs:
+  # Unambiguous: tool-generated names nobody gives to their own folders.
+  - { name: node_modules,       type: node }    # npm, yarn, pnpm
+  - { name: bower_components,   type: node }    # Bower
+  - { name: jspm_packages,      type: node }    # jspm
+  - { name: Carthage,           type: swift }   # Carthage checkouts and builds
+  - { name: site-packages,      type: python }  # Python interpreter installs
+  - { name: dist-packages,      type: python }  # Debian-style Python installs
+  - { name: .venv,              type: python }  # virtualenv
+  - { name: venv,               type: python }  # virtualenv
+  # Ambiguous: a condition keeps the folders that merely carry the name out.
+  - { name: vendor,        next_to: [php, go, ruby, rust], contains_projects: true }  # Composer, Go, Bundler, cargo vendor; also "Vendor" invoices
+  - { name: Pods,          type: xcode, contains_projects: true }                    # CocoaPods; also podcasts
+  - { name: third_party,   contains_projects: true }                                 # vendored C/C++ and Bazel deps
+  - { name: _deps,         contains_projects: true }                                 # CMake FetchContent
+  - { name: deps,          next_to: [elixir, erlang] }                               # Mix and rebar3; also any folder called "deps"
+  - { name: packages,      type: dotnet, next_to: [dotnet] }                         # legacy NuGet; JS monorepos keep their own packages here
 
 markers:
   # --- Code: language ecosystems -------------------------------------------

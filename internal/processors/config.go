@@ -153,8 +153,10 @@ func (p *Processor) IsEnabled() bool { return p.Enabled == nil || *p.Enabled }
 
 // ContentPolicy says what content indexation leaves alone (plan C4).
 type ContentPolicy struct {
-	// SkipProjects ignores blobs that only exist inside detected projects: the
-	// project is classified as a whole (C2), its files are not indexed.
+	// SkipProjects ignores blobs that only exist inside detected projects or in
+	// dependency directories (vendor, node_modules…): the
+	// project is classified as a whole (C2), its files are not indexed, and what
+	// a dependency directory holds is other people's code.
 	SkipProjects *bool `toml:"skip_projects" json:"skip_projects"`
 	// SkipPaths are "<source>:<folder prefix>" ("*" for any source): subtrees another tool manages, such as the Immich library. A
 	// blob that also lives elsewhere is still indexed.

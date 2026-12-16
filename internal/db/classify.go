@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -113,7 +114,8 @@ func (d *DB) ChildDecisions(ctx context.Context, f *Folder, limit int) ([]Decisi
 	rows, err := d.Pool.Query(ctx, `
 		SELECT `+prefixed("c", decisionColumns)+` FROM folders ch JOIN current_decisions c
 		    ON c.source_id = ch.source_id AND c.node_type = 'folder' AND c.path = ch.path
-		 WHERE ch.parent_id = $1 ORDER BY ch.file_count DESC, ch.path COLLATE "C" LIMIT $2`, f.ID, limit)
+		 WHERE ch.parent_id = $1 AND (ch.project_role IS NULL OR ch.project_role = 'root') AND ch.dependency_dir IS NULL
+		 ORDER BY ch.file_count DESC, ch.path COLLATE "C" LIMIT $2`, f.ID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +146,63 @@ func (d *DB) FolderOf(ctx context.Context, sourceID int, path string) (*Folder, 
 		return nil, ErrNotFound
 	}
 	return f, err
+}
+
+// DependencyUse is what the dependency directories of one name hold below a
+// folder: how many there are and the figures of their files, nothing else.
+type DependencyUse struct {
+	Name  string
+	Dirs  int
+	Files int64
+	Size  int64
+	Mimes map[string]int64
+}
+
+// DependencyUses returns, by name, the outermost dependency directories
+// (vendor, node_modules…) strictly below a folder, with the number and the
+// size of the files in them. A summary mentions them by name and count only.
+func (d *DB) DependencyUses(ctx context.Context, f *Folder) ([]DependencyUse, error) {
+	rows, err := d.Pool.Query(ctx, `
+		SELECT ch.dependency_dir, ch.file_count, ch.total_size, ch.mime_counts
+		  FROM folders ch
+		 WHERE ch.source_id = $1 AND ch.dependency_dir IS NOT NULL
+		   AND ($2 = '' OR left(ch.path, length($2) + 1) = $2 || '/')
+		   AND NOT EXISTS (SELECT 1 FROM folders p WHERE p.id = ch.parent_id AND p.dependency_dir IS NOT NULL)`, f.SourceID, f.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	by := map[string]*DependencyUse{}
+	var names []string
+	for rows.Next() {
+		var name string
+		var files, size int64
+		var mimes map[string]int64
+		if err := rows.Scan(&name, &files, &size, &mimes); err != nil {
+			return nil, err
+		}
+		u := by[name]
+		if u == nil {
+			u = &DependencyUse{Name: name, Mimes: map[string]int64{}}
+			by[name] = u
+			names = append(names, name)
+		}
+		u.Dirs++
+		u.Files += files
+		u.Size += size
+		for m, n := range mimes {
+			u.Mimes[m] += n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
+	out := make([]DependencyUse, 0, len(names))
+	for _, n := range names {
+		out = append(out, *by[n])
+	}
+	return out, nil
 }
 
 // Excerpt is the beginning of the extracted text of a file.
@@ -254,7 +313,7 @@ func (d *DB) EnqueueClassification(ctx context.Context, sourceID int, prefix str
 	tag, err := d.Pool.Exec(ctx, `
 		INSERT INTO classify_queue (source_id, path, depth)
 		SELECT f.source_id, f.path, f.depth FROM folders f
-		 WHERE f.source_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root')
+		 WHERE f.source_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL
 		   AND ($2 = '' OR f.path = $2 OR left(f.path, length($2) + 1) = $2 || '/')
 		ON CONFLICT (source_id, path) DO UPDATE SET
 		   status = CASE WHEN classify_queue.status IN ('processing') THEN classify_queue.status ELSE 'pending' END,
@@ -535,12 +594,16 @@ type ThemeUse struct {
 
 // ThemeUses returns the distinct theme labels of the effective decisions of
 // folders (not rejected review placeholders), with the number of folders that
-// carry each, by label as written.
+// carry each, by label as written. Folders that are no longer worth a verdict
+// (they are now inside a project or a dependency directory, after a change of
+// the marker table) do not count: their old decisions are history.
 func (d *DB) ThemeUses(ctx context.Context) ([]ThemeUse, error) {
 	rows, err := d.Pool.Query(ctx, `
-		SELECT theme, count(*) FROM current_decisions
-		 WHERE node_type = 'folder' AND theme <> '' AND kind IN ('project', 'thematic_block', 'mixed')
-		 GROUP BY theme ORDER BY count(*) DESC, theme`)
+		SELECT cd.theme, count(*) FROM current_decisions cd
+		  JOIN folders f ON f.source_id = cd.source_id AND f.path = cd.path
+		 WHERE cd.node_type = 'folder' AND cd.theme <> '' AND cd.kind IN ('project', 'thematic_block', 'mixed')
+		   AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL
+		 GROUP BY cd.theme ORDER BY count(*) DESC, cd.theme`)
 	if err != nil {
 		return nil, err
 	}

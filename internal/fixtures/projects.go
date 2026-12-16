@@ -22,6 +22,8 @@ type projSpec struct {
 	conf string
 	// noMarker declares a project no marker can detect.
 	noMarker bool
+	// reason is the review reason of a low-confidence project.
+	reason string
 }
 
 // project creates the project root, its marker files and its content.
@@ -43,6 +45,7 @@ func (b *builder) project(s projSpec) {
 		Markers:          markers,
 		MarkerDetectable: !s.noMarker,
 		Confidence:       conf,
+		ReviewReason:     s.reason,
 	}
 	b.projects[s.path] = pl
 	b.dir(s.path, DirLabel{Kind: KindProject, Theme: s.theme, ThemeAliases: s.aliases})
@@ -101,8 +104,10 @@ func (b *builder) projectFile(root, rel string) {
 		b.text(full, fmt.Sprintf("[package]\nname = %q\nversion = \"0.1.0\"\nedition = \"2021\"\n", name))
 	case base == "pyproject.toml":
 		b.text(full, fmt.Sprintf("[project]\nname = %q\nversion = \"0.1.0\"\n", name))
-	case base == "composer.json":
+	case base == "composer.json" && rel == "composer.json":
 		b.text(full, fmt.Sprintf("{\n  \"name\": \"vincent/%s\",\n  \"require\": {\"php\": \">=7.4\"}\n}\n", name))
+	case base == "composer.json": // a package of a vendor/ tree: its own name
+		b.text(full, fmt.Sprintf("{\n  \"name\": %q,\n  \"require\": {\"php\": \">=7.4\"}\n}\n", strings.TrimSuffix(strings.TrimPrefix(rel, "vendor/"), "/composer.json")))
 	case base == "pom.xml":
 		b.text(full, fmt.Sprintf("<project>\n  <modelVersion>4.0.0</modelVersion>\n  <artifactId>%s</artifactId>\n  <version>1.0</version>\n</project>\n", name))
 	case base == "Gemfile":

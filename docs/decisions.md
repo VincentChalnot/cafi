@@ -1673,3 +1673,85 @@ configuration: where a mount lives is a fact of one machine and one session.
   against the real server image with the fixtures after `duplicates phash` and `duplicates build`
   (9 exact, 4 near clusters): list, tabs, sort, a 4-image near cluster, an exact cluster, back link,
   404 for an unknown cluster, empty visual tab, no console error from the view.
+
+### D130. Dependency directories: a declarative list, with conditions for the ambiguous names
+
+- **Context.** Real aggregates of the instance after stage 2: 804 project roots, 612 (76 %)
+  under a `vendor/` (569 PHP `composer.json`, 42 Node), plus 2,226 PHP subprojects, and 33 % of
+  the indexed files under `vendor/`. Their trees have no marker above (0 PHP roots with a
+  project parent): detection read every Composer package as a project, extraction and the model
+  worked on other people's code. `node_modules` and the virtualenvs were already `skip_dirs`.
+- **Choices.**
+  - `dependency_dirs` in `markers.yaml` (and in `CAFI_MARKERS_FILE`, added to or replaced by
+    name; `disable_dependency_dirs` removes by name; the table's fingerprint covers it). An entry
+    is a bare name or `{name, type, next_to, contains_projects}`; unknown fields are refused.
+    `node_modules`, `.venv` and `venv` moved from `skip_dirs` to it: a `node_modules/` with no
+    manifest above is a project's tell, which a skipped directory could not say.
+  - Defaults, each justified in `default.yaml` and `docs/projects.md`: unconditional for the
+    tool-generated names (`node_modules`, `bower_components`, `jspm_packages`, `Carthage`,
+    `site-packages`, `dist-packages`, `.venv`, `venv`); **conditional** for the names people also
+    give their own folders. A condition is `next_to` (the parent is a project of these types) or
+    `contains_projects` (a strong marker below); any one suffices. `vendor`: next to php/go/ruby/rust
+    or with a project below (also a folder of supplier invoices); `Pods`, `third_party`, `_deps`: a
+    project below (their own manifests are there); `deps`: next to elixir/erlang only (otherwise
+    "deps" is a folder of expenses); `packages`: next to a dotnet project only, because a
+    JavaScript monorepo's `packages/` holds its own projects (the fixtures have one). Names left
+    out as too generic: `lib`, `libs`, `external`, `modules`, `build`, `dist`, `env`.
+- **Why conditions and not a bigger list.** A wrong yes costs a thematic folder its verdict and its
+  index; a wrong no costs what was already the case. The fixtures carry thematic folders named
+  `packages`, `deps` and `Vendor`, and the test fails if one is taken for a dependency directory.
+
+### D131. What a dependency directory does to the detection
+
+- **Choices.**
+  - A marker at or below one never makes a root nor a subproject, and the weak-marker rule
+    (no weak root over a strong project below) no longer counts the strong markers inside it.
+    Their `folders.markers` are not recorded: the tree stops showing marker badges at its door.
+  - The directory is `inside` the project that encloses it. With none, **the parent folder becomes a
+    low-confidence candidate**, `needs_review`, `review_reason` `dependency dir without manifest`,
+    marker `vendor/`, type = the most frequent project type among the packages below, else the
+    directory's hint, else `unknown`. Not when a strong project lies elsewhere below that parent
+    (it is the real project, the vendor tree is then a dependency of it without a role), and not at
+    the source root (never a project). A weak candidate already on the parent (a `Makefile`) is kept
+    as it was.
+  - Stored with migration **00010**: `folders.dependency_dir` (the outermost directory's name, on it and
+    everything below) and `folders.project_review_reason`. Exposed as `dependency_dir` on every folder
+    and `review_reason` on `project` (OpenAPI regenerated, the web shows a "dependency" badge and the
+    reason).
+- **Not done.** Dependency directories nested in a project but not recognised (a `vendor/` with
+  neither a Composer package below nor a `php` manifest next to it) stay inside the project as before:
+  its content is skipped as project content and no marker below exists to mislead.
+
+### D132. Content, model and summaries
+
+- **Choices.**
+  - Extraction: the content policy `skip_projects` (default true) also skips the files whose folder is
+    in a dependency directory, project or not (a `vendor/` at the source root has no project around).
+  - Classification: dependency folders are not queued (enqueue, rescan, review lists, the review
+    progress), and a queue entry left over is skipped with a reason. A folder's summary does not list
+    their files: it **names and counts** them (`dependency_dirs`: name, number of directories, number of
+    files), takes their files out of `files_total`, the size and the top types, and flags the sub-folder
+    entry `dependency_dir`. The project evidence carries the review reason.
+  - **The prompt and `summary_version` are not changed**: the new keys are omitted when empty, so every
+    folder without a dependency directory renders the same summary, hashes the same and is not asked
+    again. A new prompt version would have sent every folder of the instance back to the model.
+  - `ThemeUses` and the child decisions of a summary ignore folders that are no longer worth a verdict:
+    after the upgrade, the 612 stale "project" verdicts on vendor packages stay in the history but
+    do not weigh on the theme counts.
+
+### D133. The upgrade corrects the verdicts without a rescan of the client
+
+- **Context.** C2 already recomputes the folders of every source at startup when the marker table's
+  fingerprint changed. That was not enough: C9's rescan looks at the files directly in a folder, so
+  a folder whose project detection changed (the one above a vendor tree, a former root now inside a
+  dependency directory) had nothing to queue it, and kept its old verdict and old summary.
+- **Choice.** `RebuildFolders` compares each folder's project detection (role, type, confidence,
+  markers, review flag and reason, dependency directory) with the previous row and marks the
+  classification snapshot of those that differ (`DetectionChanged`). The rescan that follows every
+  rebuild sees them as changed and queues them with their ancestors; the model is still not asked
+  again for a summary it has answered. No new scan of the client is involved.
+- **Verified** by a test: classify under the old table (vendor packages are projects), switch to the
+  default table, `RebuildFolders` + rescan: the folder above the vendor tree and its ancestors are
+  queued (and nothing else), it gets its verdict, the packages' decisions stay on record and no longer
+  count. And before/after on the fixtures (`TestDependencyDirsOnTheFixtures`): 29 roots / 11 subprojects
+  before (2 and 6 of them wrong, the orphan's candidate missed); 28 / 5 after, all in the manifest.

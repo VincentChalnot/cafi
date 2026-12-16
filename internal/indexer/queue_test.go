@@ -20,6 +20,12 @@ func TestContentPolicySkipsProjectsAndManagedSubtrees(t *testing.T) {
 	inProject := e.index(e.write("Projets/app/notes/design.txt", "inside a project\n"))
 	inPhotos := e.index(e.write("Photos/2019/itineraire.txt", "Tokyo, Kyoto, Osaka\n"))
 	plain := e.index(e.write("Documents/lettre.txt", "a letter, outside everything\n"))
+	// A dependency directory with no project around it (at the root of the source: it
+	// has no parent folder to become one) is as much left alone as a project.
+	e.index(e.write("vendor/acme/lib/composer.json", "{}\n"))
+	inVendor := e.index(e.write("vendor/acme/lib/readme.txt", "someone else's documentation\n"))
+	// A folder that merely carries the name is not one.
+	inSuppliers := e.index(e.write("Documents/Vendor/commande.txt", "an order form\n"))
 	// The same content under Photos and under Documents: indexed through the latter.
 	shared := e.index(e.write("Photos/2019/copy.txt", "shared bytes\n"))
 	e.index(e.write("Documents/shared.txt", "shared bytes\n"))
@@ -29,7 +35,8 @@ func TestContentPolicySkipsProjectsAndManagedSubtrees(t *testing.T) {
 
 	// Folders are known: the queue holds them back before any sweep.
 	e.run()
-	for blob, want := range map[int]string{plain: db.QueueDone, shared: db.QueueDone, inProject: db.QueuePending, inPhotos: db.QueuePending} {
+	for blob, want := range map[int]string{plain: db.QueueDone, shared: db.QueueDone, inProject: db.QueuePending, inPhotos: db.QueuePending,
+		inVendor: db.QueuePending, inSuppliers: db.QueueDone} {
 		if r := e.row(blob); r.Status != want {
 			t.Errorf("blob %d: %+v, want %s", blob, r, want)
 		}
@@ -37,12 +44,21 @@ func TestContentPolicySkipsProjectsAndManagedSubtrees(t *testing.T) {
 	if got := e.content(inProject); len(got) != 0 {
 		t.Errorf("project content indexed: %q", got)
 	}
+	if got := e.content(inVendor); len(got) != 0 {
+		t.Errorf("dependency directory content indexed: %q", got)
+	}
+	if got := e.content(inSuppliers); len(got) != 1 {
+		t.Errorf("a folder called Vendor holding documents was left alone: %q", got)
+	}
 	e.svc.Sweep(ctx)
 	if r := e.row(inProject); r.Status != db.QueueSkipped || r.Reason != db.SkipPolicy {
 		t.Errorf("project row: %+v", r)
 	}
 	if r := e.row(inPhotos); r.Status != db.QueueSkipped || r.Reason != db.SkipPolicy {
 		t.Errorf("Photos row: %+v", r)
+	}
+	if r := e.row(inVendor); r.Status != db.QueueSkipped || r.Reason != db.SkipPolicy {
+		t.Errorf("vendor row: %+v", r)
 	}
 
 	// The project marker goes away (the folder is no longer a project): the file

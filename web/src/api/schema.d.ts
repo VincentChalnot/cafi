@@ -1398,6 +1398,8 @@ export interface components {
             /** @description Project markers directly inside */
             markers: components["schemas"]["Marker"][];
             project: components["schemas"]["Project"];
+            /** @description The name of the dependency directory (`vendor`, `node_modules`…) this folder is or is below; null elsewhere. Such a folder is never classified, its files are not indexed, and its markers make no project (docs/projects.md) */
+            dependency_dir: string | null;
             classification: components["schemas"]["Classification"];
             /** @description The source changed since these statistics were computed */
             stale: boolean;
@@ -1425,8 +1427,10 @@ export interface components {
              */
             root_id: number | null;
             subproject_count: number;
-            /** @description Detected from weak markers only; to be settled by the LLM */
+            /** @description Detected from weak markers only */
             needs_review: boolean;
+            /** @description Why it needs review when that is not the weakness of its markers: `dependency dir without manifest` (a folder known only by its `vendor/`, `node_modules/`…) */
+            review_reason: string | null;
         } | null;
         /** @description The effective decision on a folder (a human one beats any other, otherwise the latest); null when the folder has not been classified */
         Classification: {

@@ -65,17 +65,89 @@ type Rule struct {
 	Requires *Requires `yaml:"requires" json:"requires,omitempty"`
 }
 
+// DependencyDir is the name of a directory that holds installed or vendored
+// dependencies, not the user's own work (vendor, node_modules…). A project
+// marker found at or below one never makes a project of its own.
+//
+// Some names are too common to be taken on faith ("vendor" is also a folder of
+// supplier invoices, "packages" of a JavaScript monorepo's own packages): such
+// a directory is a dependency directory only when one of the conditions holds.
+// With no condition, the name is enough.
+type DependencyDir struct {
+	// Name is the directory name, case-insensitive, no slash.
+	Name string `yaml:"name" json:"name"`
+	// Type is the project type this directory suggests for its parent when no
+	// marker below says better ("node" for node_modules).
+	Type string `yaml:"type" json:"type,omitempty"`
+	// NextTo: the directory counts when its parent folder is itself marked as a
+	// project of one of these types (php, go, dotnet…).
+	NextTo []string `yaml:"next_to" json:"next_to,omitempty"`
+	// ContainsProjects: the directory counts when a project marker (a strong
+	// one) lies somewhere below it, as in a vendor tree of packages.
+	ContainsProjects bool `yaml:"contains_projects" json:"contains_projects,omitempty"`
+}
+
+// Conditional reports whether the name alone is not enough.
+func (d DependencyDir) Conditional() bool { return len(d.NextTo) > 0 || d.ContainsProjects }
+
+// UnmarshalYAML accepts a bare name ("node_modules") or a mapping.
+func (d *DependencyDir) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		*d = DependencyDir{Name: n.Value}
+		return nil
+	}
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: a dependency directory is a name or a mapping", n.Line)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		switch k := n.Content[i].Value; k {
+		case "name", "type", "next_to", "contains_projects":
+		default:
+			return fmt.Errorf("line %d: dependency directory field %q not known (name, type, next_to, contains_projects)", n.Content[i].Line, k)
+		}
+	}
+	type plain DependencyDir
+	var v plain
+	if err := n.Decode(&v); err != nil {
+		return err
+	}
+	*d = DependencyDir(v)
+	return nil
+}
+
+func (d *DependencyDir) validate() error {
+	if strings.TrimSpace(d.Name) == "" || strings.ContainsAny(d.Name, "/\\") {
+		return fmt.Errorf("dependency directory %q: give a directory name, without a slash", d.Name)
+	}
+	for _, t := range d.NextTo {
+		if strings.TrimSpace(t) == "" {
+			return fmt.Errorf("dependency directory %q: empty project type in next_to", d.Name)
+		}
+	}
+	return nil
+}
+
+func (d *DependencyDir) normalize() {
+	d.Name, d.Type = strings.ToLower(strings.TrimSpace(d.Name)), strings.ToLower(strings.TrimSpace(d.Type))
+	d.NextTo = lowerAll(d.NextTo)
+}
+
 type fileFormat struct {
 	Version  int      `yaml:"version"`
 	SkipDirs []string `yaml:"skip_dirs"`
 	Disable  []string `yaml:"disable"`
 	Markers  []Rule   `yaml:"markers"`
+	// DependencyDirs adds dependency directories (a name already in the table
+	// is replaced); DisableDependencyDirs removes some by name.
+	DependencyDirs        []DependencyDir `yaml:"dependency_dirs"`
+	DisableDependencyDirs []string        `yaml:"disable_dependency_dirs"`
 }
 
 // Set is a loaded table.
 type Set struct {
 	rules []Rule
 	skip  map[string]bool
+	deps  map[string]DependencyDir // by lower-case name
 }
 
 var defaultSet = mustParse(defaultYAML, "default.yaml")
@@ -139,9 +211,12 @@ func lowerAll(in []string) []string {
 }
 
 func build(base *Set, f *fileFormat) (*Set, error) {
-	s := &Set{skip: map[string]bool{}}
+	s := &Set{skip: map[string]bool{}, deps: map[string]DependencyDir{}}
 	byID := map[string]int{}
 	if base != nil {
+		for k, v := range base.deps {
+			s.deps[k] = v
+		}
 		s.rules = append(s.rules, base.rules...)
 		for k := range base.skip {
 			s.skip[k] = true
@@ -184,6 +259,25 @@ func build(base *Set, f *fileFormat) (*Set, error) {
 	s.rules = live
 	for _, d := range f.SkipDirs {
 		s.skip[strings.ToLower(d)] = true
+	}
+	for _, name := range f.DisableDependencyDirs {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if _, ok := s.deps[key]; !ok {
+			return nil, fmt.Errorf("disable_dependency_dirs: no dependency directory named %q", name)
+		}
+		delete(s.deps, key)
+	}
+	seenDeps := map[string]bool{}
+	for _, d := range f.DependencyDirs {
+		if err := d.validate(); err != nil {
+			return nil, err
+		}
+		d.normalize()
+		if seenDeps[d.Name] {
+			return nil, fmt.Errorf("dependency directory %q appears twice in the file", d.Name)
+		}
+		seenDeps[d.Name] = true
+		s.deps[d.Name] = d
 	}
 	return s, nil
 }
@@ -252,6 +346,22 @@ func (s *Set) SkipPath(p string) bool {
 		}
 	}
 	return false
+}
+
+// DependencyDirs returns the dependency directories of the table, by name.
+func (s *Set) DependencyDirs() []DependencyDir {
+	out := make([]DependencyDir, 0, len(s.deps))
+	for _, d := range s.deps {
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// dependencyDir returns the entry for a directory name, if it is one.
+func (s *Set) dependencyDir(name string) (DependencyDir, bool) {
+	d, ok := s.deps[strings.ToLower(name)]
+	return d, ok
 }
 
 func contains(list []string, v string) bool {

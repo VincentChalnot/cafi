@@ -438,7 +438,7 @@ components:
       properties: { value: { type: string }, count: { type: integer, format: int64 } }
     Folder:
       type: object
-      required: [id, source, path, name, parent_id, depth, folder_count, direct_file_count, file_count, direct_size, total_size, mime_types, min_mtime, max_mtime, markers, project, classification, stale, computed_at]
+      required: [id, source, path, name, parent_id, depth, folder_count, direct_file_count, file_count, direct_size, total_size, mime_types, min_mtime, max_mtime, markers, project, dependency_dir, classification, stale, computed_at]
       properties:
         id: { type: integer, format: int64 }
         source: { type: string }
@@ -456,6 +456,7 @@ components:
         max_mtime: { type: string, format: date-time, nullable: true }
         markers: { type: array, description: Project markers directly inside, items: { $ref: "#/components/schemas/Marker" } }
         project: { $ref: "#/components/schemas/Project" }
+        dependency_dir: { type: string, nullable: true, description: "The name of the dependency directory (`vendor`, `node_modules`…) this folder is or is below; null elsewhere. Such a folder is never classified, its files are not indexed, and its markers make no project (docs/projects.md)" }
         classification: { $ref: "#/components/schemas/Classification" }
         stale: { type: boolean, description: The source changed since these statistics were computed }
         computed_at: { type: string, format: date-time }
@@ -463,7 +464,7 @@ components:
       type: object
       nullable: true
       description: Project detection result; null for a folder that is not in a project
-      required: [role, type, category, confidence, markers, root_id, subproject_count, needs_review]
+      required: [role, type, category, confidence, markers, root_id, subproject_count, needs_review, review_reason]
       properties:
         role: { type: string, enum: [root, subproject, inside], description: "`root` is the topmost project; `subproject` a strong project nested in a root (only noted); `inside` any other folder below a root" }
         type: { type: string, nullable: true, description: "Set on roots and subprojects, e.g. `go`, `node`, `premiere`, `blender`" }
@@ -472,7 +473,8 @@ components:
         markers: { type: array, items: { type: string }, description: The markers supporting the detection (a directory name ends with "/") }
         root_id: { type: integer, format: int64, nullable: true, description: The topmost enclosing project, for subprojects and inside folders }
         subproject_count: { type: integer }
-        needs_review: { type: boolean, description: Detected from weak markers only; to be settled by the LLM }
+        needs_review: { type: boolean, description: Detected from weak markers only, or from a dependency directory alone; to be settled by the LLM }
+        review_reason: { type: string, nullable: true, description: "Why it needs review when that is not the weakness of its markers: `dependency dir without manifest` (a folder known only by its `vendor/`, `node_modules/`…)" }
     Classification:
       type: object
       nullable: true
