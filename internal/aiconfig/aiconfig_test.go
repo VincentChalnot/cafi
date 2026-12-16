@@ -64,3 +64,37 @@ func TestMistakesAreRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestLLMAndClassifySections(t *testing.T) {
+	t.Setenv("LLM_BASE_URL", "")
+	c, err := Parse([]byte("[llm]\nendpoint = \"http://desktop:8080\"\n"), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.LLM.On() || c.LLM.Concurrency != 1 || time.Duration(c.LLM.PollInterval) != time.Minute || time.Duration(c.LLM.Timeout) != 5*time.Minute ||
+		c.Classify.MaxAttempts != 3 || c.Classify.Summary.MaxChars != 12000 || c.Classify.Coherence.Threshold != 0.75 || c.Embedder.On() {
+		t.Errorf("defaults: %+v / %+v", c.LLM, c.Classify)
+	}
+	// No [llm] section: classification is simply not configured.
+	if c, err := Parse([]byte("[classify]\nrun = true\n"), "t"); err != nil || c.LLM.On() {
+		t.Errorf("no llm section: %v", err)
+	}
+	// The environment names the endpoint, enabling a bare section.
+	t.Setenv("LLM_BASE_URL", "http://env:1234")
+	if c, err := Parse([]byte("[llm]\nmodel = \"qwen\"\n"), "t"); err != nil || c.LLM.Endpoint != "http://env:1234" {
+		t.Errorf("env: %v %+v", err, c)
+	}
+	t.Setenv("LLM_BASE_URL", "")
+	for name, doc := range map[string]string{
+		"enabled without an endpoint": "[llm]\nenabled = true\n",
+		"not a URL":                   "[llm]\nendpoint = \"desktop:8080\"\n",
+		"temperature":                 "[llm]\nendpoint = \"http://x\"\ntemperature = 3\n",
+		"thresholds inverted":         "[classify.coherence]\nthreshold = 0.2\nlow_threshold = 0.5\n",
+		"taxonomy":                    "[classify.taxonomy]\nsimilarity = 2\n",
+		"negative summary":            "[classify.summary]\nexcerpts = -1\n",
+	} {
+		if _, err := Parse([]byte(doc), "t"); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
