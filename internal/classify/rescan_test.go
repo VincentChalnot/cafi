@@ -96,7 +96,6 @@ func TestARescanQueuesOnlyWhatChangedAndItsAncestors(t *testing.T) {
 	if got := strings.Join(s.askedFolders(baseline), "|"); got != "|Factures|Factures/EDF" {
 		t.Errorf("the model was asked about: %q", got)
 	}
-	baseline = s.chatCount()
 	if rep := s.rescan(); rep.Changed != 0 {
 		t.Errorf("the rescan must settle once the folders are classified again: %+v", rep)
 	}
