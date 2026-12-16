@@ -1410,3 +1410,15 @@ under systemd or a container with a restart policy.
 - **Not incremental.** Re-importing re-reads the origin. Acceptable: the origin is
   static (a dump, an Immich database), and a re-run is what turns "not scanned
   yet" orphans into matches once the scan is complete.
+
+### D120. The indexer reads the importers' tables (glue of C3 and C4)
+
+C4 defined `indexer.ImportedContent` and shipped `NoImported`; C3 filled
+`imported_texts` without a reader. `indexer.DBImported` joins them: a blob has
+imported content when a `matched` imported file (any import) points at it with a
+non-empty text of the requested kind. `stale` and `orphan` records are ignored:
+they do not describe the current bytes, so a file that changed after the import
+is OCR'd like any other. `cafi-server serve` and `index run` use it, so `ocrmypdf`
+and `tesseract` (`skip_if_imported`) do not run on files an import already covers.
+(Written D67 on the integration branch; carried here, the later of the two sides
+to land in the stack, and numbered after the rest.)

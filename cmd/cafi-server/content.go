@@ -39,7 +39,7 @@ func newIndexer(cfg *config.Config, database *db.DB) (*indexer.Service, error) {
 	}
 	exe, _ := os.Executable()
 	return indexer.New(indexer.Options{
-		DB: database, Config: pc, Staging: store, Workers: cfg.IndexWorkers,
+		DB: database, Config: pc, Staging: store, Workers: cfg.IndexWorkers, Imported: indexer.DBImported{DB: database},
 		WorkDir: work, SandboxExe: exe, MaxBlobSize: cfg.MaxBlobSize, Logger: newLogger(cfg.LogLevel),
 	})
 }

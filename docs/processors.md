@@ -128,6 +128,10 @@ installs the same packages.
 
 ## Imported text (C3)
 
-`indexer.ImportedContent` answers "was text/OCR already extracted by Sist2 or
-Immich?". The importers provide the implementation; until then nothing is
-imported and OCR runs wherever there is no text layer.
+`indexer.DBImported` answers "was text/OCR already extracted by Sist2 or
+Immich?" from the importers' tables: a blob has imported content when a
+`matched` imported file points at it and carries a non-empty text of one of the
+requested kinds (`stale` and `orphan` records say nothing about the current
+bytes). `cafi-server serve` and `index run` use it, so `ocrmypdf` and
+`tesseract` (`skip_if_imported`) do not run on files an import already covers.
+Run the importers before the extraction, and again after a scan.
