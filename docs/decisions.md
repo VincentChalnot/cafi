@@ -566,3 +566,237 @@ protobuf code) and `openapi-fetch` calls it. Choices:
   (token errors, tree, projects, sorting, filtering, 401). No component tests.
 - Serving the bundle is not part of C2 (no image, no reverse-proxy recipe):
   `npm run build`, then copy `web/dist` behind the proxy that serves the API.
+
+## C4 — Content retrieval and processors (2026-12-16)
+
+### D34. Scope of C4, and what is deferred
+
+Done: the `remote` pull strategy (spec 04 §2: drain after `EndOfQueue`, then
+`Stop`), local acquisition, transient staging with purge, `index_queue` with
+leases that survive restarts, the processor runner and its sandbox, the
+processors of the plan (PDF text and Markdown, OCR only when needed, docx, odt,
+text, code headers, magika, exiftool and ffprobe that step aside for a client
+probe), priorities, the content policy, the per-session pull budget, migration
+`00005_content_indexation.sql`.
+
+Deferred, on purpose:
+
+- **Client-side probes** (EXIF, ffprobe headers, pHash; plan §4). They need a
+  new protocol field, an exec of exiftool/ffprobe in the client image and, for
+  pHash, an image library that C5 brings. Not cheap, so not done. The server end
+  is ready: `exiftool` and `ffprobe` carry `skip_if_metadata = ["exif."]` /
+  `["ffprobe."]`, so whatever stores metadata under those prefixes (a client
+  probe, an importer) makes them step aside and the file is not pulled for its
+  headers.
+- **A server-side scanner for local sources** (spec 04 §3). Local acquisition
+  reads `sources.path` for the paths a client already recorded; nothing keeps
+  `file_paths` current for a source no client scans. The scanner logic is
+  reusable (`internal/scanner`) but its state layer is not: a later milestone.
+- **Artifacts** (`output = "artifacts"`, thumbnails): spec 05. The config
+  loader rejects it rather than ignoring it.
+- **Page-level hits in search**: the schema is ready (`blob_content` blocks with
+  `block_index`, BM25 index); the search endpoint is not part of C4.
+- **An LRU original cache** (spec 04 §7): `staging.Store` is an interface and
+  only the transient implementation exists.
+
+### D35. Processors: a mounted TOML file, argv only, builtins for office formats
+
+As spec 04 §5 recommends. `[[processor]]` entries with `code`, `match_mime`,
+`match_extension`, `exclude_extension`, `max_size`, `timeout`, `command` (argv;
+`{input}`, `{output_dir}`, `{mime}`, `{blake3}`, `{size}` substituted inside
+elements, never concatenated), `output = text|json`, `text_file`, `block_mode`,
+`block_kind`, `metadata_prefix`, `json_pointer`, `priority`, `enabled`, the
+three skip conditions (D42), `skip_exit_codes`, and per-processor `max_memory`.
+Unknown keys, a code used twice, an unknown placeholder, a processor that matches
+nothing: the server refuses to start rather than run with a misspelt condition.
+
+`docx`, `odt`, plain text and code headers are **builtins** (`builtin = "docx"`):
+Go over `archive/zip` and `encoding/xml`, with the decompressed XML bounded. They
+need no tool in the image, cannot be missing, and the format is simple. A
+`.docx` that is not a zip (the fixtures have one that is plain text) is
+`ErrNotApplicable`: recorded as skipped, not as an error.
+
+MIME alone cannot select code (the client reports `text/plain` for every text
+file) nor docx (`application/zip`): `match_extension` is the fallback of the
+spec, and `exclude_extension` keeps source code out of the whole-file processor.
+New dependency: `github.com/pelletier/go-toml/v2` (already in `go.sum` through
+viper).
+
+`config_hash` of a processor is the SHA-256 of its effective configuration (plus
+a version of the builtins); `processor_runs` records it per blob. At startup the
+server logs how many blobs hold results of an older configuration; re-running is
+`cafi-server reindex --processor CODE [--stale] [--dry-run]`, never automatic.
+
+### D36. Sandbox
+
+Per run: no shell, a private directory (HOME and TMPDIR point to it), a fresh
+`{output_dir}`, its own process group killed on timeout, cancellation or limit
+(children included), a watchdog that kills when stdout exceeds `max_stdout` or
+`{output_dir}` exceeds `max_output_dir`, a minimal environment, and the input
+opened read-only through a link.
+
+Resource limits (`RLIMIT_AS`, `RLIMIT_CPU` derived from the timeout,
+`RLIMIT_FSIZE`, `RLIMIT_NOFILE`, no core) are applied by **re-executing the
+server binary as a helper** (`cafi-server __sandbox --as=… -- cmd args`, handled
+by `processors.RunSandboxChild()` first thing in `main`): Go cannot set the
+rlimits of a child between fork and exec, and `prlimit(1)` would add a
+dependency on util-linux. The helper `exec`s the command, so the limits bind it
+and its children. `Pdeathsig=SIGKILL` makes processors die with the server;
+because it is tied to the thread that started the child, the goroutine stays
+locked to its thread until the child is gone.
+
+Not done, as the spec allows for a first cut: seccomp, `bwrap`, a container per
+run. **Deployment requirements**, documented in `docs/processors.md`: an
+unprivileged user and a network namespace without egress (Go cannot drop the
+network of a child portably). Linux only; elsewhere the limits are not applied.
+
+### D37. `{input}` is a link whose name says what the file is
+
+The first run on the fixtures with the real tools found that `pdf2md` decides
+the input type from the extension and staged files are named by hash. Every
+processor now gets `<private dir>/input<ext>`, a symlink to the file: the
+extension comes from the MIME type for the types tools look at (a PDF saved as
+`notes-reunion.txt` is `input.pdf`), else from the file name if it is safe
+(`^\.[a-z0-9]{1,8}$`), else none. The name never contains anything from the user's
+file name beyond that.
+
+### D38. The queue: statuses, leases, priorities, retries
+
+`index_queue.status`: `pending`, `awaiting_source`, `staging` (being pulled),
+`staged` (pulled, verified, bytes in staging; **added to the spec's list** so a
+worker can take over from the session), `processing`, `done`, `failed`,
+`skipped` with a `reason` (`no_processor`, `no_path`, `policy`, `too_large`).
+
+- A row is claimed with `FOR UPDATE SKIP LOCKED` under a lease (`locked_by`,
+  `locked_at`), renewed while the job runs. Stale leases are reclaimed by a
+  sweep (15 min by default), counting an attempt, so a blob that kills its worker
+  ends `failed` after 3 attempts instead of looping. At startup the staging
+  directory is emptied and every in-flight row goes back to `pending`
+  (`processing` counts an attempt, the others do not): this assumes **one server
+  process per database**, which is the deployment.
+- Order: priority, then size, then age. Priority is a class (text, PDF and office
+  documents 10; images 60; audio and video 120) plus a size bucket, so the small
+  informative files come first and media trickle in last (spec 04 §8).
+- Local blobs are claimed by the workers; remote ones only by a sync session of
+  a client that holds them. A blob that also has a local path is read from disk,
+  never pulled.
+- `awaiting_source` is for what is not the blob's fault: the client vanished
+  mid-transfer, a local root is not mounted. It does not count attempts. Session
+  start wakes the rows of the session's sources; the sweep wakes the local ones
+  after 5 minutes.
+- A blob whose processors partly failed is `failed` (the errors say which, the
+  results of the others are kept). Missing tools, timeouts, runaway output are
+  `errors` rows (`step` 1 acquire, 2 process, 3 persist, 4 verify) and never stall
+  the queue.
+- `jobs` is dropped (spec 04 §6.4), with `errors.job_id`.
+
+### D39. Content policy: projects and the Immich subtree
+
+`[content] skip_projects` (default true) ignores a blob that only exists inside a
+detected project (C2): the project is classified as a whole. `skip_paths =
+["home:Photos"]` ignores subtrees another tool manages. A blob that also lives
+elsewhere is indexed through that path.
+
+The project verdict only exists once folders are computed, which is
+asynchronous. So (a) a claim requires the source's folders to be fresh
+(`folders_built_at >= index_changed_at`), and (b) at `EndOfQueue`, before it
+pulls, the session refreshes the folders of the sources it changed synchronously
+(`Maintainer.Refresh`, about 40 ms for the fixtures, 2.6 s for a million paths).
+Without this the first session of a new source pulled every project file: the
+acceptance test caught it. A periodic sweep skips pending rows that lost every
+indexable path (`policy` / `no_path`) and revives skipped ones that regained one.
+
+### D40. The pull protocol and the session
+
+Spec 04 §2 as written, with one addition: `PullRequest.size` (the size the index
+records) so a client whose file has another size answers `CHANGED` without
+reading it. Capabilities are negotiated in the handshake
+(`content-pull`, `max_concurrent_pulls`, `max_blob_size`, `source_codes`); an old
+client, or `--max-pulls 0`, gets `Stop` at once as before.
+
+After `EndOfQueue` one loop in the handler issues up to `min(server, client)`
+concurrent requests, replenishing as they complete, until the queue is drained
+or the budget (`[pull]`: transfers 1000, 2 GB, 30 minutes) is spent, and then
+sends `Stop`; at the time limit it cancels what is in flight and waits 5 s for
+the acknowledgements. Chunks are 512 KiB (at most 2 MiB: gRPC's limit is 4 MiB);
+the server cancels a transfer idle for 60 s. Staging full: the session waits for
+the workers to free space (a blob larger than the whole area is skipped).
+
+Client: it **no longer closes its side of the stream after `EndOfQueue`** (that
+would have made pulls impossible); it waits for `Stop` and treats 30 s of silence
+in both directions as a dead server. Each transfer is a goroutine reading chunks
+and sending them through the serialised sender, so transfers interleave
+naturally; a request beyond the client's limit gets `BUSY` (the server then asks
+for fewer). The client never reads outside a registered source: absolute paths,
+`..`, symlinks and non-regular files are `NOT_FOUND`.
+
+### D41. Verification, and what a mismatch does
+
+The server checks size on arrival (a transfer cannot exceed what the index says),
+and the BLAKE3 it computed while writing against both the requested hash and the
+client's `BlobEnd.blake3`; a local file whose size or mtime differ from the index
+is hashed before use. Bytes are never staged under a hash they do not have
+(`staging.Upload.Commit` refuses). On mismatch: nothing staged, an `errors` row,
+retry in an hour.
+
+Spec 04 §2.4 says to mark the `file_paths` rows stale "so the next client scan
+re-hashes them". There is nothing to mark: the client decides to re-hash from
+its own state (mtime and size), so the next scan fixes the path by itself, which
+leaves the old blob without a live path; the sweep then skips it (`no_path`).
+
+### D42. OCR runs only when nothing else gave text
+
+Three conditions on a processor, evaluated before each run and recorded as
+`skipped` when they hold: `skip_if_content_from = ["pdftext", "pdf2md"]` (those
+processors stored at least `min_text_chars`, 20, characters: a PDF whose
+pdftotext output is whitespace has no text layer), `skip_if_imported = ["text",
+"ocr"]` and `skip_if_metadata = ["exif."]`. The reference configuration puts the
+first two on `ocrmypdf` and `tesseract`, the third on `exiftool` and `ffprobe`.
+
+"Text or OCR was imported by another tool" is the interface
+`indexer.ImportedContent` (`Has(ctx, blobID, kinds)`), **implemented by C3**
+over its tables. Until then `NoImported` is used by the server and
+`StaticImported` by the tests. The acceptance test of the OCR rule: it runs once
+per distinct scan of the fixtures and is skipped for every PDF with a text layer.
+
+`pdftext` extracts the first 5 pages, one block per page (classification);
+`pdf2md` the whole document as one Markdown block (search). Page-level blocks
+for the full text would need a page marker from pdf2md: later.
+
+### D43. Staging is transient, behind an interface
+
+`staging.Store` (`TryBegin`, `Begin`, `Path`, `Discard`, `Purge`, `Used`) with
+one implementation, `Transient`: `<dir>/<request>.part` while transferring,
+`<dir>/<blake3>` once verified, deleted after processing, everything deleted at
+startup, a size cap (`CAFI_STAGING_MAX_BYTES`, 10 GiB) that makes the session
+wait. Originals are not kept (spec 04 §7: decided later, when there is a real
+reindex to run).
+
+### D44. Configuration
+
+`CAFI_PROCESSORS_FILE` (unset = content indexation off, the server says so),
+`CAFI_STAGING_DIR` (`/var/lib/cafi/staging`), `CAFI_STAGING_MAX_BYTES`,
+`CAFI_MAX_BLOB_SIZE` (2 GiB, never pulled above), `CAFI_INDEX_WORKERS` (2).
+Everything else is in the TOML (policy, pull budget, sandbox, processors).
+`cafi-server processors list|test`, `index status|run`, `reindex` need no
+database for the first two. The server image ships the reference file at
+`/usr/share/cafi/processors.toml`.
+
+### D45. The toolchain, and how C4 was verified
+
+`images/toolchain/Dockerfile` is the reference image (poppler, Tesseract fra+eng,
+OCRmyPDF, exiftool, ffmpeg, magika, pdf2md pinned at `7b9ecf3`); the instance
+extends `cafi-server` with its own. `scripts/test-toolchain.sh` (`mise run
+test-toolchain`) runs the acceptance tests in it; the CI integration job installs
+the same tools with apt (not magika, whose test skips) and builds pdf2md at the
+pinned commit.
+
+On the fixtures with the real tools, both strategies: 73 blobs extracted in
+about 26 s each, the expected words of 23 text-layer PDFs found, 8 scans read by
+OCR (at least 60 % of the expected words), OCR run once per distinct scan and
+skipped for the others, nothing in the queue left unfinished, staging empty.
+Note for the record: the host DNS was down while this was written, so the
+toolchain image was assembled with `docker run --dns` + `docker commit` from the
+same package list rather than with `docker build`; the Dockerfile itself was not
+built here (CI builds the server image, not this one).
+

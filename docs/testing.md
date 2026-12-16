@@ -161,3 +161,30 @@ names the paths.
 - `web/`: `npm test` (vitest, pure functions), `npm run check` (svelte-check, TypeScript
   against the generated client), `npm run build`. CI also fails when
   `web/src/api/schema.d.ts` is stale (regenerated from `api/openapi.yaml`).
+
+## Content indexation (C4)
+
+- `internal/processors`: configuration (defaults, rejection of every kind of
+  mistake, sizes), matching, blocks (page indices kept), metadata typing, the
+  builtins (docx, odt, text, head, fake docx, zip bomb bounds) and the runner:
+  placeholders, `text_file`, JSON, a timeout that kills the process group and
+  its children, stdout and output-directory floods, cancellation, `{input}`
+  extensions, and the resource limits through the sandbox helper (the test binary
+  re-executes itself: `TestMain` calls `RunSandboxChild`).
+- `internal/staging`: upload/commit/discard accounting, bytes never staged under
+  the wrong hash, startup purge, the cap and blocking.
+- `internal/indexer` (PostgreSQL): the local pipeline end to end; priorities;
+  a changed file never indexed under the wrong hash; symlinks out of the source;
+  an unmounted source; contained failing processors; the content policy and its
+  sweep; OCR conditions; metadata skip; leases, restarts and poisoned blobs;
+  stale configurations and explicit reindex; backfill. `pull_test.go` drives the
+  session puller with a scripted fake client (verification, per-code errors, a
+  vanishing client, size/time budgets, stalls, staging full, restart after a
+  crash).
+- `cmd/cafi-client`: `pull_test.go` (the client's side: path guards, errors,
+  BUSY, cancel) and `content_acceptance_test.go`: the real client, the real gRPC
+  server, the fixtures, both strategies. It checks the expected words of text
+  layers, OCR of scans, that OCR ran exactly once per scan and was skipped for
+  every text layer, that projects and `Photos/` were left alone, that nothing is
+  left in the queue or in staging. The PDF parts need the tools and skip without
+  them; `mise run test-toolchain` runs everything in the reference image.

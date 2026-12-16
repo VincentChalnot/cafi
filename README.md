@@ -26,6 +26,10 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
   flagged for review ([docs/projects.md](docs/projects.md)).
 - **HTTP API and web UI** — folder tree with statistics, search, project list
   ([docs/api.md](docs/api.md), [`web/`](web/README.md)).
+- **Content extraction** on the server with sandboxed, declarative processors
+  (PDF text and Markdown, OCR only when there is no text layer, docx, odt, text),
+  pulling file contents from remote clients under a per-session budget
+  ([docs/processors.md](docs/processors.md)).
 - **Goose-managed schema migrations**, runnable in-process or standalone.
 
 ## Architecture
@@ -201,6 +205,8 @@ are used for verification.
 | `HTTP_CORS_ORIGINS` | *(empty)* | Comma-separated allowed browser origins. |
 | `CAFI_JWT_SECRET` | —    | HMAC key (≥ 32 bytes) signing web tokens; required by `serve` and `webtoken create`. |
 | `CAFI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (HTTP access log). |
+| `CAFI_PROCESSORS_FILE` | *(unset: off)* | Content processors configuration ([docs/processors.md](docs/processors.md)). |
+| `CAFI_STAGING_DIR`, `CAFI_STAGING_MAX_BYTES`, `CAFI_MAX_BLOB_SIZE`, `CAFI_INDEX_WORKERS` | `/var/lib/cafi/staging`, `10GiB`, `2GiB`, `2` | Staging area, its cap, the largest blob pulled, parallel extractions. |
 | `CAFI_MARKERS_FILE` | *(empty)* | YAML file extending the project marker table ([docs/projects.md](docs/projects.md)). |
 
 ### Client
@@ -271,6 +277,7 @@ Common tasks are defined in `mise.toml`:
 | `mise run fixtures -- --out DIR` | Generate the fixture tree and its oracle manifest ([docs/fixtures.md](docs/fixtures.md)). |
 | `mise run fakellm` | Run the fake OpenAI-compatible LLM server. |
 | `mise run verify-client-migration` | Check, with real containers, that the client state can move to another machine. |
+| `mise run test-toolchain` | Run the content extraction acceptance tests against the real tools (OCR, poppler…) in a throwaway container ([docs/processors.md](docs/processors.md)). |
 | `mise run web-build` | Install, check, test and build the web UI into `web/dist` ([web/README.md](web/README.md)). |
 | `mise run smoke-api` | Check the HTTP API with real images and `curl` (web token life cycle and revocation included; `--skip-revocation` saves 65 s). |
 
