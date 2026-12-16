@@ -3,6 +3,7 @@ package classify
 import (
 	"context"
 	"io"
+	"strings"
 
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/fixtures"
@@ -122,11 +123,23 @@ func Evaluate(ctx context.Context, d *db.DB, sourceID int, m *fixtures.Manifest,
 func themeAgrees(dir *fixtures.DirLabel, got string, res *ThemeResolver) bool {
 	g := res.Canonical(got)
 	for _, want := range append([]string{dir.Theme}, dir.ThemeAliases...) {
-		if res.Canonical(want) == g || Normalize(want) == Normalize(got) {
+		if res.Canonical(want) == g || singular(Normalize(want)) == singular(Normalize(got)) {
 			return true
 		}
 	}
 	return false
+}
+
+// singular folds the plural of each word ("Jeux vidéo" and "Jeu vidéo", "Sites
+// web" and "Site web" are one theme).
+func singular(s string) string {
+	words := strings.Fields(s)
+	for i, w := range words {
+		if len(w) > 3 && (strings.HasSuffix(w, "s") || strings.HasSuffix(w, "x")) {
+			words[i] = w[:len(w)-1]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // Print writes the report.

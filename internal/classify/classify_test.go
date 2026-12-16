@@ -225,6 +225,12 @@ func TestAnInvalidAnswerIsRetriedOnceThenMarkedToReview(t *testing.T) {
 		t.Error("the retry does not tell the model what was wrong")
 	}
 
+	// An answer cut by the token limit is asked again with twice the budget: the
+	// same request would be cut at the same place.
+	if reqs[0].MaxTokens == nil || reqs[1].MaxTokens == nil || *reqs[1].MaxTokens != 2**reqs[0].MaxTokens {
+		t.Errorf("budgets: %v then %v", reqs[0].MaxTokens, reqs[1].MaxTokens)
+	}
+
 	// Unusable twice: marked to review, not guessed, not failed, and no third try.
 	s2 := newEmpty(t, "", false)
 	smallTree(s2)
@@ -333,13 +339,13 @@ func TestReclassifyingWithANewPromptKeepsBothAndComparesThem(t *testing.T) {
 
 	// A new prompt, in the instance's override directory, answered worse by the model.
 	dir := t.TempDir()
-	writeFile(t, dir+"/folder.md", "version: folder.2\n---\nYou classify folders. Be terse.\n")
+	writeFile(t, dir+"/folder.md", "version: folder.9\n---\nYou classify folders. Be terse.\n")
 	s.cfg.LLM.PromptsDir = dir
 	svc2, err := New(s.d, s.svc.LLM, nil, s.cfg, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(svc2.Prompts.Folder.Version, "folder.2+local.") || svc2.Prompts.Files.Version != s.svc.Prompts.Files.Version {
+	if !strings.HasPrefix(svc2.Prompts.Folder.Version, "folder.9+local.") || svc2.Prompts.Files.Version != s.svc.Prompts.Files.Version {
 		t.Fatalf("versions: %q %q", svc2.Prompts.Folder.Version, svc2.Prompts.Files.Version)
 	}
 	s.svc = svc2

@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/aiconfig"
@@ -32,6 +34,25 @@ type Embedder interface {
 	ActiveModel() *db.EmbedModel
 	QueryVector(ctx context.Context, q string) ([]float32, error)
 	LabelVectors(ctx context.Context, labels []string) (map[string][]float32, error)
+}
+
+// Metrics counts what the model did since the service was built.
+type Metrics struct {
+	Requests   atomic.Int64 // answers received
+	Retried    atomic.Int64 // first answers that were unusable (a second request followed)
+	Unusable   atomic.Int64 // requests that were unusable twice: marked to review
+	LLMSeconds atomic.Int64 // milliseconds spent waiting for answers
+}
+
+// MetricsSnapshot is a copy of Metrics.
+type MetricsSnapshot struct {
+	Requests, Retried, Unusable int64
+	LLMTime                     time.Duration
+}
+
+// Metrics returns the counters.
+func (s *Service) Metrics() MetricsSnapshot {
+	return MetricsSnapshot{s.metrics.Requests.Load(), s.metrics.Retried.Load(), s.metrics.Unusable.Load(), time.Duration(s.metrics.LLMSeconds.Load()) * time.Millisecond}
 }
 
 // ErrUnavailable is returned by Step when the endpoint is not there: the work
@@ -56,6 +77,7 @@ type Service struct {
 	Lease time.Duration
 
 	builder  *Builder
+	metrics  Metrics
 	instance string
 	wake     chan struct{}
 	wg       sync.WaitGroup
@@ -318,29 +340,40 @@ func (s *Service) recordMarker(ctx context.Context, f *db.Folder) error {
 // ask sends the request, and sends it once more with the reason when the answer
 // cannot be used. It returns the unusable reason (both attempts failed) or an
 // error (endpoint unavailable or request rejected).
-func (s *Service) ask(ctx context.Context, system, user, name string, schema map[string]any, check func(*llm.Result) error) (invalid string, err error) {
-	req := llm.Request{System: system, User: user, SchemaName: name, Schema: schema}
+//
+// maxTokens is the token budget for the answer (0: the configured one). An answer
+// cut by the limit is asked again with twice the budget: the same request would
+// be cut at the same place.
+func (s *Service) ask(ctx context.Context, system, user, name string, schema map[string]any, maxTokens int, check func(*llm.Result) error) (invalid string, err error) {
+	req := llm.Request{System: system, User: user, SchemaName: name, Schema: schema, MaxTokens: maxTokens}
 	for attempt := range 2 {
 		res, err := s.LLM.Complete(ctx, req)
 		if err != nil {
 			return "", err
 		}
+		s.metrics.Requests.Add(1)
+		s.metrics.LLMSeconds.Add(res.Duration.Milliseconds())
 		if cerr := check(res); cerr == nil {
 			return "", nil
 		} else {
 			invalid = cerr.Error()
 		}
 		if attempt == 0 {
+			s.metrics.Retried.Add(1)
 			s.Log.Warn("classification: unusable answer, asking once more", "reason", invalid)
 			req.User = user + "\n\nYour previous answer was rejected: " + invalid + ". Answer again with a valid JSON object only."
+			if res.Truncated() {
+				req.MaxTokens = 2 * cmp.Or(maxTokens, s.LLMCfg.MaxTokens)
+			}
 		}
 	}
+	s.metrics.Unusable.Add(1)
 	return invalid, nil
 }
 
 func (s *Service) decideFolder(ctx context.Context, f *db.Folder, sum *Summary, model, hash string) error {
 	var ans *FolderAnswer
-	invalid, err := s.ask(ctx, s.Prompts.Folder.Text, sum.Render(), "folder_classification", folderSchema, func(r *llm.Result) error {
+	invalid, err := s.ask(ctx, s.Prompts.Folder.Text, sum.Render(), "folder_classification", folderSchema, 0, func(r *llm.Result) error {
 		a, err := ParseFolderAnswer(r)
 		ans = a
 		return err
@@ -420,7 +453,7 @@ func (s *Service) classifyFiles(ctx context.Context, f *db.Folder, sum *Summary,
 			continue
 		}
 		var answers []FileAnswer
-		invalid, err := s.ask(ctx, s.Prompts.Files.Text, user, "files_classification", filesSchema, func(r *llm.Result) error {
+		invalid, err := s.ask(ctx, s.Prompts.Files.Text, user, "files_classification", filesSchema, filesTokens(len(batch), s.LLMCfg.MaxTokens), func(r *llm.Result) error {
 			a, err := ParseFilesAnswer(r, len(batch))
 			answers = a
 			return err
@@ -447,3 +480,8 @@ func (s *Service) classifyFiles(ctx context.Context, f *db.Folder, sum *Summary,
 	}
 	return nil
 }
+
+// filesTokens is the answer budget of a batch: about 80 tokens per file (index,
+// theme, confidence and a reason) on top of the JSON frame, at least the
+// configured limit.
+func filesTokens(n, configured int) int { return max(configured, 80*n+200) }

@@ -102,7 +102,7 @@ disagreeing with it means something.
 ## Prompts
 
 English, in `internal/classify/prompts/` (`folder.md`, `files.md`), first line
-`version: folder.1`. **Editing a prompt means bumping its version** (a test pins
+`version: folder.4`. **Editing a prompt means bumping its version** (a test pins
 the text of each version). An instance overrides them with files of the same
 name in `[llm] prompts_dir`; the version of an override is its own version line
 plus a hash of its text (`folder.2+local.1a2b3c4d`), so a local edit never
@@ -112,7 +112,7 @@ passes for the version it came from. `classify prompts` shows what is in use.
 
 ```sh
 cafi-server classify reclassify --source home --path Projets --prompts-dir ./my-prompts
-cafi-server classify compare --source home --path Projets --a folder.1 --b folder.2+local.1a2b3c4d
+cafi-server classify compare --source home --path Projets --a folder.4 --b folder.9+local.1a2b3c4d
 ```
 
 Old and new verdicts both stay on record (the new one is the effective one);
@@ -163,3 +163,11 @@ coherence candidates compare with the expected blocks, the list of misses.
   database, classifies it with your endpoint and prints the report
   (`CAFI_EVAL_MIN_KIND`, `CAFI_EVAL_PROMPTS_DIR`). Or, on a real instance: scan the
   fixtures with the client, `classify enqueue` + `run`, then `classify eval`.
+
+### Results on a real model
+
+Run on the fixtures tree with `qwen3.6-35b` (llama.cpp): kind 57/59 (97 %), theme
+agreement 37/46 (80 %), no unusable answer, about 850 folders/hour. The runs, what
+they changed in the prompt and the limits of this evidence are in `decisions.md`
+D89–D90. For a reasoning model set `[llm.extra_body.chat_template_kwargs]
+enable_thinking = false` (see `config/ai.toml`).

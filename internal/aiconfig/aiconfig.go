@@ -106,6 +106,12 @@ type LLM struct {
 	MaxTokens   int     `toml:"max_tokens"`
 	// Seed makes sampling reproducible where the server supports it (0 = unset).
 	Seed int `toml:"seed"`
+	// ExtraBody is merged into every request body, for what the server needs
+	// beyond the OpenAI API. llama.cpp with a reasoning model (Qwen3...) must be
+	// told not to think, or the thinking eats max_tokens and the answer is cut:
+	//   [llm.extra_body.chat_template_kwargs]
+	//   enable_thinking = false
+	ExtraBody map[string]any `toml:"extra_body"`
 	// PromptsDir holds instance-level prompt overrides (see internal/classify).
 	PromptsDir string `toml:"prompts_dir"`
 }

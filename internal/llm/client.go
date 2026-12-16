@@ -11,6 +11,7 @@ package llm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,8 @@ type Request struct {
 	// SchemaName and Schema constrain the output: a JSON Schema object.
 	SchemaName string
 	Schema     map[string]any
+	// MaxTokens overrides the configured limit for this request (0: configured).
+	MaxTokens int
 }
 
 // Result is the model's answer.
@@ -197,12 +200,17 @@ func (c *Client) Complete(ctx context.Context, r Request) (*Result, error) {
 			{"role": "user", "content": r.User},
 		},
 		"temperature": c.cfg.Temperature,
-		"max_tokens":  c.cfg.MaxTokens,
+		"max_tokens":  cmp.Or(r.MaxTokens, c.cfg.MaxTokens),
 		"stream":      false,
 		"response_format": map[string]any{
 			"type":        "json_schema",
 			"json_schema": map[string]any{"name": r.SchemaName, "strict": true, "schema": r.Schema},
 		},
+	}
+	for k, v := range c.cfg.ExtraBody {
+		if _, set := body[k]; !set {
+			body[k] = v
+		}
 	}
 	if c.cfg.Seed != 0 {
 		body["seed"] = c.cfg.Seed

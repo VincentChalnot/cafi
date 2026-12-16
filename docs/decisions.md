@@ -1007,7 +1007,7 @@ idempotence. The coherence score is deliberately not in the summary.
 
 ### D82. Prompts: English files in the repository, versioned, overridable
 
-`internal/classify/prompts/{folder,files}.md`, first line `version: folder.1`,
+`internal/classify/prompts/{folder,files}.md`, first line `version: folder.4`,
 embedded. `[llm] prompts_dir` overrides a prompt by file name; an override's
 version is its declared version plus a hash of its text. A test pins the hash of
 each shipped version, so editing a prompt without bumping its version fails the
@@ -1081,3 +1081,61 @@ model**. A real endpoint is evaluated on demand (`CAFI_EVAL_LLM_URL`).
   carry the classification yet.
 - Files outside mixed folders are not classified (a block's files follow their
   folder); a mixed folder's sub-folders are classified as folders of their own.
+
+### D89. A reasoning model must be told not to think; answers get a token budget that fits
+
+First run against the real endpoint (llama.cpp serving Qwen3.6-35B): the model
+"thinks" before answering, the grammar does not apply to the thinking, and the
+thinking ate `max_tokens` — the answer came back empty with `finish_reason:
+length` (20 s per request instead of 3). `[llm.extra_body]` merges any fields into
+the request body; for llama.cpp, `[llm.extra_body.chat_template_kwargs]
+enable_thinking = false` fixes it. It is a generic pass-through because other
+servers reject unknown fields. Second finding: a batch of 20 files needs about
+1 700 tokens of answer, not 1 024: a batch gets `max(max_tokens, 80 × files +
+200)`, and an answer cut by the limit is asked again with **twice** the budget
+(the identical request would be cut at the same place).
+
+### D90. Evaluation of the real model on the fixtures tree, and the prompt iterations
+
+`classify` against `qwen3.6-35b` (llama.cpp, thinking off, concurrency 1,
+temperature 0), the 59 labelled directories of the fixtures tree (synthetic),
+seed 42, 65 requests, ~4 min 10 s per run (**≈ 800–860 folders/hour**, 3–4 s per
+request; the file batches are the slow part):
+
+| Prompt | Kind accuracy | Theme agreement | Unusable first answers | Marked to review |
+|---|---|---|---|---|
+| `folder.1` | 53/59 (90 %) | 12/45 (27 %)¹ | 1/65 (cut by thinking budget) | 1 |
+| `folder.2` | 58/59 (98 %) | 31/46 (67 %)¹ | 1/65 | 20 files (batch cut at 1 024 tokens) |
+| `folder.3` (+ token budget) | 56/59 (95 %) | 30/45 (67 %)¹ | 0/64 | 0 |
+| `folder.4` (shipped) | 57/59 (97 %) | 37/46 (80 %)² | 0/64 | 0 |
+
+¹ strict label comparison; ² plural folded ("Jeux vidéo" = "Jeu vidéo").
+
+What the runs showed, and what changed in the prompt: (1) containers of projects
+("Créations/3D") were called blocks → "a folder that merely groups projects is
+mixed"; (2) sub-folders that are blocks of one broad domain make a block of that
+domain ("Photos"), not "mixed"; (3) themes carried details (years, project names:
+"Impôts 2021", "Montage vidéo Vacances Corse 2021") → "name the broad domain, not
+the details", children keep the parent's theme; (4) software projects were all
+"Développement logiciel" → domain list (games, websites, electronics, data
+analysis, video, music, photos), which in turn made a Reaper project a "Montage
+vidéo" until music and photos were listed too.
+
+Remaining misses of `folder.4` are arguable rather than wrong: `Créations/Photo`
+(one Lightroom catalogue) and `Notes` called a block, `Photos/2019` called "Photos
+de voyage" and not "Photos" (the model names the subject of the year folder),
+"Dossiers médicaux" for "Santé". The confusion matrix: 0 projects missed, 0 blocks
+called mixed, 2 mixed folders called blocks. Coherence candidates: 10 of the 20
+expected blocks, 4 false positives among mixed folders, 5 score/model
+disagreements.
+
+**Caveat on overfitting.** The prompt was tuned on this synthetic tree, which also
+produced the expectations; the examples in the prompt were chosen not to repeat
+the manifest's themes, but the 59 folders are the only evidence. The numbers say
+the pipeline and the prompt work on a model of this class; they do not predict
+the accuracy on the real NAS, which Vincent has to judge (and correct: the few-shot
+examples are made for that).
+
+Operational data: the model is free of rate limits but the box is shared; at
+~800 folders/hour a home of 20 000 folders is a day of GPU time, bottom-up and
+resumable.

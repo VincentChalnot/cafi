@@ -52,6 +52,19 @@ func TestCompleteSendsAConstrainedRequestAndReadsTheAnswer(t *testing.T) {
 	if chat.Messages[0].Role != "system" || chat.Messages[1].Role != "user" || !strings.Contains(chat.Prompt(), "Documents/Factures") {
 		t.Errorf("messages: %+v", chat.Messages)
 	}
+	// Extra body fields (a reasoning model told not to think) are sent, without
+	// overriding what the client sets itself.
+	conf2 := cfg(ts.URL)
+	conf2.ExtraBody = map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}, "temperature": 9}
+	fake.Reset()
+	fake.Script(fakellm.Reply{JSON: map[string]any{"kind": "project"}})
+	if _, err := New(conf2, "k").Complete(context.Background(), req()); err != nil {
+		t.Fatal(err)
+	}
+	raw := fake.Requests()[len(fake.Requests())-1].Body
+	if !strings.Contains(string(raw), `"chat_template_kwargs":{"enable_thinking":false}`) || strings.Contains(string(raw), `"temperature":9`) {
+		t.Errorf("body: %s", raw)
+	}
 	// A configured model name wins over the server's list.
 	conf := cfg(ts.URL)
 	conf.Model = "other"

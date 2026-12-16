@@ -66,6 +66,10 @@ weight_semantic = 1.0
 # max_tokens = 1024
 # seed = 0                           # 0: unset
 # prompts_dir = ""                   # instance-level prompt overrides: folder.md, files.md (see docs/classification.md)
+# Anything else the server needs in the request body, as sub-tables (keep them after the keys above):
+# llama.cpp with a reasoning model (Qwen3...) must be told not to think, or the thinking eats max_tokens:
+# [llm.extra_body.chat_template_kwargs]
+# enable_thinking = false
 #
 # [classify]
 # run = false                        # true: "serve" works the queue itself; otherwise "cafi-server classify run"

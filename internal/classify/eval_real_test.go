@@ -25,7 +25,13 @@ func TestEvaluateAgainstARealEndpoint(t *testing.T) {
 		t.Skip("set CAFI_EVAL_LLM_URL to evaluate a real model on the fixtures tree")
 	}
 	s := newFixtures(t, "", false)
-	cfg := testConfig(t, url, "")
+	// A reasoning model must not think: the thinking eats max_tokens and cuts the
+	// answer. CAFI_EVAL_LLM_TOML replaces these [llm] lines.
+	extra := os.Getenv("CAFI_EVAL_LLM_TOML")
+	if extra == "" {
+		extra = "[llm.extra_body.chat_template_kwargs]\nenable_thinking = false\n"
+	}
+	cfg := testConfig(t, url, extra)
 	cfg.LLM.Timeout = aiconfig.Duration(15 * time.Minute)
 	cfg.LLM.PromptsDir = os.Getenv("CAFI_EVAL_PROMPTS_DIR")
 	svc, err := New(s.d, llm.New(cfg.LLM, aiconfig.LLMKey()), nil, cfg, quietLog())
@@ -44,7 +50,24 @@ func TestEvaluateAgainstARealEndpoint(t *testing.T) {
 	}
 	var out bytes.Buffer
 	rep.Print(&out, 60)
-	t.Logf("prompt %s, %s\n%s", svc.Prompts.Folder.Version, time.Since(start).Round(time.Second), out.String())
+	elapsed := time.Since(start)
+	m := svc.Metrics()
+	var folders int
+	_ = s.d.Pool.QueryRow(context.Background(), `SELECT count(*) FROM classify_queue WHERE status = 'done'`).Scan(&folders)
+	var unusable string
+	rows, err := s.d.Pool.Query(context.Background(), `SELECT node_type || ' ' || path || ': ' || note FROM decisions WHERE kind = 'unknown' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var l string
+		_ = rows.Scan(&l)
+		unusable += "\n  marked to review: " + l
+	}
+	rows.Close()
+	t.Logf("prompt %s / %s, model %s\n%d folders in %s = %.0f folders/hour; %d requests (%s waiting for the model), %d first answers unusable (%.1f%%), %d requests unusable twice%s\n%s",
+		svc.Prompts.Folder.Version, svc.Prompts.Files.Version, os.Getenv("CAFI_EVAL_LLM_URL"), folders, elapsed.Round(time.Second), float64(folders)/elapsed.Hours(),
+		m.Requests, m.LLMTime.Round(time.Second), m.Retried, 100*float64(m.Retried)/float64(max(m.Requests, 1)), m.Unusable, unusable, out.String())
 	if min, _ := strconv.ParseFloat(os.Getenv("CAFI_EVAL_MIN_KIND"), 64); rep.KindAccuracy() < min {
 		t.Errorf("kind accuracy %.2f is below the required %.2f", rep.KindAccuracy(), min)
 	}

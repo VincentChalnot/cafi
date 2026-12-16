@@ -148,7 +148,7 @@ func TestPromptsAreVersionedAndOverridable(t *testing.T) {
 	// Editing a prompt requires a new version: the decisions say which text made
 	// them. To change a prompt, bump the version on its first line and update the
 	// pin here.
-	pins := map[string]string{"folder.1": "ab494093b4f4", "files.1": "c3987843814f"}
+	pins := map[string]string{"folder.4": "cd59876b602e", "files.1": "c3987843814f"}
 	for _, pr := range []Prompt{p.Folder, p.Files} {
 		sum := sha256.Sum256([]byte(pr.Text))
 		if got := hex.EncodeToString(sum[:6]); pins[pr.Version] != got || pr.Override != "" {
@@ -420,5 +420,11 @@ func TestConsolidationGroupsThemesByMeaningAndWaitsForValidation(t *testing.T) {
 	}
 	if _, err := (&Service{}).Consolidate(ctx); err == nil {
 		t.Error("consolidation without an embedder must say so")
+	}
+}
+
+func TestAFilesBatchGetsAnAnswerBudgetThatFitsIt(t *testing.T) {
+	if filesTokens(20, 1024) < 1700 || filesTokens(1, 1024) != 1024 || filesTokens(20, 4096) != 4096 {
+		t.Errorf("budgets: %d %d %d", filesTokens(20, 1024), filesTokens(1, 1024), filesTokens(20, 4096))
 	}
 }

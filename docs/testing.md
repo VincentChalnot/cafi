@@ -245,4 +245,6 @@ names the paths.
   consolidation by meaning (pending until validated, merge, rename).
 - `eval_real_test.go` runs the harness with a real endpoint, on demand:
   `CAFI_EVAL_LLM_URL=http://desktop:8080 go test -v -run RealEndpoint ./internal/classify`
-  (skipped otherwise).
+  (skipped otherwise); the `[llm]` TOML lines default to "thinking off" for llama.cpp
+  (`CAFI_EVAL_LLM_TOML` replaces them; `LLM_API_KEY` for a bearer token). It prints the
+  confusion matrix, theme agreement, throughput and the unusable-answer rate.
