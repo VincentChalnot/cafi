@@ -48,8 +48,21 @@ func (c *Curator) Validate(ctx context.Context, sourceID int, folder, note strin
 	if err != nil {
 		return 0, err
 	}
-	if cur == nil || cur.Kind == db.KindUnknown || cur.Source == db.SrcHuman {
+	if cur == nil || cur.Kind == db.KindUnknown {
 		return 0, ErrNothingToValidate
+	}
+	if cur.Source == db.SrcHuman {
+		// Only a decision flagged after the folder changed a lot can be confirmed again.
+		open, err := c.DB.HasOpenFlag(ctx, sourceID, folder)
+		if err != nil {
+			return 0, err
+		}
+		if !open {
+			return 0, ErrNothingToValidate
+		}
+		if note == "" {
+			note = "still right after the content changed"
+		}
 	}
 	if note == "" {
 		note = "validated"
@@ -166,4 +179,15 @@ func (s *Curator) vocabulary(ctx context.Context) ([]string, error) {
 		v = v[:s.Cfg.VocabularySize]
 	}
 	return v, nil
+}
+
+// Rescan runs after the folders of a source were recomputed: the folders whose
+// files changed since they were classified, and their ancestors, go back in the
+// queue; human decisions are not touched, and flagged when their folder changed
+// a lot. It does nothing for a source never classified.
+func (c *Curator) Rescan(ctx context.Context, sourceID int) (*db.RescanReport, error) {
+	if !c.Cfg.Rescan.On() {
+		return &db.RescanReport{Skipped: true}, nil
+	}
+	return c.DB.Rescan(ctx, sourceID, c.Cfg.Rescan.HumanChange)
 }

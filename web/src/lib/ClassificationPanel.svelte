@@ -22,7 +22,8 @@
 
   const canEdit = $derived(app.session?.scope === 'admin' && app.has('classification.edit'));
   const cur = $derived(detail?.current ?? null);
-  const canValidate = $derived(!!cur && cur.source !== 'human' && cur.kind !== 'unknown');
+  const changed = $derived(f.classification?.review_reason === 'content_changed');
+  const canValidate = $derived(!!cur && cur.kind !== 'unknown' && (cur.source !== 'human' || changed));
 
   async function load(id: number, signal?: AbortSignal) {
     try {
@@ -119,7 +120,9 @@
       {#if f.classification.theme}· {f.classification.theme}{/if}
       <span class="stats">{percent(f.classification.confidence)} · {f.classification.source} · {formatDate(f.classification.decided_at)}</span>
     </p>
-    {#if cur?.needs_review && cur.source !== 'human'}<p class="badge review">to review</p>{/if}
+    {#if changed}
+      <p class="badge review">The content of this folder changed a lot since you decided. Your decision is untouched: confirm it again (Validate) or correct it.</p>
+    {:else if cur?.needs_review && cur.source !== 'human'}<p class="badge review">to review</p>{/if}
     {#if cur}
       {#if reasonsOf(cur).length}
         <ul class="reasons">{#each reasonsOf(cur) as why (why)}<li>{why}</li>{/each}</ul>

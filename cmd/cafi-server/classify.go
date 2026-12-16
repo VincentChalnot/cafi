@@ -65,32 +65,57 @@ func startClassifier(ctx context.Context, cfg *config.Config, database *db.DB) (
 // reviewOptions wires the human side of classification into the HTTP API: the
 // curator (corrections, validation, taxonomy) with the embedder when there is
 // one, whether a model endpoint is configured, and the local workers' wake-up.
-func reviewOptions(cfg *config.Config, database *db.DB, emb *embed.Service, workers *classify.Service) ([]func(*httpapi.Config), error) {
+func reviewOptions(cfg *config.Config, database *db.DB, emb *embed.Service, workers *classify.Service) ([]func(*httpapi.Config), *classify.Curator, error) {
 	ai, err := loadAI(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cc := aiconfig.Classify{}
-	llmOn := false
-	if ai != nil {
-		cc, llmOn = ai.Classify, ai.LLM.On()
-	} else if d, err := aiconfig.Parse(nil, "defaults"); err == nil {
-		cc = d.Classify
-	}
-	var e classify.Embedder
-	if emb != nil {
-		e = emb
-	}
-	cur, err := classify.NewCurator(database, e, cc, newLogger(cfg.LogLevel))
+	llmOn := ai != nil && ai.LLM.On()
+	cur, err := newCurator(cfg, ai, database, emb)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return []func(*httpapi.Config){func(c *httpapi.Config) {
 		c.Curator, c.LLMConfigured = cur, llmOn
 		if workers != nil {
 			c.ClassifierWake = workers.Wake
 		}
-	}}, nil
+	}}, cur, nil
+}
+
+// newCurator builds the curator from the AI configuration (defaults when there is none).
+func newCurator(cfg *config.Config, ai *aiconfig.Config, database *db.DB, emb *embed.Service) (*classify.Curator, error) {
+	if ai == nil {
+		d, err := aiconfig.Parse(nil, "defaults")
+		if err != nil {
+			return nil, err
+		}
+		ai = d
+	}
+	var e classify.Embedder
+	if emb != nil {
+		e = emb
+	}
+	return classify.NewCurator(database, e, ai.Classify, newLogger(cfg.LogLevel))
+}
+
+// rescanHook runs after the folders of a source were recomputed by a sync
+// session: what changed since it was classified goes back in the queue.
+func rescanHook(cur *classify.Curator, workers *classify.Service) func(ctx context.Context, sourceID int) {
+	return func(ctx context.Context, sourceID int) {
+		rep, err := cur.Rescan(ctx, sourceID)
+		if err != nil {
+			log.Printf("rescan: source %d: %v", sourceID, err)
+			return
+		}
+		if rep.Skipped {
+			return
+		}
+		log.Printf("rescan: source %d: %d folder(s) changed, %d queued for classification, %d human decision(s) flagged to review", sourceID, rep.Changed, rep.Requeued, rep.Flagged)
+		if rep.Requeued > 0 && workers != nil {
+			workers.Wake()
+		}
+	}
 }
 
 func sourceID(ctx context.Context, database *db.DB, code string) (int, error) {
@@ -385,7 +410,53 @@ func classifyCmd() *cobra.Command {
 	eval.Flags().StringVar(&manifestPath, "manifest", "", "manifest.json written by cafi-fixtures")
 	_ = eval.MarkFlagRequired("manifest")
 
-	root.AddCommand(enqueue, run, status, prio, correct, reclass, compare, prompts, summary, eval, taxonomyCmd(with, plain))
+	rescan := &cobra.Command{
+		Use:   "rescan",
+		Short: "Recompute the folders of a source, then queue what changed since it was classified (this also runs by itself after a sync session)",
+	}
+	rescan.RunE = func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		database, pool, cfg, err := initDB(ctx)
+		if err != nil {
+			return err
+		}
+		defer pool.Close()
+		ai, err := loadAI(cfg)
+		if err != nil {
+			return err
+		}
+		cur, err := newCurator(cfg, ai, database, nil)
+		if err != nil {
+			return err
+		}
+		ids, err := sourceIDs(ctx, database, source)
+		if err != nil {
+			return err
+		}
+		out := cmd.OutOrStdout()
+		for _, id := range ids {
+			if _, err := database.RebuildFolders(ctx, id); err != nil {
+				return err
+			}
+			rep, err := cur.Rescan(ctx, id)
+			if err != nil {
+				return err
+			}
+			if rep.Skipped {
+				_, _ = fmt.Fprintf(out, "source %d: never classified (or rescans are disabled): nothing to do\n", id)
+				continue
+			}
+			_, _ = fmt.Fprintf(out, "source %d: %d folder(s) changed, %d queued for classification, %d human decision(s) flagged to review, %d folder(s) taken as the baseline\n",
+				id, rep.Changed, rep.Requeued, rep.Flagged, rep.Baselined)
+			for _, p := range rep.ChangedPaths {
+				_, _ = fmt.Fprintf(out, "  changed: /%s\n", p)
+			}
+		}
+		return nil
+	}
+	rescan.Flags().StringVar(&source, "source", "", "Source code (default: every source)")
+
+	root.AddCommand(enqueue, run, rescan, status, prio, correct, reclass, compare, prompts, summary, eval, taxonomyCmd(with, plain))
 	return root
 }
 

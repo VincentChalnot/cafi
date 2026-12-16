@@ -126,7 +126,8 @@
           <td><a href="#/tree?source={encodeURIComponent(f.source)}&path={encodeURIComponent(f.path)}">{f.source}:{f.path || '/'}</a></td>
           <td>
             {#if c}{KIND_LABEL[c.kind] ?? c.kind}
-              {#if c.needs_review && c.source !== 'human'}<span class="badge review">to review</span>{/if}
+              {#if c.review_reason === 'content_changed'}<span class="badge review" title="Your decision stands; its folder changed a lot since">changed since you decided</span>
+              {:else if c.needs_review && c.source !== 'human'}<span class="badge review">to review</span>{/if}
               {#if c.disagreement && c.source !== 'human'}<span class="badge review" title="The coherence score and the model disagree">≠ score</span>{/if}
             {:else}<span class="stats">not classified</span>{/if}
           </td>
@@ -136,7 +137,7 @@
           <td class="num">{formatCount(f.file_count)}</td>
           <td>{formatDate(f.max_mtime)}</td>
           <td>
-            {#if canEdit && c && c.source !== 'human' && c.kind !== 'unknown'}
+            {#if canEdit && c && c.kind !== 'unknown' && (c.source !== 'human' || c.review_reason === 'content_changed')}
               <button disabled={busy === f.id} title="Confirm this verdict as your decision" onclick={() => validate(f.id)}>Validate</button>
             {/if}
           </td>

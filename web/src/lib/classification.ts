@@ -49,15 +49,15 @@ export function confidenceLevel(c: Classification | null | undefined): Level {
 /** CSS classes of a tree row marker: colour by kind, strength by confidence. */
 export function markerClass(c: Classification | null | undefined): string {
   if (!c) return 'cls none';
-  return `cls ${c.kind} ${confidenceLevel(c)}${c.needs_review && c.source !== 'human' ? ' flagged' : ''}${c.disagreement && c.source !== 'human' ? ' disagrees' : ''}`;
+  return `cls ${c.kind} ${confidenceLevel(c)}${c.needs_review ? ' flagged' : ''}${c.disagreement && c.source !== 'human' ? ' disagrees' : ''}`;
 }
 
 /** The sentence under the marker: what it says and why it may be doubtful. */
 export function markerTitle(c: Classification | null | undefined): string {
   if (!c) return 'Not classified';
   const parts = [`${KIND_LABEL[c.kind] ?? c.kind}${c.theme ? ` · ${c.theme}` : ''}`, `${Math.round(c.confidence * 100)} % (${c.source})`];
+  if (c.needs_review) parts.push(c.review_reason === 'content_changed' ? 'the content changed a lot since you decided' : 'to review');
   if (c.source !== 'human') {
-    if (c.needs_review) parts.push('to review');
     if (c.disagreement === 'candidate_vs_llm') parts.push('the score says one theme, the model says otherwise');
     if (c.disagreement === 'low_vs_block') parts.push('the model says one theme, the score is low');
   }

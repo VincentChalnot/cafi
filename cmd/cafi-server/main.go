@@ -116,7 +116,7 @@ func serveCmd() *cobra.Command {
 			}
 
 			// The HTTP API needs its signing key: fail before listening on anything.
-			review, err := reviewOptions(cfg, database, embedder, classifier)
+			review, curator, err := reviewOptions(cfg, database, embedder, classifier)
 			if err != nil {
 				log.Fatalf("Review API: %v", err)
 			}
@@ -128,6 +128,7 @@ func serveCmd() *cobra.Command {
 			// Folder statistics are recomputed in the background after sync
 			// sessions; a database populated before they existed is backfilled now.
 			folderWorker := folders.NewMaintainer(database, folders.DefaultDebounce)
+			folderWorker.OnRebuilt(rescanHook(curator, classifier))
 			go folderWorker.Run(ctx)
 			if err := folderWorker.Backfill(ctx); err != nil {
 				log.Printf("Checking folder statistics: %v", err)

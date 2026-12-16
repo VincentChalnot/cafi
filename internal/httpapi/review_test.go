@@ -471,3 +471,52 @@ func newGet(e *env, path string) (*http.Request, error) {
 	}
 	return req, err
 }
+
+func TestAFlaggedHumanDecisionIsReportedAndCanBeConfirmedAgain(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	id := e.folderID("home", "docs/2024")
+	path := fmt.Sprintf("/api/v1/folders/%d/classification", id)
+	e.expect(e.post(path, `{"kind":"thematic_block","theme":"Factures"}`), 201, "")
+	// Nothing to confirm while the decision stands unchallenged.
+	e.expect(e.post(path+"/validate", ``), 409, "nothing_to_validate")
+
+	if _, err := e.d.Pool.Exec(ctx, `INSERT INTO review_flags (source_id, path, reason, change_ratio) VALUES ($1, 'docs/2024', 'content_changed', 0.5)`, e.home); err != nil {
+		t.Fatal(err)
+	}
+	c := e.folder("home", "docs/2024")["classification"].(map[string]any)
+	if c["source"] != "human" || c["needs_review"] != true || c["review_reason"] != "content_changed" {
+		t.Fatalf("flagged: %v", c)
+	}
+	r := e.get("/api/v1/classification/review?filter=needs_review")
+	if r.body["total"] != float64(1) || list(r.body["folders"])[0].(map[string]any)["path"] != "docs/2024" {
+		t.Errorf("review list: %s", r.raw)
+	}
+	if cl := e.get("/api/v1/dashboard").body["classification"].(map[string]any); cl["needs_review"] != float64(1) {
+		t.Errorf("dashboard: %v", cl)
+	}
+	req, _ := newGet(e, fmt.Sprintf("/api/v1/folders/%d/export?depth=1", e.folderID("home", "docs")))
+	if md := string(e.send(req).raw); !strings.Contains(md, "content changed since you decided") {
+		t.Errorf("export:\n%s", md)
+	}
+
+	r = e.post(path+"/validate", `{"note":"still right"}`)
+	e.expect(r, 201, "")
+	if r.body["source"] != "human" || r.body["note"] != "still right" {
+		t.Errorf("confirmed again: %s", r.raw)
+	}
+	c = e.folder("home", "docs/2024")["classification"].(map[string]any)
+	if c["needs_review"] != false || c["review_reason"] != nil {
+		t.Errorf("the flag must close: %v", c)
+	}
+	e.expect(e.post(path+"/validate", ``), 409, "nothing_to_validate")
+
+	// The dashboard tells what the last rescan did.
+	if _, err := e.d.Rescan(ctx, e.home, 0.3); err != nil {
+		t.Fatal(err)
+	}
+	rs := e.get("/api/v1/dashboard").body["rescan"].(map[string]any)
+	if rs["at"] == nil || rs["flagged"] != float64(0) {
+		t.Errorf("rescan: %v", rs)
+	}
+}

@@ -119,8 +119,15 @@ func (s *Curator) Correct(ctx context.Context, sourceID int, nodeType, p, kind, 
 		SourceID: sourceID, NodeType: nodeType, Path: p, Kind: kind, Theme: theme, Confidence: 1, Source: db.SrcHuman, Note: note,
 		Reasons: nonEmpty(note),
 	})
-	if err != nil || nodeType != db.NodeFolder || s.Embed == nil || s.Embed.ActiveModel() == nil {
+	if err != nil || nodeType != db.NodeFolder {
 		return id, err
+	}
+	// The baseline of the next rescan: what the folder held when the human decided.
+	if err := s.DB.SnapshotFolder(ctx, sourceID, p); err != nil {
+		return id, err
+	}
+	if s.Embed == nil || s.Embed.ActiveModel() == nil {
+		return id, nil
 	}
 	f, ferr := s.DB.FolderOf(ctx, sourceID, p)
 	if ferr != nil {

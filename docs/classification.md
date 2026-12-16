@@ -139,6 +139,38 @@ model says mixed; `low_vs_block`: score under `low_threshold` but the model says
 block) **both are kept** and the disagreement is flagged: it is a review list,
 not a decision.
 
+## Rescan
+
+The nightly rescan of the plan (decision 17), end to end:
+
+1. **The client rescans on a schedule**: `cafi-client scan --schedule 03:00` (every
+   night, local time) or `--schedule 6h`; it stays running, a failed scan is tried
+   again after `--retry` (15 min), and `--run-now` also scans at startup. Only the
+   files whose size or mtime moved are read again and synced.
+2. **The server recomputes the folders** of the source (as after any session). Each
+   folder now has a signature of what it holds directly (names, contents,
+   mtimes).
+3. **What changed is found** by comparing it with the baseline taken when each
+   folder was classified: the folders whose own files changed, the new folders
+   with no verdict, and the parents of folders that vanished.
+4. **Those folders and all their ancestors go back in the queue**, nothing else
+   (bottom-up as ever). The model is still not asked again for an input it already
+   answered: a file edited in place changes the signature but nothing the model
+   sees, so it costs no request.
+5. **Human decisions are never overwritten.** A folder a human decided is not sent
+   to the model; if it changed by at least `[classify.rescan] human_change`
+   (default 0.3: the biggest of the share of files added or removed, the share of
+   names that differ, the change of size), the decision is **flagged to review**:
+   the folder shows `needs review` (reason `content_changed`) in the tree, the
+   Review list and the export, the decision itself stands, and *Validate* confirms
+   it again (or *Correct* replaces it), which closes the flag.
+
+A source that was never classified is left alone: a rescan is not a way to start
+classifying. `cafi-server classify rescan --source home` does steps 2–4 by hand
+(and reports what changed); `[classify.rescan] enabled = false` turns the
+automatic requeue off. Folders classified before this existed take their
+present state as the baseline at their first rescan.
+
 ## Themes
 
 Theme labels are free text. `classify taxonomy consolidate` groups the labels of

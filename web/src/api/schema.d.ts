@@ -522,7 +522,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Confirm the current verdict (model or marker) as a human decision */
+        /** Confirm the current verdict (model or marker) as a human decision; or confirm a human decision again after a rescan flagged it */
         post: {
             parameters: {
                 query?: never;
@@ -1268,7 +1268,13 @@ export interface components {
             confidence: number;
             /** @enum {string} */
             source: "marker" | "llm" | "human";
+            /** @description Marked to review; for a human decision, its folder changed a lot after it was taken (`review_reason`) */
             needs_review: boolean;
+            /**
+             * @description Set on a human decision flagged by a rescan: never overwritten, but to confirm or correct
+             * @enum {string|null}
+             */
+            review_reason: "content_changed" | null;
             /** Format: date-time */
             decided_at: string;
             /** @description Coherence score computed without the model */
@@ -1380,6 +1386,16 @@ export interface components {
         };
         Dashboard: {
             source: string;
+            /** @description The latest rescan of the user's sources (what changed since classification, queued for it) */
+            rescan: {
+                /** Format: date-time */
+                at: string;
+                changed: number;
+                requeued: number;
+                /** @description Human decisions flagged to review */
+                flagged: number;
+                baselined: number;
+            } | null;
             inventory: {
                 /** Format: int64 */
                 paths: number;

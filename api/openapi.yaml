@@ -165,7 +165,7 @@ paths:
   /api/v1/folders/{id}/classification/validate:
     post:
       tags: [classification]
-      summary: Confirm the current verdict (model or marker) as a human decision
+      summary: Confirm the current verdict (model or marker) as a human decision; or confirm a human decision again after a rescan flagged it
       parameters:
         - { $ref: "#/components/parameters/FolderID" }
       requestBody:
@@ -426,13 +426,14 @@ components:
       type: object
       nullable: true
       description: The effective decision on a folder (a human one beats any other, otherwise the latest); null when the folder has not been classified
-      required: [kind, theme, confidence, source, needs_review, decided_at, score, candidate, disagreement]
+      required: [kind, theme, confidence, source, needs_review, review_reason, decided_at, score, candidate, disagreement]
       properties:
         kind: { type: string, enum: [project, thematic_block, mixed, unknown], description: "`unknown`: the model gave no usable answer; to review" }
         theme: { type: string, description: In French; empty for mixed }
         confidence: { type: number }
         source: { type: string, enum: [marker, llm, human] }
-        needs_review: { type: boolean }
+        needs_review: { type: boolean, description: "Marked to review; for a human decision, its folder changed a lot after it was taken (`review_reason`)" }
+        review_reason: { type: string, nullable: true, enum: [content_changed], description: "Set on a human decision flagged by a rescan: never overwritten, but to confirm or correct" }
         decided_at: { type: string, format: date-time }
         score: { type: number, nullable: true, description: Coherence score computed without the model }
         candidate: { type: boolean, description: The score says thematic_block }
@@ -532,9 +533,20 @@ components:
         can_consolidate: { type: boolean }
     Dashboard:
       type: object
-      required: [source, inventory, extraction, embedding, classification, llm]
+      required: [source, inventory, extraction, embedding, classification, llm, rescan]
       properties:
         source: { type: string }
+        rescan:
+          type: object
+          nullable: true
+          description: The latest rescan of the user's sources (what changed since classification, queued for it)
+          required: [at, changed, requeued, flagged, baselined]
+          properties:
+            at: { type: string, format: date-time }
+            changed: { type: integer }
+            requeued: { type: integer }
+            flagged: { type: integer, description: Human decisions flagged to review }
+            baselined: { type: integer }
         inventory:
           type: object
           required: [paths, blobs, total_bytes, folders, folders_stale_sources]

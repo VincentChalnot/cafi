@@ -147,7 +147,24 @@ type Classify struct {
 	Summary   Summary   `toml:"summary"`
 	Coherence Coherence `toml:"coherence"`
 	Taxonomy  Taxonomy  `toml:"taxonomy"`
+	Rescan    Rescan    `toml:"rescan"`
 }
+
+// Rescan tunes what happens on the server after a sync session changed a source
+// that was classified.
+type Rescan struct {
+	// Enabled (default true): after the folders of a source are recomputed, the
+	// folders whose files changed, and their ancestors, go back in the queue.
+	Enabled *bool `toml:"enabled"`
+	// HumanChange (0 to 1, default 0.3): a human decision is never overwritten;
+	// when its folder changed by at least this much since the decision it is
+	// flagged "to review" instead. The measure is the biggest of the share of
+	// files added or removed, the share of names that differ and the change of size.
+	HumanChange float64 `toml:"human_change"`
+}
+
+// On reports whether rescans requeue.
+func (r Rescan) On() bool { return r.Enabled == nil || *r.Enabled }
 
 // Summary bounds the summary of a folder sent to the model.
 type Summary struct {
@@ -302,6 +319,12 @@ func (c *Classify) finish() error {
 	}
 	if co.ThemeSimilarity <= 0 || co.ThemeSimilarity > 1 {
 		return fmt.Errorf("[classify.coherence] theme_similarity must be within 0 and 1")
+	}
+	if c.Rescan.HumanChange == 0 {
+		c.Rescan.HumanChange = 0.3
+	}
+	if c.Rescan.HumanChange < 0 || c.Rescan.HumanChange > 1 {
+		return fmt.Errorf("[classify.rescan] human_change must be within 0 and 1")
 	}
 	if c.Taxonomy.Similarity == 0 {
 		c.Taxonomy.Similarity = 0.88

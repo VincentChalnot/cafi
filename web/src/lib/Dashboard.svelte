@@ -102,6 +102,19 @@
       </article>
 
       <article>
+        <h3>Last rescan</h3>
+        {#if d.rescan}
+          <p class="big">{d.rescan.at.replace('T', ' ').slice(0, 16)} UTC</p>
+          <p class="stats">{d.rescan.changed} folder(s) changed · {d.rescan.requeued} queued (with their ancestors)</p>
+          <p class="stats">
+            {#if d.rescan.flagged > 0}{d.rescan.flagged} of your decision(s) flagged: <a href="#/review?filter=needs_review&source={encodeURIComponent(source)}">review them</a>{:else}none of your decisions touched{/if}
+          </p>
+        {:else}
+          <p class="stats">No rescan since classification started.</p>
+        {/if}
+      </article>
+
+      <article>
         <h3>Model endpoint</h3>
         {#if !d.llm.configured && d.llm.state === 'unknown'}
           <p class="stats">No LLM configured: classification does not run.</p>

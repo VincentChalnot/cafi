@@ -3,7 +3,7 @@ import type { Classification } from './api';
 import { confidenceLevel, isReviewFilter, markerClass, markerTitle, normalizeLabel, percent, share } from './classification';
 
 const base: Classification = {
-  kind: 'thematic_block', theme: 'Factures', confidence: 0.9, source: 'llm', needs_review: false,
+  kind: 'thematic_block', theme: 'Factures', confidence: 0.9, source: 'llm', needs_review: false, review_reason: null,
   decided_at: '2024-01-01T00:00:00Z', score: null, candidate: false, disagreement: null,
 };
 
@@ -17,10 +17,13 @@ describe('the tree marker', () => {
     expect(confidenceLevel({ ...base, confidence: 0.59 })).toBe('low');
   });
 
-  it('a human decision is certain whatever the number says, and is never flagged', () => {
-    const h = { ...base, source: 'human' as const, confidence: 1, needs_review: true, disagreement: 'low_vs_block' as const };
+  it('a human decision is certain whatever the number says; it is flagged only when its folder changed a lot', () => {
+    const h = { ...base, source: 'human' as const, confidence: 1, disagreement: 'low_vs_block' as const };
     expect(confidenceLevel(h)).toBe('human');
     expect(markerClass(h)).toBe('cls thematic_block human');
+    const changed = { ...h, needs_review: true, review_reason: 'content_changed' as const };
+    expect(markerClass(changed)).toBe('cls thematic_block human flagged');
+    expect(markerTitle(changed)).toContain('the content changed a lot since you decided');
   });
 
   it('flags what needs a look', () => {
