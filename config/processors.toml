@@ -1,0 +1,170 @@
+# Reference processors configuration for cafi-server (CAFI_PROCESSORS_FILE).
+#
+# Declarative and read at startup: a processor is an argv array, never a shell
+# string. The tools come from the deployment image (images/toolchain/Dockerfile
+# is the reference); `cafi-server processors list` shows which are installed and
+# `cafi-server processors test <file>` dry-runs the matching ones.
+#
+# Changing a processor makes its previous results stale. The server reports how
+# many blobs are affected at startup; running them again is explicit:
+#   cafi-server reindex --processor pdftext [--stale] [--dry-run]
+
+# What content indexation leaves alone.
+[content]
+# Files that only exist inside a detected project (C2) are not indexed: the
+# project is classified as a whole.
+skip_projects = true
+# Subtrees another tool manages (the Immich library), "<source>:<folder>", "*"
+# for any source. A blob that also lives elsewhere is still indexed.
+skip_paths = ["home:Photos"]
+# A PDF whose text layer is shorter than this has none: it goes to OCR.
+min_text_chars = 20
+
+# The pull budget of one sync session (a cron-driven client drains the queue
+# between EndOfQueue and Stop; indexation converges over many runs).
+[pull]
+concurrency = 2
+max_transfers = 1000
+max_bytes = "2GB"
+max_duration = "30m"
+chunk_size = "512KiB"
+stall_timeout = "60s"
+
+# Limits applied to every command (a processor may raise max_memory).
+[sandbox]
+max_memory = "4GiB"       # RLIMIT_AS
+max_file_size = "1GiB"    # RLIMIT_FSIZE
+max_output_dir = "1GiB"   # total size of {output_dir}, enforced by polling
+max_stdout = "64MiB"
+# No network, no root: run the server container with an unprivileged user and a
+# network namespace without egress (a deployment requirement, docs/processors.md).
+
+# --- Text ------------------------------------------------------------------
+
+# First pages of a PDF, one block per page: what classification reads.
+[[processor]]
+code = "pdftext"
+match_mime = ["application/pdf"]
+max_size = "200MB"
+timeout = "60s"
+priority = 10
+command = ["pdftotext", "-layout", "-enc", "UTF-8", "-f", "1", "-l", "5", "{input}", "-"]
+block_mode = "formfeed"
+block_kind = "page"
+
+# The whole PDF as Markdown (github.com/VincentChalnot/pdf2md, deterministic, no
+# OCR): what search reads.
+[[processor]]
+code = "pdf2md"
+match_mime = ["application/pdf"]
+max_size = "200MB"
+timeout = "300s"
+priority = 20
+command = ["pdf2md", "{input}"]
+block_mode = "whole"
+block_kind = "markdown"
+# A PDF without a text layer yields nothing here: OCR below takes over.
+
+# OCR, only when there is no text layer and no imported OCR or text.
+[[processor]]
+code = "ocrmypdf"
+match_mime = ["application/pdf"]
+max_size = "100MB"
+timeout = "30m"
+priority = 90
+command = ["ocrmypdf", "--quiet", "--skip-text", "-l", "fra+eng", "--optimize", "0", "--sidecar", "{output_dir}/ocr.txt", "{input}", "{output_dir}/ocr.pdf"]
+text_file = "ocr.txt"
+block_mode = "formfeed"
+block_kind = "page"
+skip_if_content_from = ["pdftext", "pdf2md"]
+skip_if_imported = ["text", "ocr"]
+
+# Scanned images (outside Photos/, which Immich OCRs).
+[[processor]]
+code = "tesseract"
+match_mime = ["image/png", "image/jpeg", "image/tiff"]
+max_size = "50MB"
+timeout = "5m"
+priority = 90
+command = ["tesseract", "{input}", "stdout", "-l", "fra+eng"]
+skip_if_imported = ["text", "ocr"]
+
+# Word and OpenDocument text, in-process.
+[[processor]]
+code = "docx"
+match_extension = [".docx"]
+max_size = "50MB"
+priority = 10
+builtin = "docx"
+builtin_max_bytes = "8MiB"
+
+[[processor]]
+code = "odt"
+match_extension = [".odt"]
+max_size = "50MB"
+priority = 10
+builtin = "odt"
+builtin_max_bytes = "8MiB"
+
+# Plain text, Markdown, CSV, logs: the whole file (first MiB).
+[[processor]]
+code = "plaintext"
+match_mime = ["text/*"]
+exclude_extension = [".go", ".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".rb", ".sh", ".sql", ".kt", ".swift", ".lua", ".pl", ".scala", ".css", ".scss", ".vue", ".svelte"]
+max_size = "50MB"
+priority = 10
+builtin = "text"
+builtin_max_bytes = "1MiB"
+
+# Source code: the header only (the first lines say what a file is for).
+[[processor]]
+code = "codehead"
+match_extension = [".go", ".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".rb", ".sh", ".sql", ".kt", ".swift", ".lua", ".pl", ".scala", ".css", ".scss", ".vue", ".svelte"]
+max_size = "5MB"
+priority = 10
+builtin = "head"
+builtin_lines = 60
+builtin_max_bytes = "16KiB"
+
+# --- Metadata --------------------------------------------------------------
+
+# File type by content (Google's magika). The CLI needs a large address space.
+[[processor]]
+code = "magika"
+match_mime = ["application/*", "text/*", "image/*", "audio/*", "video/*"]
+max_size = "500MB"
+timeout = "60s"
+priority = 5
+command = ["magika", "--json", "{input}"]
+output = "json"
+json_pointer = "/0/result/value"
+metadata_prefix = "magika."
+max_memory = "16GiB"
+
+# Headers and tags. Only when no client probe already provided them: a client
+# that probes (cafi-client, later) stores keys with these prefixes, which makes
+# these two skip, so a video is never pulled just to read its headers.
+[[processor]]
+code = "exiftool"
+match_mime = ["image/*", "video/*", "audio/*"]
+max_size = "2GB"
+timeout = "30s"
+priority = 30
+command = ["exiftool", "-json", "-n", "-fast", "-G0", "{input}"]
+output = "json"
+json_pointer = "/0"
+metadata_prefix = "exif."
+skip_if_metadata = ["exif."]
+skip_exit_codes = [1]   # unknown format
+
+[[processor]]
+code = "ffprobe"
+match_mime = ["video/*", "audio/*"]
+max_size = "2GB"
+timeout = "30s"
+priority = 31
+command = ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "{input}"]
+output = "json"
+metadata_prefix = "ffprobe."
+skip_if_metadata = ["ffprobe."]
+skip_exit_codes = [1]   # not media (or corrupt): nothing to read
