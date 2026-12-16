@@ -363,8 +363,8 @@ components:
         mime_type: { type: string, nullable: true }
         first_seen_at: { type: string, format: date-time }
         paths: { type: array, items: { $ref: "#/components/schemas/BlobPath" } }
-        metadata: { type: array, items: { type: object, properties: { code: { type: string }, value: { type: string } } } }
-        content_blocks: { type: array, items: { type: object, properties: { code: { type: string }, length: { type: integer } } } }
+        metadata: { type: array, description: Key/value pairs extracted by processors, items: { type: object, required: [code, value, processor], properties: { code: { type: string, description: "Key, e.g. `exif.Make`" }, value: { type: string }, processor: { type: string, description: The processor that produced it } } } }
+        content_blocks: { type: array, description: "The extracted text, as blocks (pages, a whole document); the text itself is not returned", items: { type: object, required: [code, index, kind, label, length], properties: { code: { type: string, description: The processor that produced the block }, index: { type: integer, description: "Block index; for kind `page`, the page number minus one" }, kind: { type: string, description: "`page`, `whole`, `markdown`, `segment`…" }, label: { type: string, nullable: true, description: "e.g. `page 7`" }, length: { type: integer, description: Characters } } } }
         artifacts: { type: array, items: { type: object } }
         availability:
           type: object

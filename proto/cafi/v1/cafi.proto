@@ -15,6 +15,15 @@ enum EventType {
 message Handshake {
   string client_version = 1;
   string source_code = 2;
+  // All the sources this session serves (source_code is the first of them),
+  // so the server knows up front which sources the client can pull for.
+  repeated string source_codes = 3;
+  // Capabilities of the client, e.g. "content-pull".
+  repeated string capabilities = 4;
+  // How many transfers the client serves at once; 0 = it does not pull.
+  uint32 max_concurrent_pulls = 5;
+  // The client refuses to send blobs larger than this; 0 = unlimited.
+  uint64 max_blob_size = 6;
 }
 
 // FileEvent describes a filesystem change on the client side.
@@ -34,6 +43,9 @@ message ClientMessage {
     Handshake handshake = 1;
     FileEvent file_event = 2;
     EndOfQueue end_of_queue = 3;
+    BlobChunk blob_chunk = 4;
+    BlobEnd blob_end = 5;
+    BlobError blob_error = 6;
   }
 }
 
@@ -50,8 +62,65 @@ message EventAck {
   string source_code = 3;
 }
 
-// PullRequest is reserved for v1 and is never emitted in v0.
-message PullRequest {}
+// PullRequest: the server asks the client for the bytes of a blob.
+message PullRequest {
+  // Correlation id, unique per session.
+  string request_id = 1;
+  string blake3 = 2;
+  // Which of the client's sources holds the file.
+  string source_code = 3;
+  // "folder/filename" the server believes holds the blob.
+  string path_hint = 4;
+  // The server's preferred chunk size in bytes.
+  uint32 chunk_size = 5;
+  // The size the index records for the blob: a client whose file has another
+  // size answers PULL_ERROR_CHANGED without reading it.
+  uint64 size = 6;
+}
+
+// CancelPull: stop sending, discard this transfer.
+message CancelPull {
+  string request_id = 1;
+}
+
+// BlobChunk is one chunk of blob data.
+message BlobChunk {
+  string request_id = 1;
+  // Byte offset of this chunk within the blob.
+  uint64 offset = 2;
+  bytes data = 3;
+}
+
+// BlobEnd completes a transfer.
+message BlobEnd {
+  string request_id = 1;
+  uint64 total_size = 2;
+  // BLAKE3 as recomputed by the client while reading.
+  string blake3 = 3;
+}
+
+enum PullErrorCode {
+  PULL_ERROR_UNSPECIFIED = 0;
+  // The path no longer exists.
+  PULL_ERROR_NOT_FOUND = 1;
+  // The content no longer matches the hash.
+  PULL_ERROR_CHANGED = 2;
+  PULL_ERROR_PERMISSION_DENIED = 3;
+  PULL_ERROR_IO = 4;
+  // Exceeds the client's own limit.
+  PULL_ERROR_TOO_LARGE = 5;
+  // Acknowledges a CancelPull.
+  PULL_ERROR_CANCELLED = 6;
+  // Too many concurrent transfers.
+  PULL_ERROR_BUSY = 7;
+}
+
+// BlobError reports a failed transfer.
+message BlobError {
+  string request_id = 1;
+  PullErrorCode code = 2;
+  string message = 3;
+}
 
 // Stop is sent by the server to signal the client it can close the connection.
 message Stop {}
@@ -69,6 +138,7 @@ message ServerMessage {
     PullRequest pull_request = 2;
     SyncError sync_error = 3;
     Stop stop = 4;
+    CancelPull cancel_pull = 5;
   }
 }
 

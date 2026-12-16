@@ -368,7 +368,7 @@ func TestSearchFilename(t *testing.T) {
 func TestSearchFilters(t *testing.T) {
 	e := newEnv(t, nil)
 	if _, err := e.d.Pool.Exec(context.Background(),
-		`INSERT INTO blob_content (blob_id, code, content) SELECT id, 'text', 'facture' FROM blobs WHERE blake3 = 'blobC'`); err != nil {
+		`INSERT INTO blob_content (blob_id, processor_code, block_index, content, char_count) SELECT id, 'text', 0, 'facture', 7 FROM blobs WHERE blake3 = 'blobC'`); err != nil {
 		t.Fatal(err)
 	}
 	for body, want := range map[string]string{
@@ -503,6 +503,27 @@ func TestBlobDetail(t *testing.T) {
 	}
 	e.expect(e.get("/api/v1/blobs/nope"), 404, CodeBlobNotFound)
 
+	// What the processors extracted: blocks with their page, typed metadata.
+	n := 2.5
+	if err := e.d.StoreResult(context.Background(), blobID(t, e, "blobA"), db.ProcessorResult{Code: "pdftext", ConfigHash: "h", Status: "ok",
+		Blocks:   []db.Block{{Index: 0, Kind: "page", Label: "page 1", Text: "Facture EDF"}, {Index: 6, Kind: "page", Label: "page 7", Text: "Total à payer"}},
+		Metadata: []db.MetaValue{{Key: "pdf.pages", Value: "2.5", Num: &n}}}); err != nil {
+		t.Fatal(err)
+	}
+	r = e.get("/api/v1/blobs/blobA")
+	e.expect(r, 200, "")
+	blocks := list(r.body["content_blocks"])
+	if len(blocks) != 2 {
+		t.Fatalf("blocks: %s", r.raw)
+	}
+	b7 := blocks[1].(map[string]any)
+	if b7["code"] != "pdftext" || b7["index"] != float64(6) || b7["kind"] != "page" || b7["label"] != "page 7" || b7["length"] != float64(13) {
+		t.Errorf("block: %v", b7)
+	}
+	if m := list(r.body["metadata"]); len(m) != 1 || m[0].(map[string]any)["code"] != "pdf.pages" || m[0].(map[string]any)["processor"] != "pdftext" {
+		t.Errorf("metadata: %s", r.raw)
+	}
+
 	// Another user's blobs are invisible.
 	ctx := context.Background()
 	other, _ := e.d.CreateUser(ctx, "other")
@@ -558,4 +579,13 @@ func TestCORS(t *testing.T) {
 	if r := e.send(req); r.header.Get("Access-Control-Allow-Origin") != "" {
 		t.Errorf("foreign origin allowed: %v", r.header)
 	}
+}
+
+func blobID(t *testing.T, e *env, blake3 string) int {
+	t.Helper()
+	var id int
+	if err := e.d.Pool.QueryRow(context.Background(), `SELECT id FROM blobs WHERE blake3 = $1`, blake3).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
