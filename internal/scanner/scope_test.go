@@ -24,6 +24,9 @@ func TestNormalizePrefixes(t *testing.T) {
 		{[]string{"A/b", "A", "A/b/c", "A"}, []string{"A"}},
 		{[]string{"A", "AB", "A/b"}, []string{"A", "AB"}}, // AB is not below A
 		{[]string{"Z", "A"}, []string{"A", "Z"}},
+		// '-' and '.' sort before '/': siblings land between a prefix and its children.
+		{[]string{"A", "A-b", "A/x"}, []string{"A", "A-b"}},
+		{[]string{"A/x", "A-b", "A", "A.c/y", "A.c"}, []string{"A", "A-b", "A.c"}},
 	}
 	for _, c := range ok {
 		got, err := NormalizePrefixes(c.in)
@@ -126,6 +129,40 @@ func TestWalkListsOnlyTheScope(t *testing.T) {
 	}
 	if _, err := Walk(context.Background(), "t", root, nil, false, []string{"link/b"}); err == nil {
 		t.Error("a prefix through a symlink was accepted")
+	}
+}
+
+// A prefix below another one must not make the walk list its files twice, even
+// when a sibling sorts between them.
+func TestWalkListsNothingTwiceForNestedPrefixes(t *testing.T) {
+	root := scopeFixture(t)
+	if err := os.MkdirAll(filepath.Join(root, "A-b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "A-b", "f"), []byte("f"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	only, err := NormalizePrefixes([]string{"A", "A-b", "A/sub"})
+	if err != nil || !reflect.DeepEqual(only, []string{"A", "A-b"}) {
+		t.Fatalf("normalised: %v, %v", only, err)
+	}
+	got := walked(t, root, nil, only...)
+	if want := []string{"A-b/f", "A/a1", "A/sub/a2", "A/sub/deep/a3"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%v, want %v", got, want)
+	}
+	// Even handed unnormalised prefixes, a file is one entry (a map), and the
+	// candidates built from it are unique.
+	res, err := Walk(context.Background(), "t", root, nil, false, []string{"A", "A-b", "A/sub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands, _ := DetectChanges(res.Files, nil)
+	seen := map[string]bool{}
+	for _, c := range cands {
+		if seen[c.Path] {
+			t.Errorf("%s is a candidate twice", c.Path)
+		}
+		seen[c.Path] = true
 	}
 }
 

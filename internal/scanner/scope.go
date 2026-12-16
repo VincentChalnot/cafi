@@ -34,8 +34,10 @@ func NormalizePrefixes(in []string) ([]string, error) {
 	sort.Strings(out)
 	kept := out[:0]
 	for _, p := range out {
-		if len(kept) > 0 && InScope(p, kept[len(kept)-1:]) {
-			continue // the same prefix, or below the previous one
+		// Not only the previous one: a sibling such as "A-b" sorts between "A"
+		// and "A/x" ('-' < '/').
+		if len(kept) > 0 && InScope(p, kept) {
+			continue // the same prefix, or below one already kept
 		}
 		kept = append(kept, p)
 	}
