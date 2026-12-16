@@ -920,3 +920,31 @@ regenerated.
 `embed.Service.LabelVectors` embeds and caches the labels it has not seen (with
 `label_prefix`). C7 groups labels by meaning with them. They are few: exact scan,
 no index.
+
+### D77. Measured performance of the semantic arm, and what is not measured
+
+Measured on the test machine (ParadeDB 0.22.2 / pgvector 0.8.1, 384-dimension
+vectors, synthetic, HNSW built with the defaults, `ef_search` 100, iterative
+scan on), 200 000 embedded blobs, 30 runs each:
+
+| Query | p50 | p95 |
+|---|---|---|
+| semantic, no filter | 45 ms | 71 ms |
+| semantic, source + MIME filter (HNSW + iterative scan) | 254 ms | 295 ms |
+| semantic, one folder (exact scan, ≤ 20 000 candidates) | 46 ms | 49 ms |
+| hybrid, no filter | 185 ms | 192 ms |
+| hybrid, source + MIME filter | 390 ms | 403 ms |
+
+The synthetic corpus makes the content arm match every blob, which is the worst
+case for the fusion; real queries match a fraction of that.
+
+Not measured: 1 million vectors and beyond. A 1 M-vector run generated the data
+in 2 min 25 s but the HNSW build (single worker, `maintenance_work_mem` 1 GB)
+had not finished after 25 minutes, so it was stopped and no query figure exists
+for that size. What it does tell: the index build is the cost to plan for, not
+the query. That is why `index_max_rows` (default 300 000) stops the server from
+building the index at startup on a big corpus and leaves it to
+`cafi-server embed index`, to be run with a larger `maintenance_work_mem` and
+parallel maintenance workers. Until the index exists, queries stay exact (a
+sequential scan: correct but slow). The plan's 2 M-file target is therefore not
+claimed.
