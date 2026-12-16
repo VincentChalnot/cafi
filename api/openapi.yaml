@@ -19,6 +19,7 @@ tags:
   - name: sources
   - name: folders
   - name: projects
+  - name: duplicates
   - name: search
   - name: blobs
   - name: classification
@@ -327,6 +328,56 @@ paths:
       responses:
         "200": { description: The blob, content: { application/json: { schema: { $ref: "#/components/schemas/Blob" } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/duplicates:
+    get:
+      tags: [duplicates]
+      summary: Duplicate clusters, by kind
+      description: |
+        Counts of the clusters of the last build visible to the user: `exact` (one
+        blob at several paths), `near` (same picture, other encoding: close pHash)
+        and `visual` (Immich duplicate groups). See `docs/specs/08-duplicates.md`.
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Summary, content: { application/json: { schema: { $ref: "#/components/schemas/DuplicateSummary" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/duplicates/clusters:
+    get:
+      tags: [duplicates]
+      summary: List duplicate clusters
+      parameters:
+        - { name: kind, in: query, schema: { type: string, enum: [exact, near, visual] } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: order, in: query, schema: { type: string, enum: [reclaimable, members], default: reclaimable } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: Clusters, content: { application/json: { schema: { $ref: "#/components/schemas/DuplicateClusterList" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/duplicates/clusters/{id}:
+    get:
+      tags: [duplicates]
+      summary: One cluster, members first the likely original
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: The cluster, content: { application/json: { schema: { $ref: "#/components/schemas/DuplicateCluster" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/blobs/{blake3}/duplicates:
+    get:
+      tags: [duplicates]
+      summary: The clusters of a blob and its live near neighbours
+      parameters:
+        - { name: blake3, in: path, required: true, schema: { type: string } }
+        - { name: threshold, in: query, schema: { type: integer, minimum: 0, maximum: 15, default: 6 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200": { description: Duplicates of the blob, content: { application/json: { schema: { $ref: "#/components/schemas/BlobDuplicates" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -713,3 +764,95 @@ components:
             online_sources: { type: array, items: { type: string } }
             holding_sources: { type: array, items: { type: string } }
         index_status: { type: string, nullable: true }
+    DuplicateKindSummary:
+      type: object
+      required: [clusters, members, reclaimable_bytes]
+      properties:
+        clusters: { type: integer }
+        members: { type: integer }
+        reclaimable_bytes: { type: integer, format: int64 }
+    DuplicateSummary:
+      type: object
+      required: [kinds]
+      properties:
+        built_at: { type: string, format: date-time }
+        params: { type: object, additionalProperties: true }
+        kinds:
+          type: object
+          required: [exact, near, visual]
+          properties:
+            exact: { $ref: "#/components/schemas/DuplicateKindSummary" }
+            near: { $ref: "#/components/schemas/DuplicateKindSummary" }
+            visual: { $ref: "#/components/schemas/DuplicateKindSummary" }
+    DuplicateBlob:
+      type: object
+      required: [blake3, size, mime_type]
+      properties:
+        blake3: { type: string }
+        size: { type: integer, format: int64 }
+        mime_type: { type: string, nullable: true }
+    DuplicateClusterRow:
+      type: object
+      required: [id, kind, member_count, reclaimable_bytes, max_distance, original]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { type: string, enum: [exact, near, visual] }
+        member_count: { type: integer }
+        reclaimable_bytes: { type: integer, format: int64 }
+        max_distance: { type: integer, nullable: true, description: "Largest pairwise pHash distance (near clusters)" }
+        original: { allOf: [{ $ref: "#/components/schemas/DuplicateBlob" }], nullable: true }
+    DuplicateClusterList:
+      type: object
+      required: [total, order, clusters]
+      properties:
+        total: { type: integer }
+        order: { type: string }
+        clusters: { type: array, items: { $ref: "#/components/schemas/DuplicateClusterRow" } }
+    DuplicateMemberPath:
+      type: object
+      required: [source, folder, filename, mtime]
+      properties:
+        source: { type: string }
+        folder: { type: string }
+        filename: { type: string }
+        mtime: { type: integer, format: int64 }
+    DuplicateMember:
+      type: object
+      required: [blob, width, height, is_original, score, details, paths, path_count]
+      properties:
+        blob: { $ref: "#/components/schemas/DuplicateBlob" }
+        width: { type: integer, nullable: true }
+        height: { type: integer, nullable: true }
+        is_original: { type: boolean }
+        score: { type: number, nullable: true, description: "Likely-original score in [0,1] (near and visual clusters)" }
+        details: { type: object, additionalProperties: true, description: Score components }
+        paths: { type: array, items: { $ref: "#/components/schemas/DuplicateMemberPath" } }
+        path_count: { type: integer }
+    DuplicateCluster:
+      type: object
+      required: [id, kind, member_count, reclaimable_bytes, max_distance, original, members]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { type: string, enum: [exact, near, visual] }
+        member_count: { type: integer }
+        reclaimable_bytes: { type: integer, format: int64 }
+        max_distance: { type: integer, nullable: true }
+        original: { allOf: [{ $ref: "#/components/schemas/DuplicateBlob" }], nullable: true }
+        members: { type: array, items: { $ref: "#/components/schemas/DuplicateMember" } }
+    DuplicateNeighbour:
+      type: object
+      required: [blob, distance, width, height]
+      properties:
+        blob: { $ref: "#/components/schemas/DuplicateBlob" }
+        distance: { type: integer }
+        width: { type: integer }
+        height: { type: integer }
+    BlobDuplicates:
+      type: object
+      required: [blake3, clusters, near, near_threshold, has_hash]
+      properties:
+        blake3: { type: string }
+        clusters: { type: array, items: { $ref: "#/components/schemas/DuplicateClusterRow" } }
+        near: { type: array, items: { $ref: "#/components/schemas/DuplicateNeighbour" } }
+        near_threshold: { type: integer }
+        has_hash: { type: boolean }

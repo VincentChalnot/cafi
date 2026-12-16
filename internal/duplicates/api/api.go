@@ -55,6 +55,18 @@ func (s *Server) Routes() []Route {
 	}
 }
 
+// ServeRoute serves one route (by its pattern) for an already authenticated
+// user. It is how a host server with its own authentication mounts the routes.
+func (s *Server) ServeRoute(pattern string, w http.ResponseWriter, r *http.Request, userID int) {
+	for _, rt := range s.Routes() {
+		if rt.Pattern == pattern {
+			rt.Handle(w, r, userID)
+			return
+		}
+	}
+	writeErr(w, http.StatusNotFound, "not_found", "no such route")
+}
+
 // Handler serves the routes with UserID as the authentication.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()

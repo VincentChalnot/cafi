@@ -1505,6 +1505,13 @@ to land in the stack, and numbered after the rest.)
   the rebase and test a copy of the real thing. All queries are scoped to the user's
   sources (tested: a second user sees only its own paths and no other cluster).
 
+**Mounted.** After the stack was linearised the package is mounted in
+`internal/httpapi` (`duplicateRoutes`): the HTTP server's authentication (web
+token), rate limit and error logging apply, the handlers and the user scoping are
+the package's, the capability `duplicates` is advertised, and `api/openapi.yaml`
+describes the four routes (the conformance test checks the responses against it).
+The web UI for duplicates is still not built.
+
 ### D119. Migration `00030`
 
 `blob_phash` (hash as the same 64 bits in a signed bigint, flat flag, origin, band

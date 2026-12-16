@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/VincentChalnot/cafi/internal/duplicates"
 )
 
 type openAPI map[string]any
@@ -175,6 +178,17 @@ func TestResponsesMatchOpenAPI(t *testing.T) {
 	doc := loadOpenAPI(t)
 	root := e.folder("home", "")
 	id := itoa(int(root["id"].(float64)))
+	// Duplicate clusters: blobA is at two paths, so there is one exact cluster.
+	if _, err := duplicates.BuildClusters(context.Background(), e.d.Pool, duplicates.BuildOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cl := e.get("/api/v1/duplicates/clusters?kind=exact")
+	e.expect(cl, 200, "")
+	clusters := list(cl.body["clusters"])
+	if len(clusters) == 0 {
+		t.Fatalf("no exact cluster: %s", cl.raw)
+	}
+	clusterID := itoa(int(clusters[0].(map[string]any)["id"].(float64)))
 
 	for _, c := range []struct {
 		method, pattern, url, body string
@@ -194,6 +208,10 @@ func TestResponsesMatchOpenAPI(t *testing.T) {
 		{"POST", "/api/v1/search", "/api/v1/search", `{"q": "acme", "facets": ["mime_type", "source", "mtime_year"]}`, 200},
 		{"POST", "/api/v1/search", "/api/v1/search", `{}`, 200},
 		{"GET", "/api/v1/blobs/{blake3}", "/api/v1/blobs/blobA", "", 200},
+		{"GET", "/api/v1/duplicates", "/api/v1/duplicates", "", 200},
+		{"GET", "/api/v1/duplicates/clusters", "/api/v1/duplicates/clusters", "", 200},
+		{"GET", "/api/v1/duplicates/clusters/{id}", "/api/v1/duplicates/clusters/" + clusterID, "", 200},
+		{"GET", "/api/v1/blobs/{blake3}/duplicates", "/api/v1/blobs/" + strings.Repeat("0", 64) + "/duplicates", "", 404},
 	} {
 		token := e.token
 		if c.url == "/healthz" || c.url == "/readyz" {
@@ -204,7 +222,7 @@ func TestResponsesMatchOpenAPI(t *testing.T) {
 		raw, _ := json.Marshal(r.body)
 		var v any
 		_ = json.Unmarshal(raw, &v)
-		schema := doc.responseSchema(c.method, c.pattern, "200")
+		schema := doc.responseSchema(c.method, c.pattern, fmt.Sprint(c.status))
 		if errs := doc.schemaErrors(schema, v, c.method+" "+c.url); len(errs) > 0 {
 			t.Errorf("%s %s does not match the OpenAPI schema:\n  %s\n%s", c.method, c.url, strings.Join(errs, "\n  "), r.raw)
 		}
