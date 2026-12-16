@@ -1,0 +1,449 @@
+package classify
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/VincentChalnot/cafi/internal/aiconfig"
+	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/llm"
+)
+
+// LLM is the model endpoint (internal/llm.Client).
+type LLM interface {
+	Complete(ctx context.Context, r llm.Request) (*llm.Result, error)
+	ModelName(ctx context.Context) (string, error)
+	Ping(ctx context.Context) error
+}
+
+// Embedder is the embedding service (internal/embed.Service), optional: without
+// it themes are grouped by their exact label and few-shot examples come from the
+// tree only.
+type Embedder interface {
+	ActiveModel() *db.EmbedModel
+	QueryVector(ctx context.Context, q string) ([]float32, error)
+	LabelVectors(ctx context.Context, labels []string) (map[string][]float32, error)
+}
+
+// ErrUnavailable is returned by Step when the endpoint is not there: the work
+// was put back and nothing was lost.
+var ErrUnavailable = errors.New("the LLM endpoint is unavailable")
+
+var errSkipped = errors.New("skipped")
+
+// Service classifies the folders of the queue, bottom-up.
+type Service struct {
+	DB    *db.DB
+	LLM   LLM
+	Embed Embedder
+	Log   *slog.Logger
+
+	Cfg     aiconfig.Classify
+	LLMCfg  aiconfig.LLM
+	Prompts *Prompts
+	Namer   *Namer
+	// Lease is how long a claimed folder may go unrenewed before another worker
+	// takes it back (default 1 hour: a mixed folder is many requests).
+	Lease time.Duration
+
+	builder  *Builder
+	instance string
+	wake     chan struct{}
+	wg       sync.WaitGroup
+}
+
+// New builds the service from the AI configuration; emb may be nil.
+func New(database *db.DB, client LLM, emb Embedder, cfg *aiconfig.Config, log *slog.Logger) (*Service, error) {
+	prompts, err := LoadPrompts(cfg.LLM.PromptsDir)
+	if err != nil {
+		return nil, err
+	}
+	namer, err := NewNamer(cfg.Classify.GenericNames, cfg.Classify.GenericPatterns)
+	if err != nil {
+		return nil, fmt.Errorf("[classify] generic_patterns: %w", err)
+	}
+	host, _ := os.Hostname()
+	return &Service{
+		DB: database, LLM: client, Embed: emb, Log: log, Cfg: cfg.Classify, LLMCfg: cfg.LLM, Prompts: prompts, Namer: namer,
+		Lease: time.Hour, builder: &Builder{DB: database, Namer: namer, Cfg: cfg.Classify},
+		instance: fmt.Sprintf("%s:%d", host, os.Getpid()), wake: make(chan struct{}, 1),
+	}, nil
+}
+
+// Wake tells the workers there is something to do.
+func (s *Service) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Start resets the work left in flight by a previous run and starts the
+// workers. They stop with ctx.
+func (s *Service) Start(ctx context.Context) error {
+	if n, err := s.DB.ResetClassificationsInFlight(ctx); err != nil {
+		return err
+	} else if n > 0 {
+		s.Log.Info("classification: put back the folders that were in flight", "folders", n)
+	}
+	for range max(s.LLMCfg.Concurrency, 1) {
+		s.wg.Add(1)
+		go s.worker(ctx)
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		for sleep(ctx, time.Minute) {
+			if n, err := s.DB.ReclaimStaleClassifications(ctx, s.Lease); err == nil && n > 0 {
+				s.Log.Warn("classification: reclaimed expired leases", "folders", n)
+			}
+		}
+	}()
+	return nil
+}
+
+// Wait blocks until the workers have stopped.
+func (s *Service) Wait() { s.wg.Wait() }
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func (s *Service) worker(ctx context.Context) {
+	defer s.wg.Done()
+	for ctx.Err() == nil {
+		did, err := s.Step(ctx)
+		switch {
+		case errors.Is(err, ErrUnavailable):
+			s.waitEndpoint(ctx)
+		case err != nil && ctx.Err() == nil:
+			s.Log.Error("classification", "error", err)
+			sleep(ctx, 5*time.Second)
+		case !did:
+			select {
+			case <-s.wake:
+			case <-ctx.Done():
+			case <-time.After(30 * time.Second):
+			}
+		}
+	}
+}
+
+// WaitEndpoint blocks until the endpoint answers, asking every poll interval,
+// with no time limit and no failure.
+func (s *Service) WaitEndpoint(ctx context.Context) { s.waitEndpoint(ctx) }
+
+func (s *Service) waitEndpoint(ctx context.Context) {
+	poll := time.Duration(s.LLMCfg.PollInterval)
+	first := true
+	for ctx.Err() == nil {
+		err := s.LLM.Ping(ctx)
+		if err == nil {
+			s.Log.Info("classification: the LLM endpoint is back")
+			return
+		}
+		if llm.Unavailable(err) {
+			if first {
+				s.Log.Warn("classification: the LLM endpoint is unavailable, asking again later", "every", poll, "error", err)
+				first = false
+			}
+		} else {
+			s.Log.Error("classification: the LLM endpoint answers with an error", "error", err)
+		}
+		if !sleep(ctx, poll) {
+			return
+		}
+	}
+}
+
+// Step classifies the next folder. It reports whether a folder was taken. When
+// the endpoint is unavailable (absent, cut mid-request, timed out) the folder
+// goes back to the queue untouched and Step returns ErrUnavailable.
+func (s *Service) Step(ctx context.Context) (bool, error) {
+	c, err := s.DB.ClaimClassification(ctx, s.instance)
+	if err != nil || c == nil {
+		return false, err
+	}
+	err = s.process(ctx, c)
+	switch {
+	case err == nil:
+		return true, s.DB.FinishClassification(context.WithoutCancel(ctx), c.SourceID, c.Path, db.ClassifyDone, "")
+	case errors.Is(err, errSkipped):
+		return true, s.DB.FinishClassification(ctx, c.SourceID, c.Path, db.ClassifySkipped, err.Error())
+	case ctx.Err() != nil:
+		_ = s.DB.ReleaseClassification(context.WithoutCancel(ctx), c.SourceID, c.Path, 0)
+		return true, ctx.Err()
+	case llm.Unavailable(err):
+		_ = s.DB.ReleaseClassification(ctx, c.SourceID, c.Path, 0)
+		var ue *llm.UnavailableError
+		cause := err
+		if errors.As(err, &ue) {
+			cause = ue.Cause
+		}
+		return true, fmt.Errorf("%w: %v", ErrUnavailable, cause)
+	default:
+		failed, e := s.DB.RetryClassification(ctx, c.SourceID, c.Path, 30*time.Second*time.Duration(c.Attempts+1), s.Cfg.MaxAttempts, err.Error())
+		if e != nil {
+			return true, e
+		}
+		s.Log.Error("classification of a folder failed", "source", c.SourceID, "path", c.Path, "attempt", c.Attempts+1, "final", failed, "error", err)
+		return true, nil
+	}
+}
+
+// Drain classifies until nothing is claimable. With wait, an unavailable
+// endpoint is waited out; otherwise Drain returns ErrUnavailable.
+func (s *Service) Drain(ctx context.Context, wait bool) (int, error) {
+	n := 0
+	for ctx.Err() == nil {
+		did, err := s.Step(ctx)
+		if did && err == nil {
+			n++
+		}
+		switch {
+		case errors.Is(err, ErrUnavailable) && wait:
+			s.waitEndpoint(ctx)
+		case err != nil:
+			return n, err
+		case !did:
+			return n, nil
+		}
+	}
+	return n, ctx.Err()
+}
+
+func (s *Service) process(ctx context.Context, c *db.ClassifyClaim) error {
+	f, err := s.DB.FolderOf(ctx, c.SourceID, c.Path)
+	if errors.Is(err, db.ErrNotFound) {
+		return fmt.Errorf("%w: the folder no longer exists", errSkipped)
+	}
+	if err != nil {
+		return err
+	}
+	if f.Project != nil && f.Project.Role == "root" {
+		if err := s.recordMarker(ctx, f); err != nil {
+			return err
+		}
+	}
+	model, err := s.LLM.ModelName(ctx)
+	if err != nil {
+		return err
+	}
+	sum, err := s.builder.Build(ctx, f)
+	if err != nil {
+		return err
+	}
+	if sum.Vocabulary, err = s.vocabulary(ctx); err != nil {
+		return err
+	}
+	if sum.Examples, err = s.examples(ctx, f, sum); err != nil {
+		return err
+	}
+	sum.Fit(s.Cfg.Summary.MaxChars)
+	hash := sum.Hash()
+
+	cur, err := s.DB.CurrentDecision(ctx, c.SourceID, db.NodeFolder, c.Path)
+	if err != nil {
+		return err
+	}
+	if cur == nil || cur.Source != db.SrcHuman {
+		prior, err := s.DB.LLMDecisionFor(ctx, c.SourceID, db.NodeFolder, c.Path, s.Prompts.Folder.Version, model, hash)
+		if err != nil {
+			return err
+		}
+		if prior == nil {
+			if err := s.decideFolder(ctx, f, sum, model, hash); err != nil {
+				return err
+			}
+		}
+	}
+	cur, err = s.DB.CurrentDecision(ctx, c.SourceID, db.NodeFolder, c.Path)
+	if err != nil || cur == nil {
+		return err
+	}
+	if err := s.scoreCoherence(ctx, f, cur); err != nil {
+		return err
+	}
+	if cur.Kind == db.KindMixed {
+		return s.classifyFiles(ctx, f, sum, model)
+	}
+	return nil
+}
+
+func (s *Service) vocabulary(ctx context.Context) ([]string, error) {
+	v, err := s.DB.Vocabulary(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(v) > s.Cfg.VocabularySize {
+		v = v[:s.Cfg.VocabularySize]
+	}
+	return v, nil
+}
+
+// recordMarker records the baseline verdict of the marker detection on a
+// project root; the model's verdict, when it comes, goes on top.
+func (s *Service) recordMarker(ctx context.Context, f *db.Folder) error {
+	p := f.Project
+	conf, review := 0.9, false
+	if deref(p.Confidence) != "high" {
+		conf, review = 0.4, true
+	}
+	h := sha256.Sum256([]byte(deref(p.Type) + "|" + deref(p.Confidence) + "|" + strings.Join(p.Markers, ",")))
+	_, _, err := s.DB.InsertDecision(ctx, db.Decision{
+		SourceID: f.SourceID, NodeType: db.NodeFolder, Path: f.Path, Kind: db.KindProject,
+		Theme: MarkerTheme(deref(p.Type), deref(p.Category)), Confidence: conf, Source: db.SrcMarker, NeedsReview: review,
+		Reasons:   []string{fmt.Sprintf("project markers found (%s): %s", deref(p.Type), strings.Join(p.Markers, ", "))},
+		InputHash: hex.EncodeToString(h[:16]), SummaryVersion: SummaryVersion,
+	})
+	return err
+}
+
+// ask sends the request, and sends it once more with the reason when the answer
+// cannot be used. It returns the unusable reason (both attempts failed) or an
+// error (endpoint unavailable or request rejected).
+func (s *Service) ask(ctx context.Context, system, user, name string, schema map[string]any, check func(*llm.Result) error) (invalid string, err error) {
+	req := llm.Request{System: system, User: user, SchemaName: name, Schema: schema}
+	for attempt := range 2 {
+		res, err := s.LLM.Complete(ctx, req)
+		if err != nil {
+			return "", err
+		}
+		if cerr := check(res); cerr == nil {
+			return "", nil
+		} else {
+			invalid = cerr.Error()
+		}
+		if attempt == 0 {
+			s.Log.Warn("classification: unusable answer, asking once more", "reason", invalid)
+			req.User = user + "\n\nYour previous answer was rejected: " + invalid + ". Answer again with a valid JSON object only."
+		}
+	}
+	return invalid, nil
+}
+
+func (s *Service) decideFolder(ctx context.Context, f *db.Folder, sum *Summary, model, hash string) error {
+	var ans *FolderAnswer
+	invalid, err := s.ask(ctx, s.Prompts.Folder.Text, sum.Render(), "folder_classification", folderSchema, func(r *llm.Result) error {
+		a, err := ParseFolderAnswer(r)
+		ans = a
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	d := db.Decision{
+		SourceID: f.SourceID, NodeType: db.NodeFolder, Path: f.Path, Source: db.SrcLLM,
+		PromptVersion: s.Prompts.Folder.Version, Model: model, InputHash: hash, SummaryVersion: SummaryVersion,
+	}
+	if invalid != "" {
+		// Twice unusable: the folder is marked to review rather than guessed.
+		d.Kind, d.NeedsReview, d.Note = db.KindUnknown, true, "the model gave no usable answer: "+invalid
+		d.Reasons = []string{d.Note}
+	} else {
+		d.Kind, d.Theme, d.Confidence, d.Reasons = ans.Kind, ans.Theme, ans.Confidence, ans.Reasons
+		d.NeedsReview = ans.Confidence < 0.5
+		if p := f.Project; p != nil && p.Role == "root" && deref(p.Confidence) == "high" && ans.Kind != db.KindProject {
+			d.NeedsReview = true
+			d.Note = "disagrees with the project markers"
+		}
+	}
+	_, _, err = s.DB.InsertDecision(ctx, d)
+	return err
+}
+
+// ---- files of a mixed folder -------------------------------------------------
+
+type fileEntry struct {
+	Index    int    `json:"index"`
+	Name     string `json:"name"`
+	SizeKB   int64  `json:"size_kb"`
+	Type     string `json:"type,omitempty"`
+	Modified string `json:"modified"`
+	Excerpt  string `json:"excerpt,omitempty"`
+}
+
+type fileContext struct {
+	Folder     *Summary    `json:"folder"`
+	Vocabulary []string    `json:"theme_vocabulary,omitempty"`
+	Files      []fileEntry `json:"files"`
+}
+
+const maxMixedFiles = 5000
+
+// classifyFiles classifies the files of a mixed folder in batches, each with the
+// context of the folder.
+func (s *Service) classifyFiles(ctx context.Context, f *db.Folder, sum *Summary, model string) error {
+	files, err := s.DB.FolderFileList(ctx, f, maxMixedFiles)
+	if err != nil {
+		return err
+	}
+	lite := *sum
+	lite.FileNames, lite.Excerpts, lite.Examples = nil, nil, nil
+	for from := 0; from < len(files); from += s.Cfg.FileBatch {
+		batch := files[from:min(from+s.Cfg.FileBatch, len(files))]
+		names := make([]string, len(batch))
+		for i, b := range batch {
+			names[i] = b.Filename
+		}
+		excerpts, err := s.DB.FileExcerpts(ctx, f, names, s.Cfg.Summary.ExcerptChars)
+		if err != nil {
+			return err
+		}
+		in := fileContext{Folder: &lite, Vocabulary: sum.Vocabulary}
+		for i, b := range batch {
+			in.Files = append(in.Files, fileEntry{Index: i, Name: clip(b.Filename, 120), SizeKB: b.Size >> 10, Type: b.Mime, Modified: day(b.Mtime), Excerpt: excerpts[b.Filename]})
+		}
+		user := compactJSON(in)
+		sh := sha256.Sum256([]byte(user))
+		hash := hex.EncodeToString(sh[:16])
+		first := path.Join(f.Path, batch[0].Filename)
+		if prior, err := s.DB.LLMDecisionFor(ctx, f.SourceID, db.NodeFileNode, first, s.Prompts.Files.Version, model, hash); err != nil {
+			return err
+		} else if prior != nil {
+			continue
+		}
+		var answers []FileAnswer
+		invalid, err := s.ask(ctx, s.Prompts.Files.Text, user, "files_classification", filesSchema, func(r *llm.Result) error {
+			a, err := ParseFilesAnswer(r, len(batch))
+			answers = a
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		for i, b := range batch {
+			d := db.Decision{
+				SourceID: f.SourceID, NodeType: db.NodeFileNode, Path: path.Join(f.Path, b.Filename), Kind: db.KindFile, Source: db.SrcLLM,
+				PromptVersion: s.Prompts.Files.Version, Model: model, InputHash: hash, SummaryVersion: SummaryVersion,
+			}
+			if invalid != "" {
+				d.Kind, d.NeedsReview, d.Note = db.KindUnknown, true, "the model gave no usable answer: "+invalid
+				d.Reasons = []string{d.Note}
+			} else {
+				d.Theme, d.Confidence, d.Reasons = answers[i].Theme, answers[i].Confidence, []string{answers[i].Reason}
+				d.NeedsReview = answers[i].Confidence < 0.5
+			}
+			if _, _, err := s.DB.InsertDecision(ctx, d); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
