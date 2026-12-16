@@ -15,7 +15,7 @@ describe('route in the URL hash', () => {
     expect(parseHash('').view).toBe('tree');
     expect(parseHash('#/nonsense').view).toBe('tree');
     expect(buildHash('tree', { source: null, x: undefined, review: false })).toBe('#/tree');
-    for (const v of ['review', 'taxonomy', 'dashboard']) expect(parseHash(`#/${v}?source=home`).view).toBe(v);
+    for (const v of ['review', 'taxonomy', 'dashboard', 'duplicates']) expect(parseHash(`#/${v}?source=home`).view).toBe(v);
   });
 
   it('knows the documented orders only', () => {

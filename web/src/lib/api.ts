@@ -14,6 +14,11 @@ export type ReviewList = components['schemas']['ReviewList'];
 export type Taxonomy = components['schemas']['Taxonomy'];
 export type TaxonomyCategory = components['schemas']['TaxonomyCategory'];
 export type Dashboard = components['schemas']['Dashboard'];
+export type DuplicateSummary = components['schemas']['DuplicateSummary'];
+export type DuplicateClusterRow = components['schemas']['DuplicateClusterRow'];
+export type DuplicateClusterList = components['schemas']['DuplicateClusterList'];
+export type DuplicateCluster = components['schemas']['DuplicateCluster'];
+export type DuplicateMember = components['schemas']['DuplicateMember'];
 
 export const TOKEN_KEY = 'cafi.token';
 
