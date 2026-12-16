@@ -31,6 +31,9 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
   mixed, with a theme and reasons; bottom-up, append-only decisions, human
   corrections win, coherence score, theme taxonomy, prompt comparison and an
   evaluation harness ([docs/classification.md](docs/classification.md)).
+- **PDF extraction evaluation (I8)**: `cafi-server pdfeval` compares pdftotext,
+  pdf2md and Docling on a seeded sample of PDFs by what they change in the
+  classifier's decision, and prints aggregates only ([docs/pdf-eval.md](docs/pdf-eval.md)).
 - **Incremental rescan**: `cafi-client scan --schedule 03:00` rescans every night;
   the server queues only the folders that changed and their ancestors, never
   overwrites a human decision and flags it when its folder changed a lot

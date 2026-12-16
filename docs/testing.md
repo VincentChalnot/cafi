@@ -312,3 +312,19 @@ tools produce, never a copy of real data:
   `internal/importer/immich/testdata/immich-<version>-schema.sql` (committed).
   Tests load it in their private schema and insert assets that describe the
   fixtures.
+
+## PDF extraction evaluation (I8)
+
+`internal/pdfeval`, on PostgreSQL with the fixtures' PDFs on a local source and
+the fake model: the sample is seeded and reproducible (a bigger sample contains the
+smaller; another seed draws others); identical extracts agree 100 %, an extract
+that says something else on every second PDF does not; times (mean, nearest-rank
+p95), failures by kind (timeout, tool error), skipped methods left out of the
+pairs, PDFs that moved or changed counted as unavailable and not as failures; the
+excerpt bound and `--blind-names` as seen in the requests to the model; the real
+command extractor (exit status, timeout, missing tool) and the real HTTP extractor
+against a fake Docling service (health, multipart, JSON path, a 500); config
+validation; and that **neither the text nor the JSON report contains a file name,
+a folder name, a hash or a word of any document**. `TestRealPdftotextReadsTheFixtures`
+needs poppler (skipped without), and `TestRealToolsAndModel` needs
+`CAFI_EVAL_LLM_URL` plus pdftotext and pdf2md (the toolchain image).

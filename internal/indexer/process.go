@@ -163,18 +163,24 @@ func (s *Service) acquire(ctx context.Context, c *db.Claim, staged bool) (string
 		}
 		return p, nil
 	}
-	path, info, err := resolveLocal(c.SourcePath, c.Folder, c.Filename)
+	return AcquireLocal(c.SourcePath, c.Folder, c.Filename, c.Size, c.Mtime, c.Blake3)
+}
+
+// AcquireLocal returns the original of a file of a local source, after the guard
+// rails: it must stay inside the source root, and while it looks unchanged (size
+// and mtime as indexed) it is trusted; otherwise its hash is checked so no
+// content is ever attributed to the wrong blob.
+func AcquireLocal(root, folder, filename string, size, mtime int64, blake3 string) (string, error) {
+	path, info, err := resolveLocal(root, folder, filename)
 	if err != nil {
 		return "", err
 	}
-	// Trust the index while the file looks unchanged; otherwise check the hash
-	// so no content is ever attributed to the wrong blob.
-	if info.Size() != c.Size || info.ModTime().Unix() != c.Mtime {
+	if info.Size() != size || info.ModTime().Unix() != mtime {
 		sum, err := scanner.ComputeBLAKE3(path)
 		if err != nil {
 			return "", err
 		}
-		if sum != c.Blake3 {
+		if sum != blake3 {
 			return "", errChanged
 		}
 	}
