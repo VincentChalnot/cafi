@@ -1,0 +1,396 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// EmbedModel is a row of embedding_models.
+type EmbedModel struct {
+	ID         int
+	Code       string
+	Dimension  int
+	Normalized bool
+	Active     bool
+}
+
+// Embed queue statuses.
+const (
+	EmbedPending    = "pending"
+	EmbedProcessing = "processing"
+	EmbedDone       = "done"
+	EmbedFailed     = "failed"
+)
+
+// VecText formats a vector as pgvector text ("[0.1,0.2]"), castable to halfvec.
+func VecText(v []float32) string {
+	var b strings.Builder
+	b.Grow(len(v) * 9)
+	b.WriteByte('[')
+	for i, x := range v {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatFloat(float64(x), 'g', 7, 32))
+	}
+	b.WriteByte(']')
+	return b.String()
+}
+
+// EnsureModel records a model (creating it) and returns it. A model's dimension
+// never changes: the same code with another dimension is a configuration
+// mistake, reported rather than silently re-interpreted.
+func (d *DB) EnsureModel(ctx context.Context, code string, dimension int, normalized bool) (*EmbedModel, error) {
+	var m EmbedModel
+	err := d.Pool.QueryRow(ctx, `
+		INSERT INTO embedding_models (code, dimension, normalized) VALUES ($1, $2, $3)
+		ON CONFLICT (code) DO UPDATE SET normalized = EXCLUDED.normalized
+		RETURNING id, code, dimension, normalized, active`, code, dimension, normalized).
+		Scan(&m.ID, &m.Code, &m.Dimension, &m.Normalized, &m.Active)
+	if err != nil {
+		return nil, err
+	}
+	if m.Dimension != dimension {
+		return nil, fmt.Errorf("model %q was recorded with %d dimensions, the configuration says %d: a model's dimension cannot change, give the new configuration a new model code", code, m.Dimension, dimension)
+	}
+	return &m, nil
+}
+
+// ActivateModel makes the model the only active one.
+func (d *DB) ActivateModel(ctx context.Context, id int) error {
+	tx, err := d.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE embedding_models SET active = false WHERE active AND id <> $1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE embedding_models SET active = true WHERE id = $1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ActiveModel returns the active model, or nil.
+func (d *DB) ActiveModel(ctx context.Context) (*EmbedModel, error) {
+	var m EmbedModel
+	err := d.Pool.QueryRow(ctx, `SELECT id, code, dimension, normalized, active FROM embedding_models WHERE active`).
+		Scan(&m.ID, &m.Code, &m.Dimension, &m.Normalized, &m.Active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &m, err
+}
+
+// indexName is the HNSW index of a model.
+func indexName(modelID int) string { return fmt.Sprintf("blob_embeddings_hnsw_m%d", modelID) }
+
+// VectorCast is the expression the HNSW index of a model is built on, and that
+// queries must repeat to use it.
+func VectorCast(dimension int) string { return fmt.Sprintf("public.halfvec(%d)", dimension) }
+
+// EnsureVectorIndex builds the HNSW index of a model if it does not exist: a
+// partial index on the cast to the model's dimension. Building takes the table
+// for writes and is slow on millions of vectors (raise maintenance_work_mem):
+// maxRows > 0 refuses to build it automatically beyond that many vectors, and
+// reports built = false so the caller can ask the administrator to run
+// `cafi-server embed index`.
+func (d *DB) EnsureVectorIndex(ctx context.Context, m *EmbedModel, maxRows int64) (built bool, err error) {
+	var exists bool
+	if err := d.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1)`, indexName(m.ID)).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists {
+		return false, nil
+	}
+	if maxRows > 0 {
+		var n int64
+		if err := d.Pool.QueryRow(ctx, `SELECT count(*) FROM blob_embeddings WHERE model_id = $1`, m.ID).Scan(&n); err != nil {
+			return false, err
+		}
+		if n > maxRows {
+			return false, nil
+		}
+	}
+	_, err = d.Pool.Exec(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON blob_embeddings
+		USING hnsw ((embedding::%s) public.halfvec_cosine_ops) WITH (m = 16, ef_construction = 64) WHERE model_id = %d`,
+		indexName(m.ID), VectorCast(m.Dimension), m.ID))
+	return err == nil, err
+}
+
+// HasVectorIndex reports whether the HNSW index of a model exists.
+func (d *DB) HasVectorIndex(ctx context.Context, m *EmbedModel) (bool, error) {
+	var ok bool
+	err := d.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1)`, indexName(m.ID)).Scan(&ok)
+	return ok, err
+}
+
+// supersedeCond excludes the blocks of a processor when the blob also has
+// content from the processors that supersede it (the first pages of a PDF are
+// not embedded again when its whole text is). alias is the blob_content alias.
+func supersedeCond(supersede map[string][]string, a *sqlArgs, alias string) string {
+	if len(supersede) == 0 {
+		return "true"
+	}
+	var by, over []string
+	for p, others := range supersede {
+		for _, o := range others {
+			by, over = append(by, p), append(over, o)
+		}
+	}
+	return fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM unnest(%s::text[], %s::text[]) AS sp(code, other)
+		WHERE sp.code = %s.processor_code AND EXISTS (SELECT 1 FROM blob_content o WHERE o.blob_id = %s.blob_id AND o.processor_code = sp.other))`,
+		a.add(by), a.add(over), alias, alias)
+}
+
+// EnqueueEmbeddings queues the blobs that have extracted content but no vectors
+// of the model, and puts back to pending those queued for another model (a model
+// change re-embeds the corpus from blob_content: no client, no original). limit
+// bounds the number queued (0 = all). It returns the number of rows queued.
+func (d *DB) EnqueueEmbeddings(ctx context.Context, modelID, limit int) (int64, error) {
+	lim := "ALL"
+	if limit > 0 {
+		lim = strconv.Itoa(limit)
+	}
+	tag, err := d.Pool.Exec(ctx, `
+		INSERT INTO embed_queue (blob_id, model_id)
+		SELECT b.id, $1 FROM blobs b
+		 WHERE EXISTS (SELECT 1 FROM blob_content c WHERE c.blob_id = b.id)
+		   AND NOT EXISTS (SELECT 1 FROM embed_queue q WHERE q.blob_id = b.id)
+		 ORDER BY b.id LIMIT `+lim+`
+		ON CONFLICT (blob_id) DO NOTHING`, modelID)
+	if err != nil {
+		return 0, err
+	}
+	n := tag.RowsAffected()
+	tag, err = d.Pool.Exec(ctx, `
+		UPDATE embed_queue SET model_id = $1, status = 'pending', attempts = 0, available_after = now(),
+		       locked_by = NULL, locked_at = NULL, last_error = NULL, updated_at = now()
+		 WHERE blob_id IN (SELECT blob_id FROM embed_queue WHERE model_id <> $1 ORDER BY blob_id LIMIT `+lim+`)`, modelID)
+	return n + tag.RowsAffected(), err
+}
+
+// RetryFailedEmbeddings puts the failed rows of the model back to pending.
+func (d *DB) RetryFailedEmbeddings(ctx context.Context, modelID int) (int64, error) {
+	tag, err := d.Pool.Exec(ctx, `
+		UPDATE embed_queue SET status = 'pending', attempts = 0, available_after = now(), last_error = NULL, updated_at = now()
+		 WHERE status = 'failed' AND model_id = $1`, modelID)
+	return tag.RowsAffected(), err
+}
+
+// ClaimEmbedBatch leases up to n pending blobs of the model.
+func (d *DB) ClaimEmbedBatch(ctx context.Context, instance string, modelID, n int) ([]int, error) {
+	rows, err := d.Pool.Query(ctx, `
+		UPDATE embed_queue SET status = 'processing', locked_by = $1, locked_at = now(), updated_at = now()
+		 WHERE blob_id IN (SELECT blob_id FROM embed_queue
+		                    WHERE status = 'pending' AND model_id = $2 AND available_after <= now()
+		                    ORDER BY created_at, blob_id
+		                      FOR UPDATE SKIP LOCKED LIMIT $3)
+		RETURNING blob_id`, instance, modelID, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ContentBlock is a stored block of text to embed.
+type ContentBlock struct {
+	ID        int64
+	BlobID    int
+	Processor string
+	Index     int
+	Text      string
+}
+
+// BlocksToEmbed returns the blocks of the blobs, minus the superseded ones.
+func (d *DB) BlocksToEmbed(ctx context.Context, blobIDs []int, supersede map[string][]string) ([]ContentBlock, error) {
+	var a sqlArgs
+	ids := a.add(blobIDs)
+	rows, err := d.Pool.Query(ctx, `
+		SELECT c.id, c.blob_id, c.processor_code, c.block_index, c.content FROM blob_content c
+		 WHERE c.blob_id = ANY(`+ids+`) AND `+supersedeCond(supersede, &a, "c")+`
+		 ORDER BY c.blob_id, c.processor_code, c.block_index`, a.vals...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ContentBlock
+	for rows.Next() {
+		var b ContentBlock
+		if err := rows.Scan(&b.ID, &b.BlobID, &b.Processor, &b.Index, &b.Text); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// ChunkVector is one embedded chunk to store.
+type ChunkVector struct {
+	ContentID int64
+	Chunk     int
+	Start     int
+	End       int
+	Vec       []float32
+}
+
+// StoreEmbeddings replaces the vectors of a blob for the model and marks its
+// queue row done, in one transaction. Vectors of blocks that no longer exist
+// went with them (ON DELETE CASCADE).
+func (d *DB) StoreEmbeddings(ctx context.Context, blobID, modelID int, chunks []ChunkVector) error {
+	tx, err := d.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM blob_embeddings e USING blob_content c
+		 WHERE e.content_id = c.id AND c.blob_id = $1 AND e.model_id = $2`, blobID, modelID); err != nil {
+		return err
+	}
+	const page = 500
+	for i := 0; i < len(chunks); i += page {
+		part := chunks[i:min(i+page, len(chunks))]
+		cids, idx, starts, ends, vecs := make([]int64, len(part)), make([]int32, len(part)), make([]int32, len(part)), make([]int32, len(part)), make([]string, len(part))
+		for j, c := range part {
+			cids[j], idx[j], starts[j], ends[j], vecs[j] = c.ContentID, int32(c.Chunk), int32(c.Start), int32(c.End), VecText(c.Vec)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO blob_embeddings (content_id, model_id, chunk_index, char_start, char_end, embedding)
+			SELECT u.cid, $1, u.idx, u.s, u.e, u.v::public.halfvec
+			  FROM unnest($2::bigint[], $3::int[], $4::int[], $5::int[], $6::text[]) AS u(cid, idx, s, e, v)`,
+			modelID, cids, idx, starts, ends, vecs); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE embed_queue SET status = 'done', locked_by = NULL, locked_at = NULL, last_error = NULL, updated_at = now()
+		 WHERE blob_id = $1 AND model_id = $2 AND status = 'processing'`, blobID, modelID); err != nil { // a re-queue meanwhile stays pending
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ReleaseEmbed gives a row back to pending untouched (an interrupted worker, an
+// endpoint that is not there): no attempt is counted, and it is not claimed
+// again before delay.
+func (d *DB) ReleaseEmbed(ctx context.Context, blobIDs []int, delay time.Duration) error {
+	_, err := d.Pool.Exec(ctx, `
+		UPDATE embed_queue SET status = 'pending', locked_by = NULL, locked_at = NULL, updated_at = now(),
+		       available_after = now() + make_interval(secs => $2)
+		 WHERE blob_id = ANY($1) AND status = 'processing'`, blobIDs, delay.Seconds())
+	return err
+}
+
+// FailEmbed records a failure of one blob: retried after delay while attempts
+// remain, then failed.
+func (d *DB) FailEmbed(ctx context.Context, blobID int, delay time.Duration, maxAttempts int, msg string) (failed bool, err error) {
+	var status string
+	err = d.Pool.QueryRow(ctx, `
+		UPDATE embed_queue SET attempts = attempts + 1, last_error = $3, locked_by = NULL, locked_at = NULL, updated_at = now(),
+		       available_after = now() + make_interval(secs => $2),
+		       status = CASE WHEN attempts + 1 >= $4 THEN 'failed' ELSE 'pending' END
+		 WHERE blob_id = $1 RETURNING status`, blobID, delay.Seconds(), strings.ToValidUTF8(msg, ""), maxAttempts).Scan(&status)
+	return status == EmbedFailed, err
+}
+
+// HardFailEmbed fails a blob at once (an input the model will never accept).
+func (d *DB) HardFailEmbed(ctx context.Context, blobID int, msg string) error {
+	_, err := d.Pool.Exec(ctx, `
+		UPDATE embed_queue SET status = 'failed', last_error = $2, locked_by = NULL, locked_at = NULL, updated_at = now()
+		 WHERE blob_id = $1`, blobID, strings.ToValidUTF8(msg, ""))
+	return err
+}
+
+// ReclaimStaleEmbeds puts back to pending the rows whose lease expired.
+func (d *DB) ReclaimStaleEmbeds(ctx context.Context, lease time.Duration) (int64, error) {
+	tag, err := d.Pool.Exec(ctx, `
+		UPDATE embed_queue SET status = 'pending', locked_by = NULL, locked_at = NULL, updated_at = now()
+		 WHERE status = 'processing' AND locked_at < now() - make_interval(secs => $1)`, lease.Seconds())
+	return tag.RowsAffected(), err
+}
+
+// ResetEmbedInFlight runs at startup: whatever was leased by the previous
+// process starts over (one server per database).
+func (d *DB) ResetEmbedInFlight(ctx context.Context) (int64, error) {
+	tag, err := d.Pool.Exec(ctx, `
+		UPDATE embed_queue SET status = 'pending', locked_by = NULL, locked_at = NULL, updated_at = now()
+		 WHERE status = 'processing'`)
+	return tag.RowsAffected(), err
+}
+
+// EmbedCounts returns the embed queue by status for a model, and the number of
+// stored vectors.
+func (d *DB) EmbedCounts(ctx context.Context, modelID int) (queue map[string]int64, vectors int64, err error) {
+	rows, err := d.Pool.Query(ctx, `SELECT status, count(*) FROM embed_queue WHERE model_id = $1 GROUP BY 1`, modelID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	queue = map[string]int64{}
+	for rows.Next() {
+		var s string
+		var n int64
+		if err := rows.Scan(&s, &n); err != nil {
+			return nil, 0, err
+		}
+		queue[s] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	err = d.Pool.QueryRow(ctx, `SELECT count(*) FROM blob_embeddings WHERE model_id = $1`, modelID).Scan(&vectors)
+	return queue, vectors, err
+}
+
+// UpsertLabelEmbeddings stores the vectors of theme labels for a model.
+func (d *DB) UpsertLabelEmbeddings(ctx context.Context, modelID int, labels []string, vecs [][]float32) error {
+	if len(labels) != len(vecs) {
+		return fmt.Errorf("%d labels, %d vectors", len(labels), len(vecs))
+	}
+	texts := make([]string, len(vecs))
+	for i, v := range vecs {
+		texts[i] = VecText(v)
+	}
+	_, err := d.Pool.Exec(ctx, `
+		INSERT INTO label_embeddings (model_id, label, embedding)
+		SELECT $1, u.l, u.v::public.halfvec FROM unnest($2::text[], $3::text[]) AS u(l, v)
+		ON CONFLICT (model_id, label) DO UPDATE SET embedding = EXCLUDED.embedding`, modelID, labels, texts)
+	return err
+}
+
+// LabelEmbeddings returns the stored vectors of the labels (missing ones are
+// absent from the map).
+func (d *DB) LabelEmbeddings(ctx context.Context, modelID int, labels []string) (map[string][]float32, error) {
+	rows, err := d.Pool.Query(ctx, `SELECT label, embedding::real[] FROM label_embeddings WHERE model_id = $1 AND label = ANY($2)`, modelID, labels)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]float32{}
+	for rows.Next() {
+		var l string
+		var v []float32
+		if err := rows.Scan(&l, &v); err != nil {
+			return nil, err
+		}
+		out[l] = v
+	}
+	return out, rows.Err()
+}

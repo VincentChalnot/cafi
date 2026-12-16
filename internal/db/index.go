@@ -446,6 +446,16 @@ func (d *DB) StoreResult(ctx context.Context, blobID int, r ProcessorResult) err
 			return err
 		}
 	}
+	// New text to embed: queue the blob for the active model (a re-run replaces
+	// the vectors of what changed).
+	if len(r.Blocks) > 0 {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO embed_queue (blob_id, model_id) SELECT $1, id FROM embedding_models WHERE active
+			ON CONFLICT (blob_id) DO UPDATE SET model_id = EXCLUDED.model_id, status = 'pending', attempts = 0,
+			       available_after = now(), locked_by = NULL, locked_at = NULL, last_error = NULL, updated_at = now()`, blobID); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO processor_runs (blob_id, processor_code, config_hash, status, duration_ms)
 		VALUES ($1, $2, $3, $4, $5)
