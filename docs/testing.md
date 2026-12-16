@@ -214,3 +214,35 @@ names the paths.
 - `internal/db/perf_embeddings_test.go` is a measurement, not a test (skipped
   without `CAFI_PERF_DB`): synthetic vectors, index build time, p50/p95 of the
   arms (`decisions.md` D77).
+
+## Classification (C7)
+
+`internal/llm` and `internal/classify`, on PostgreSQL, against `internal/fakellm`:
+
+- `internal/llm`: the request shape (JSON schema, model, seed), absent / cut /
+  dropped / slow / 5xx endpoints all `Unavailable`, a caller's cancellation is not,
+  401 is a rejection, a truncated answer is returned for the caller to judge,
+  concurrency 1 serialises.
+- `internal/classify/classify_test.go` loads the **fixtures tree** (manifest
+  files as blobs and paths, then folders and project detection) and runs the real
+  queue with an **oracle** standing for a competent model:
+  bottom-up (no folder decided before a folder below it), the evaluation report
+  at 100 % kind and theme, project roots with a marker decision, nothing inside
+  projects, files of mixed folders classified, a coherence row per folder,
+  **idempotence** (a second run asks the model nothing and adds no row),
+  **a cut request** puts the folder back with no attempt counted, **an absent
+  endpoint at start** then available (polled, nothing failed), **invalid JSON**
+  (one retry with the reason, then *to review*, tried again later), rejected
+  requests failing after the attempts, a human decision winning and appearing as a
+  few-shot example (by embeddings, and by tree proximity without), reclassifying
+  with an override prompt keeping both versions and `compare` finding the one
+  folder that differs, append-only decisions, and the harness reporting a model
+  that is wrong on purpose.
+- `unit_test.go`: sampling, the bounded summary, answer validation, prompt
+  versions (the text of each version is pinned: **edit a prompt, bump its
+  version and the pin**) and overrides, coherence components, parent promotion
+  and disagreement flags on a real tree, generic path segments, taxonomy
+  consolidation by meaning (pending until validated, merge, rename).
+- `eval_real_test.go` runs the harness with a real endpoint, on demand:
+  `CAFI_EVAL_LLM_URL=http://desktop:8080 go test -v -run RealEndpoint ./internal/classify`
+  (skipped otherwise).

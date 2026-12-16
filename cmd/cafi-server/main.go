@@ -43,6 +43,7 @@ func main() {
 	rootCmd.AddCommand(indexCmd())
 	rootCmd.AddCommand(reindexCmd())
 	rootCmd.AddCommand(embedCmd())
+	rootCmd.AddCommand(classifyCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -106,6 +107,12 @@ func serveCmd() *cobra.Command {
 			embedder, err := startEmbedder(ctx, cfg, database)
 			if err != nil {
 				log.Fatalf("Embeddings: %v", err)
+			}
+
+			// Classification workers, when [classify] run = true.
+			classifier, err := startClassifier(ctx, cfg, database)
+			if err != nil {
+				log.Fatalf("Classification: %v", err)
 			}
 
 			// The HTTP API needs its signing key: fail before listening on anything.
@@ -179,6 +186,9 @@ func serveCmd() *cobra.Command {
 				}
 				if embedder != nil {
 					embedder.Wait()
+				}
+				if classifier != nil {
+					classifier.Wait()
 				}
 			}()
 
