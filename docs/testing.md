@@ -188,3 +188,29 @@ names the paths.
   every text layer, that projects and `Photos/` were left alone, that nothing is
   left in the queue or in staging. The PDF parts need the tools and skip without
   them; `mise run test-toolchain` runs everything in the reference image.
+
+## Embeddings and semantic search (C6)
+
+- `internal/fakellm` serves the three embedding shapes (`/v1/embeddings`, TEI's
+  `/embed`, Ollama's `/api/embed`), deterministic hashed bag-of-words vectors,
+  `WithEmbeddingConcepts` (groups of words that mean the same: "car" and
+  "vehicle" share a vector component, so a conceptual query finds a document
+  with no word in common), the e5 prefixes ignored, and
+  `RejectEmbeddingInputsContaining` for an input the model refuses. The standard
+  faults apply (unavailable, dropped connection, cut mid-response, latency).
+- `internal/embed`: the client (shapes, prefixes, auth, normalisation, error
+  classification: transient vs rejected vs dimension), the chunker (coverage,
+  overlap, no cut inside a word, multi-byte text), the service on PostgreSQL
+  (queued as content is stored, chunk ranges inside their block, supersession,
+  an absent endpoint polled and never a failure, a cut response, one bad chunk
+  isolated by bisection, a model change re-embedding from `blob_content` alone,
+  backfill and restart of in-flight rows, label cache).
+- `internal/httpapi/search_fused_test.go`: the acceptance criteria of spec 06 §9
+  against the fake service: a conceptual query finds the document through the
+  semantic arm only, an exact filename match stays first in `hybrid`, a
+  selective filter still returns a full page (exact scan *and* the HNSW index
+  path, forced), `hybrid` degrades and `semantic` answers 503 when the embedder is
+  down, capabilities follow the embedder, paging, facets, highlights.
+- `internal/db/perf_embeddings_test.go` is a measurement, not a test (skipped
+  without `CAFI_PERF_DB`): synthetic vectors, index build time, p50/p95 of the
+  arms (`decisions.md` D77).

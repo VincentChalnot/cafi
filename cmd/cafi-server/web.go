@@ -28,15 +28,19 @@ func newLogger(level string) *slog.Logger {
 
 // newHTTPServer builds the HTTP API server. It refuses to start without a
 // valid CAFI_JWT_SECRET.
-func newHTTPServer(cfg *config.Config, database *db.DB) (*http.Server, error) {
+func newHTTPServer(cfg *config.Config, database *db.DB, opts ...func(*httpapi.Config)) (*http.Server, error) {
 	verifier, err := webauth.NewVerifier(database, cfg.JWTSecret)
 	if err != nil {
 		return nil, fmt.Errorf("the HTTP API cannot start: %w", err)
 	}
-	api := httpapi.New(httpapi.Config{
+	hc := httpapi.Config{
 		DB: database, Verifier: verifier, Logger: newLogger(cfg.LogLevel), CORSOrigins: cfg.CORSOrigins,
 		Markers: markerSet(database),
-	})
+	}
+	for _, o := range opts {
+		o(&hc)
+	}
+	api := httpapi.New(hc)
 	return &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           api.Handler(),

@@ -42,6 +42,7 @@ func main() {
 	rootCmd.AddCommand(processorsCmd())
 	rootCmd.AddCommand(indexCmd())
 	rootCmd.AddCommand(reindexCmd())
+	rootCmd.AddCommand(embedCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -100,8 +101,15 @@ func serveCmd() *cobra.Command {
 			}
 			defer pool.Close()
 
+			// The embedding service (CAFI_AI_FILE): vectors of the extracted content,
+			// and the semantic arms of the search.
+			embedder, err := startEmbedder(ctx, cfg, database)
+			if err != nil {
+				log.Fatalf("Embeddings: %v", err)
+			}
+
 			// The HTTP API needs its signing key: fail before listening on anything.
-			httpServer, err := newHTTPServer(cfg, database)
+			httpServer, err := newHTTPServer(cfg, database, searchOptions(embedder)...)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -168,6 +176,9 @@ func serveCmd() *cobra.Command {
 				cancel()
 				if content != nil {
 					content.Wait()
+				}
+				if embedder != nil {
+					embedder.Wait()
 				}
 			}()
 
