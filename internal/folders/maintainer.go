@@ -56,6 +56,22 @@ func (m *Maintainer) Schedule(sourceID int) {
 	}
 }
 
+// Refresh recomputes the folders of a source now, in the caller's goroutine,
+// and cancels the pending background request for it: a sync session about to
+// pull file contents needs to know which files are inside projects.
+func (m *Maintainer) Refresh(ctx context.Context, sourceID int) error {
+	m.mu.Lock()
+	delete(m.pending, sourceID)
+	m.mu.Unlock()
+	start := time.Now()
+	n, err := m.DB.RebuildFolders(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	log.Printf("folders: source %d rebuilt: %d folders in %s", sourceID, n, time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
 // Backfill schedules every source that has paths but no folders yet.
 func (m *Maintainer) Backfill(ctx context.Context) error {
 	ids, err := m.DB.SourcesNeedingFolders(ctx)

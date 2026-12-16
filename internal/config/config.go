@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/VincentChalnot/cafi/internal/processors"
+
 	"github.com/spf13/viper"
 )
 
@@ -35,19 +37,41 @@ type Config struct {
 	JWTSecret string
 	// MarkersFile extends the default project marker table (CAFI_MARKERS_FILE).
 	MarkersFile string
+	// ProcessorsFile is the processors configuration (CAFI_PROCESSORS_FILE).
+	// Empty disables content indexation.
+	ProcessorsFile string
+	// StagingDir is where pulled bytes wait for the processors
+	// (CAFI_STAGING_DIR); StagingMaxBytes caps it (CAFI_STAGING_MAX_BYTES) and
+	// MaxBlobSize is the largest blob ever pulled (CAFI_MAX_BLOB_SIZE).
+	StagingDir      string
+	StagingMaxBytes int64
+	MaxBlobSize     int64
+	// IndexWorkers is the number of blobs processed at once (CAFI_INDEX_WORKERS).
+	IndexWorkers int
 	// LogLevel is the slog level of the HTTP API: debug, info, warn, error.
 	LogLevel string
 }
 
 // Load reads configuration from environment variables.
-func Load() (*Config, error) {
+func Load() (*Config, error) { return load(true) }
+
+// LoadWithoutDatabase is Load for the commands that never touch the database
+// (processors list/test): DATABASE_URL is not required.
+func LoadWithoutDatabase() (*Config, error) { return load(false) }
+
+func load(requireDB bool) (*Config, error) {
 	v := viper.New()
 	v.AutomaticEnv()
 	v.SetDefault("PORT", "50051")
 	v.SetDefault("HTTP_PORT", "8080")
 	v.SetDefault("CAFI_LOG_LEVEL", "info")
+	v.SetDefault("CAFI_STAGING_DIR", "/var/lib/cafi/staging")
+	v.SetDefault("CAFI_STAGING_MAX_BYTES", "10GiB")
+	v.SetDefault("CAFI_MAX_BLOB_SIZE", "2GiB")
+	v.SetDefault("CAFI_INDEX_WORKERS", 2)
 
-	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_MARKERS_FILE"} {
+	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_MARKERS_FILE",
+		"CAFI_PROCESSORS_FILE", "CAFI_STAGING_DIR", "CAFI_STAGING_MAX_BYTES", "CAFI_MAX_BLOB_SIZE", "CAFI_INDEX_WORKERS"} {
 		if err := v.BindEnv(name); err != nil {
 			return nil, fmt.Errorf("binding %s: %w", name, err)
 		}
@@ -60,15 +84,31 @@ func Load() (*Config, error) {
 	cfg.JWTSecret = v.GetString("CAFI_JWT_SECRET")
 	cfg.LogLevel = v.GetString("CAFI_LOG_LEVEL")
 	cfg.MarkersFile = v.GetString("CAFI_MARKERS_FILE")
+	cfg.ProcessorsFile = v.GetString("CAFI_PROCESSORS_FILE")
+	cfg.StagingDir = v.GetString("CAFI_STAGING_DIR")
+	cfg.IndexWorkers = v.GetInt("CAFI_INDEX_WORKERS")
+	var err error
+	if cfg.StagingMaxBytes, err = parseBytes(v.GetString("CAFI_STAGING_MAX_BYTES")); err != nil {
+		return nil, fmt.Errorf("CAFI_STAGING_MAX_BYTES: %w", err)
+	}
+	if cfg.MaxBlobSize, err = parseBytes(v.GetString("CAFI_MAX_BLOB_SIZE")); err != nil {
+		return nil, fmt.Errorf("CAFI_MAX_BLOB_SIZE: %w", err)
+	}
+	if cfg.IndexWorkers < 1 {
+		return nil, fmt.Errorf("CAFI_INDEX_WORKERS must be at least 1")
+	}
 	for _, o := range strings.Split(v.GetString("HTTP_CORS_ORIGINS"), ",") {
 		if o = strings.TrimSpace(o); o != "" {
 			cfg.CORSOrigins = append(cfg.CORSOrigins, o)
 		}
 	}
 
-	if cfg.DatabaseURL == "" {
+	if requireDB && cfg.DatabaseURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL environment variable is required")
 	}
 
 	return &cfg, nil
 }
+
+// parseBytes reads a size such as "10GiB" or a plain number of bytes.
+func parseBytes(s string) (int64, error) { return processors.ParseSize(s) }

@@ -25,6 +25,9 @@ import (
 )
 
 func main() {
+	// Processors run under resource limits applied by this binary re-executed
+	// as the sandbox helper: this must come first.
+	processors.RunSandboxChild()
 	var rootCmd = &cobra.Command{Use: "cafi-server"}
 
 	rootCmd.AddCommand(serveCmd())
@@ -35,6 +38,9 @@ func main() {
 	rootCmd.AddCommand(secretCmd())
 	rootCmd.AddCommand(webtokenCmd())
 	rootCmd.AddCommand(foldersCmd())
+	rootCmd.AddCommand(processorsCmd())
+	rootCmd.AddCommand(indexCmd())
+	rootCmd.AddCommand(reindexCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -117,9 +123,24 @@ func serveCmd() *cobra.Command {
 				grpc.StreamInterceptor(authInterceptor.StreamInterceptor()),
 				grpc.UnaryInterceptor(authInterceptor.UnaryInterceptor()),
 			)
-			indexer := server.NewIndexerServer(database, verbose)
-			indexer.Folders = folderWorker
-			cafiv1.RegisterIndexerServer(grpcServer, indexer)
+			grpcIndexer := server.NewIndexerServer(database, verbose)
+			grpcIndexer.Folders = folderWorker
+
+			// Content indexation: queue, workers, staging (CAFI_PROCESSORS_FILE).
+			content, err := newIndexer(cfg, database)
+			if err != nil {
+				log.Fatalf("Content indexation: %v", err)
+			}
+			if content != nil {
+				grpcIndexer.Content = content
+				if err := content.Start(ctx); err != nil {
+					log.Fatalf("Content indexation: %v", err)
+				}
+				log.Printf("Content indexation enabled (%s, %d worker(s), staging %s)", cfg.ProcessorsFile, cfg.IndexWorkers, cfg.StagingDir)
+			} else {
+				log.Printf("Content indexation disabled: CAFI_PROCESSORS_FILE is not set")
+			}
+			cafiv1.RegisterIndexerServer(grpcServer, grpcIndexer)
 
 			lis, err := net.Listen("tcp", cfg.GRPCAddr)
 			if err != nil {
@@ -135,8 +156,18 @@ func serveCmd() *cobra.Command {
 				shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 				defer stop()
 				_ = httpServer.Shutdown(shutdownCtx)
-				grpcServer.GracefulStop()
+				// A session draining the queue may last for minutes: wait a little, then cut.
+				stopped := make(chan struct{})
+				go func() { grpcServer.GracefulStop(); close(stopped) }()
+				select {
+				case <-stopped:
+				case <-shutdownCtx.Done():
+					grpcServer.Stop()
+				}
 				cancel()
+				if content != nil {
+					content.Wait()
+				}
 			}()
 
 			go func() {

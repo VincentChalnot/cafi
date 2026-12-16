@@ -4,10 +4,12 @@ import (
 	"context"
 	"io"
 	"log"
+	"slices"
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/indexer"
 	"github.com/VincentChalnot/cafi/internal/paths"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"google.golang.org/grpc/codes"
@@ -26,11 +28,23 @@ type IndexerServer struct {
 	// the folders of the sources it changed. Zero disables it: they are then
 	// refreshed when the session ends.
 	FolderRefreshInterval time.Duration
+	// Content, when set, is content indexation: new blobs are queued, and a
+	// client that can serve pulls is drained of the blobs the server wants
+	// after its EndOfQueue.
+	Content *indexer.Service
 }
 
 // FolderScheduler asks for the folders of a source to be recomputed.
 type FolderScheduler interface {
 	Schedule(sourceID int)
+}
+
+// FolderRefresher recomputes the folders of a source synchronously. When the
+// scheduler also is one, a session about to pull contents refreshes the
+// folders of the sources it changed first: which files are inside projects
+// decides which ones are worth pulling.
+type FolderRefresher interface {
+	Refresh(ctx context.Context, sourceID int) error
 }
 
 // DefaultFolderRefreshInterval is the period at which a long sync session
@@ -79,6 +93,11 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 		log.Printf("Recording handshake of source %s: %v", hsSourceCode, err)
 	}
 
+	pullSession := s.pullSession(ctx, hs, sourceMap)
+	if s.Content != nil && pullSession.CanPull() {
+		s.Content.Puller().SessionStarted(ctx, pullSession)
+	}
+
 	// Sources whose paths this session changed: their folders are stale once
 	// the session is over, however it ends.
 	changed := map[int]bool{}
@@ -102,8 +121,16 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 		fe := msg.GetFileEvent()
 		if fe == nil {
 			if msg.GetEndOfQueue() != nil {
-				// Strategy: remote will send pull requests here in the future.
-				// For now, just send STOP.
+				// A client that can serve pulls is drained of the blobs the server
+				// wants (it sends Stop itself); any other gets Stop at once.
+				if s.Content != nil && pullSession.CanPull() {
+					if s.Verbose {
+						log.Printf("Received EndOfQueue, pulling")
+					}
+					s.refreshFolders(ctx, changed)
+					changed = map[int]bool{}
+					return s.Content.Puller().Drain(ctx, stream, pullSession)
+				}
 				if s.Verbose {
 					log.Printf("Received EndOfQueue, sending Stop")
 				}
@@ -222,6 +249,24 @@ func (s *IndexerServer) sessionEnded(changed map[int]bool) {
 	}
 }
 
+// refreshFolders records what the session changed and recomputes the folders of
+// those sources now (or schedules them when the scheduler cannot do it
+// synchronously).
+func (s *IndexerServer) refreshFolders(ctx context.Context, changed map[int]bool) {
+	for id := range changed {
+		if err := s.DB.MarkIndexChanged(ctx, id); err != nil {
+			log.Printf("Recording index change of source %d: %v", id, err)
+		}
+		if r, ok := s.Folders.(FolderRefresher); ok {
+			if err := r.Refresh(ctx, id); err != nil {
+				log.Printf("Refreshing the folders of source %d: %v", id, err)
+			}
+		} else if s.Folders != nil {
+			s.Folders.Schedule(id)
+		}
+	}
+}
+
 func sendFatalSyncError(stream cafiv1.Indexer_SyncServer, message string) error {
 	_ = stream.Send(&cafiv1.ServerMessage{
 		Message: &cafiv1.ServerMessage_SyncError{
@@ -237,7 +282,53 @@ func (s *IndexerServer) handleUpsert(ctx context.Context, sourceID int, fe *cafi
 		return err
 	}
 	folder, filename := paths.SplitPath(fe.GetPath())
-	return s.DB.UpsertFilePath(ctx, sourceID, folder, filename, blobID, fe.GetMtime())
+	if err := s.DB.UpsertFilePath(ctx, sourceID, folder, filename, blobID, fe.GetMtime()); err != nil {
+		return err
+	}
+	if s.Content != nil {
+		// Not fatal: the blob is recorded, and the queue is completed from the
+		// blobs table at the next start.
+		if err := s.Content.Enqueue(ctx, blobID, fe.GetMimeType(), fe.GetSize(), filename); err != nil {
+			log.Printf("Queueing %s for content indexation: %v", fe.GetPath(), err)
+		}
+	}
+	return nil
+}
+
+// ContentPullCapability is what a client announces in its handshake when it
+// can serve PullRequests.
+const ContentPullCapability = "content-pull"
+
+// pullSession works out which of the session's sources can be pulled from: the
+// sources of the handshake that the token grants and whose strategy is remote.
+func (s *IndexerServer) pullSession(ctx context.Context, hs *cafiv1.Handshake, sourceMap map[string]int) indexer.Session {
+	var sess indexer.Session
+	if s.Content == nil || hs.GetMaxConcurrentPulls() == 0 || !slices.Contains(hs.GetCapabilities(), ContentPullCapability) {
+		return sess
+	}
+	codes := append([]string{hs.GetSourceCode()}, hs.GetSourceCodes()...)
+	ids := map[int]string{}
+	var all []int
+	for _, c := range codes {
+		if id, ok := sourceMap[c]; ok && ids[id] == "" {
+			ids[id] = c
+			all = append(all, id)
+		}
+	}
+	strategies, err := s.DB.SourceStrategies(ctx, all)
+	if err != nil {
+		log.Printf("Reading the strategies of the session's sources: %v", err)
+		return sess
+	}
+	sess.Sources = map[string]int{}
+	for id, strategy := range strategies {
+		if strategy == db.StrategyRemote {
+			sess.Sources[ids[id]] = id
+		}
+	}
+	sess.MaxConcurrent = int(hs.GetMaxConcurrentPulls())
+	sess.MaxBlobSize = hs.GetMaxBlobSize()
+	return sess
 }
 
 func (s *IndexerServer) handleDelete(ctx context.Context, sourceID int, fe *cafiv1.FileEvent) error {
