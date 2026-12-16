@@ -1571,3 +1571,17 @@ model on the fixtures: both methods extract 12/12, 5 of the 12 are scans (empty
 for text methods), the decisions agree 100 % on those fixtures (a synthetic tree
 whose PDFs say little: it proves the harness, not the question). Not measured: the
 answer to I8 itself (needs real PDFs and Docling), Docling's real API.
+
+### D126. `pdfeval --root CODE=DIR`: a remote source read from a mounted directory
+
+Asked by the instance worker: the harness sampled only local sources, but the
+instance's PDFs live on a remote one. `--root CODE=DIR` (repeatable) is the same flag
+as `duplicates phash --root`: it says where a source's files are on this machine. A
+source with a root is readable like a local one (it enters the sample and the
+population); the rest is still counted as "only on remote sources". Two choices:
+the check is **always the BLAKE3** of the file, by asking the indexer's guard-railed
+`AcquireLocal` with a size and mtime that never match (a mount shows other mtimes, a
+copy can be corrupt, and the sample must never classify content under the wrong
+blob), and a file that fails it, is missing or lies outside the root is
+*unavailable*, never a failure of a method. The root is a command-line matter, not
+configuration: where a mount lives is a fact of one machine and one session.

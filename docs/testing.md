@@ -323,7 +323,9 @@ p95), failures by kind (timeout, tool error), skipped methods left out of the
 pairs, PDFs that moved or changed counted as unavailable and not as failures; the
 excerpt bound and `--blind-names` as seen in the requests to the model; the real
 command extractor (exit status, timeout, missing tool) and the real HTTP extractor
-against a fake Docling service (health, multipart, JSON path, a 500); config
+against a fake Docling service (health, multipart, JSON path, a 500); a remote source read from a mounted directory (`--root`: not sampled without it, sampled and
+read with it, a corrupt copy with the same size and mtime or a missing file or a root that does
+not exist counted as unavailable); config
 validation; and that **neither the text nor the JSON report contains a file name,
 a folder name, a hash or a word of any document**. `TestRealPdftotextReadsTheFixtures`
 needs poppler (skipped without), and `TestRealToolsAndModel` needs

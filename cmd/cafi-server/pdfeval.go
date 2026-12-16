@@ -15,6 +15,7 @@ import (
 
 func pdfEvalCmd() *cobra.Command {
 	var source, only string
+	var roots []string
 	var sample, excerpt int
 	var seed int64
 	var asJSON, blind, noWait bool
@@ -27,6 +28,10 @@ classify each PDF with each extract using the file classifier, and print only
 aggregates: the pairwise agreement of the decisions (kind and theme), the extraction
 time per method (mean and 95th percentile) and the failures. No path, name or text
 is ever printed. A method whose tool or service is absent is reported as skipped.
+
+The PDFs of sources with a path (strategy local) are read in place; the files of
+any other source can be read from a directory with --root CODE=DIR, each one only if
+its BLAKE3 matches the indexed content.
 
 Needs [llm] in CAFI_AI_FILE, and the folders of the source computed.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -68,10 +73,18 @@ Needs [llm] in CAFI_AI_FILE, and the folders of the source computed.`,
 			if err != nil {
 				return err
 			}
+			rootMap := map[string]string{}
+			for _, r := range roots {
+				code, dir, ok := strings.Cut(r, "=")
+				if !ok || code == "" || dir == "" {
+					return fmt.Errorf("invalid --root %q: want CODE=DIR", r)
+				}
+				rootMap[code] = dir
+			}
 			errOut := cmd.ErrOrStderr()
 			rep, err := pdfeval.Run(ctx, pdfeval.Options{
 				DB: database, Judge: svc, Methods: pdfeval.Methods(pe, runner, nil), Resolver: res,
-				Source: source, Seed: seed, Sample: pe.Sample, ExcerptChars: excerpt, MinTextChars: pe.MinTextChars,
+				Source: source, Roots: rootMap, Seed: seed, Sample: pe.Sample, ExcerptChars: excerpt, MinTextChars: pe.MinTextChars,
 				BlindNames: blind, Wait: !noWait, PromptVersion: svc.Prompts.Files.Version,
 				Progress: func(s string) { _, _ = fmt.Fprintln(errOut, s) },
 			})
@@ -89,6 +102,7 @@ Needs [llm] in CAFI_AI_FILE, and the folders of the source computed.`,
 	cmd.Flags().IntVar(&sample, "sample", 30, "Number of PDFs (default: [pdf_eval] sample)")
 	cmd.Flags().Int64Var(&seed, "seed", 1, "Seed of the sample: the same seed on the same data draws the same PDFs")
 	cmd.Flags().IntVar(&excerpt, "excerpt-chars", 0, "Characters of each extract the classifier gets (default [pdf_eval] excerpt_chars, then [classify.summary] excerpt_chars)")
+	cmd.Flags().StringArrayVar(&roots, "root", nil, "Directory of a source on this machine: CODE=DIR (repeatable), to read a remote source's files from a mounted copy; the BLAKE3 of every file is checked")
 	cmd.Flags().StringVar(&only, "methods", "", "Comma-separated names of the configured methods to compare (default: all)")
 	cmd.Flags().BoolVar(&blind, "blind-names", false, "Give the classifier \"document.pdf\" instead of the file name, so names cannot carry the topic")
 	cmd.Flags().BoolVar(&noWait, "no-wait", false, "Fail when the model endpoint is unavailable instead of waiting for it")

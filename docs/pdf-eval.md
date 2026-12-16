@@ -13,9 +13,21 @@ cafi-server pdfeval --sample 40 --seed 7 --blind-names # the file name cannot ca
 cafi-server pdfeval --methods pdftotext-2p,pdf2md --json
 ```
 
-Needs `[llm]` in `CAFI_AI_FILE` (the model of C7), the folders of the source
-computed, and the PDFs on a **local** source (the bytes of a remote source are not
-here to read; they are counted as "unreadable here").
+Needs `[llm]` in `CAFI_AI_FILE` (the model of C7) and the folders of the source
+computed. The PDFs must be readable from the machine that runs the command: those
+of a source with a path (strategy local) are read in place, and those of any other
+source can be read from a mounted directory with `--root CODE=DIR` (repeatable, as in
+`duplicates phash`):
+
+```sh
+cafi-server pdfeval --root nas=/mnt/nas-export --sample 40 --seed 7
+```
+
+A file read through `--root` is used only if its BLAKE3 equals the indexed blob's,
+whatever its size and mtime (a mount shows other mtimes, a copy can be corrupt);
+otherwise it counts as *unavailable*. PDFs that live only on sources with no way to
+be read from here are counted in the header ("only on remote sources") and not
+sampled.
 
 ## What it does
 

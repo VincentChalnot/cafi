@@ -26,6 +26,11 @@ type Options struct {
 	Judge    Judge
 	Methods  []Extractor
 	Resolver *classify.ThemeResolver
+	// Roots gives, by source code, a directory of this machine holding that
+	// source's files (a remote source mounted here), as `duplicates phash --root`
+	// does. A rooted source is readable like a local one, but a file is only used
+	// when its BLAKE3 matches the blob, whatever its size and mtime say.
+	Roots map[string]string
 	// Source restricts the sample to one source code ("" for all); Seed and Sample
 	// make it reproducible.
 	Source string
@@ -121,7 +126,11 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 	if say == nil {
 		say = func(string) {}
 	}
-	refs, population, remote, err := opt.DB.PDFSample(ctx, opt.Source, strconv.FormatInt(opt.Seed, 10), opt.Sample)
+	rooted := make([]string, 0, len(opt.Roots))
+	for code := range opt.Roots {
+		rooted = append(rooted, code)
+	}
+	refs, population, remote, err := opt.DB.PDFSample(ctx, opt.Source, strconv.FormatInt(opt.Seed, 10), opt.Sample, rooted)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +158,14 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 	}
 
 	for i, ref := range refs {
-		path, err := indexer.AcquireLocal(ref.SourcePath, ref.Folder, ref.Filename, ref.Size, ref.Mtime, ref.Blake3)
+		var path string
+		var err error
+		if root, ok := opt.Roots[ref.SourceCode]; ok {
+			// A size and an mtime of -1 never match: the hash is always checked.
+			path, err = indexer.AcquireLocal(root, ref.Folder, ref.Filename, -1, -1, ref.Blake3)
+		} else {
+			path, err = indexer.AcquireLocal(ref.SourcePath, ref.Folder, ref.Filename, ref.Size, ref.Mtime, ref.Blake3)
+		}
 		var folder *db.Folder
 		if err == nil {
 			folder, err = opt.DB.FolderOf(ctx, ref.SourceID, ref.Folder)
