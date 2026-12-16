@@ -45,9 +45,14 @@ func New(t testing.TB) *World {
 
 // Index records a file as a scan would: the blob by content hash, then the path.
 func (w *World) Index(rel, blake3 string, size, mtime int64) int {
+	return w.IndexMime(rel, blake3, "application/octet-stream", size, mtime)
+}
+
+// IndexMime is Index with the MIME type the client would have sniffed.
+func (w *World) IndexMime(rel, blake3, mime string, size, mtime int64) int {
 	w.T.Helper()
 	ctx := context.Background()
-	blob, err := w.DB.UpsertBlob(ctx, blake3, "application/octet-stream", size)
+	blob, err := w.DB.UpsertBlob(ctx, blake3, mime, size)
 	if err != nil {
 		w.T.Fatal(err)
 	}
@@ -63,7 +68,7 @@ func (w *World) IndexManifest(m *fixtures.Manifest) map[string]int {
 	w.T.Helper()
 	blobs := make(map[string]int, len(m.Files))
 	for _, f := range m.Files {
-		blobs[f.Path] = w.Index(f.Path, f.Blake3, f.Size, f.Mtime)
+		blobs[f.Path] = w.IndexMime(f.Path, f.Blake3, f.MimeSniffed, f.Size, f.Mtime)
 	}
 	return blobs
 }

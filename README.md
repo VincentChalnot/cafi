@@ -205,6 +205,16 @@ inherits nothing. Paths are rewritten with `--map-prefix FROM=TO`. Both are
 read-only on their origin, the output is aggregate counts (matched / stale /
 orphan, per first-level folder). See [docs/specs/07-importers.md](docs/specs/07-importers.md).
 
+## Duplicates
+
+`cafi-server duplicates phash` computes a 64-bit DCT perceptual hash of the
+images (from readable files, verified against their BLAKE3, or from Immich
+previews), `duplicates build` groups **exact** copies, **near** duplicates (same
+picture, other size or encoding; multi-index hashing, 1,000,000 hashes clustered
+in about 3 s) and Immich's **visual** groups, and ranks a likely original in each
+cluster (resolution, size, EXIF, path age). Read-only API endpoints expose the
+clusters. See [docs/specs/08-duplicates.md](docs/specs/08-duplicates.md).
+
 ## TLS
 
 The server speaks plaintext; terminate TLS at a reverse proxy. The client opts
@@ -265,6 +275,8 @@ token   add|remove|refresh|        Manage tokens and their source links
         add-source|remove-source|
         list
 migrate up|down|status|create      Manage database migrations (goose)
+duplicates phash|build|report  Perceptual hashes of images, exact / near / visual duplicate clusters
+                                   (docs/specs/08-duplicates.md)
 import  sist2|immich|report         Import text, OCR, EXIF, CLIP embeddings and duplicate groups
                                    produced by sist2 / Immich onto the indexed files
                                    (docs/specs/07-importers.md)

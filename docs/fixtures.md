@@ -41,7 +41,7 @@ file, regenerate it.
 Pictures are procedurally drawn scenes (no external assets). A picture
 "family" is an original plus derived variants: resized 50 %, recompressed at
 quality 35, brightness +10, PNG re-encode, messaging-app 480×360 q60, and exact
-copies. With a 64-bit DCT perceptual hash, variants of one picture are at most
+copies. With a 64-bit DCT perceptual hash (`internal/phash`, the implementation the server uses), variants of one picture are at most
 2 bits apart and different pictures at least 20 bits apart (`TestDuplicates`
 logs it and asserts the safer bounds of 6 and 14).
 

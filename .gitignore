@@ -33,3 +33,7 @@ bin/
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Built binaries at the repository root
+/cafi-server
+/cafi-client
