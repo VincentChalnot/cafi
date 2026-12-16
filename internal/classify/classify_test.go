@@ -178,6 +178,11 @@ func TestAnAbsentEndpointIsWaitedForNeverFailed(t *testing.T) {
 		t.Fatalf("queue after an absent endpoint: %v", c)
 	}
 
+	// The dashboard can tell: the last worker saw the endpoint down.
+	if st, err := s.d.GetLLMState(context.Background()); err != nil || st == nil || st.State != "down" || st.LastError == nil {
+		t.Errorf("state after an absent endpoint: %+v %v", st, err)
+	}
+
 	// Waiting: it polls and carries on when the endpoint appears.
 	var done atomic.Int32
 	go func() {
@@ -205,6 +210,9 @@ func TestAnAbsentEndpointIsWaitedForNeverFailed(t *testing.T) {
 	}
 	if s.current("Factures/EDF") == nil {
 		t.Error("no decision")
+	}
+	if st, _ := s.d.GetLLMState(context.Background()); st == nil || st.State != "up" || st.LastOKAt == nil || st.Endpoint == nil || strings.Contains(*st.Endpoint, "?") {
+		t.Errorf("state once the endpoint is back: %+v", st)
 	}
 }
 

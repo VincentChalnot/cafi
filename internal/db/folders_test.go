@@ -61,7 +61,7 @@ var sampleFiles = []seedFile{
 func foldersByPath(t *testing.T, d *DB, sourceID int) map[string]Folder {
 	t.Helper()
 	rows, err := d.Pool.Query(context.Background(),
-		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id WHERE f.source_id = $1`, sourceID)
+		`SELECT `+folderColumns+` `+folderFrom+` WHERE f.source_id = $1`, sourceID)
 	if err != nil {
 		t.Fatal(err)
 	}

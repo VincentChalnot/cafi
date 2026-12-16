@@ -112,6 +112,20 @@ func decodeBody(w http.ResponseWriter, r *http.Request, dst any) *apiError {
 	return nil
 }
 
+// decodeOptionalBody is decodeBody for requests whose body may be left out.
+func decodeOptionalBody(w http.ResponseWriter, r *http.Request, dst any) *apiError {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return errf(http.StatusRequestEntityTooLarge, codeRequestTooLarge, "request body too large")
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	r.Body = io.NopCloser(strings.NewReader(string(raw)))
+	return decodeBody(w, r, dst)
+}
+
 // normalizePath cleans a folder path the way the index stores it: no leading
 // or trailing slash, "" for the root.
 func normalizePath(p string) (string, *apiError) {

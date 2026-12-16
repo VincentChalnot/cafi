@@ -99,7 +99,7 @@ func (d *DB) ListProjects(ctx context.Context, f ProjectFilter) (projects []Fold
 	where = f.where(&a, true)
 	lim, off := a.add(f.Limit), a.add(f.Offset)
 	rows, err := d.Pool.Query(ctx,
-		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id
+		`SELECT `+folderColumns+` `+folderFrom+`
 		  WHERE `+where+` ORDER BY `+order+`, f.id LIMIT `+lim+` OFFSET `+off, a.vals...)
 	if err != nil {
 		return nil, 0, nil, err

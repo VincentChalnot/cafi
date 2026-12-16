@@ -1,0 +1,169 @@
+package classify
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+
+	"github.com/VincentChalnot/cafi/internal/aiconfig"
+	"github.com/VincentChalnot/cafi/internal/db"
+)
+
+// Curator is what a human does to classifications, which needs no model:
+// correcting or validating a decision, looking for the examples that resemble a
+// folder, curating the theme taxonomy. The HTTP API and the CLI use it without an
+// LLM configured; Service adds the model on top.
+type Curator struct {
+	DB    *db.DB
+	Embed Embedder
+	Log   *slog.Logger
+	Cfg   aiconfig.Classify
+	Namer *Namer
+
+	builder *Builder
+}
+
+// NewCurator builds a Curator; emb may be nil.
+func NewCurator(database *db.DB, emb Embedder, cfg aiconfig.Classify, log *slog.Logger) (*Curator, error) {
+	namer, err := NewNamer(cfg.GenericNames, cfg.GenericPatterns)
+	if err != nil {
+		return nil, fmt.Errorf("[classify] generic_patterns: %w", err)
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Curator{DB: database, Embed: emb, Log: log, Cfg: cfg, Namer: namer, builder: &Builder{DB: database, Namer: namer, Cfg: cfg}}, nil
+}
+
+// ErrNothingToValidate: the folder has no model or marker verdict to confirm.
+var ErrNothingToValidate = errors.New("the folder has no verdict to validate")
+
+// Validate confirms the current verdict of a folder as a human decision: it
+// stops being a guess, is never sent to the model again, and becomes a few-shot
+// example. It returns the new decision.
+func (c *Curator) Validate(ctx context.Context, sourceID int, folder, note string) (int64, error) {
+	cur, err := c.DB.CurrentDecision(ctx, sourceID, db.NodeFolder, folder)
+	if err != nil {
+		return 0, err
+	}
+	if cur == nil || cur.Kind == db.KindUnknown || cur.Source == db.SrcHuman {
+		return 0, ErrNothingToValidate
+	}
+	if note == "" {
+		note = "validated"
+	}
+	return c.Correct(ctx, sourceID, db.NodeFolder, folder, cur.Kind, cur.Theme, note)
+}
+
+// Prioritize queues the folders at or under prefix that are not decided yet (or
+// all of them with force) and puts them ahead of the rest. It returns how many
+// folders were queued and how many carry the new priority.
+func (c *Curator) Prioritize(ctx context.Context, sourceID int, prefix string, priority int, force bool) (queued, prioritized int64, err error) {
+	if queued, err = c.DB.EnqueueClassification(ctx, sourceID, prefix, force); err != nil {
+		return 0, 0, err
+	}
+	prioritized, err = c.DB.PrioritizeSubtree(ctx, sourceID, prefix, priority)
+	return queued, prioritized, err
+}
+
+// CategoryView is a category with its synonyms and how many folders use them.
+type CategoryView struct {
+	db.ThemeCategory
+	Uses int64
+}
+
+// LabelView is a theme label with the folders that carry it.
+type LabelView struct {
+	db.ThemeLabel
+	Uses int64
+}
+
+// TaxonomyView returns the categories with their labels and the number of
+// folders using each, and the labels in use that belong to no category yet.
+func (c *Curator) TaxonomyView(ctx context.Context) ([]CategoryView, []LabelView, error) {
+	cats, _, err := c.DB.Taxonomy(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	uses, err := c.DB.ThemeUses(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	byKey := map[string]int64{}
+	display := map[string]string{}
+	for _, u := range uses {
+		k := Normalize(u.Display)
+		byKey[k] += u.Uses
+		if _, ok := display[k]; !ok {
+			display[k] = u.Display
+		}
+	}
+	assigned := map[string]bool{}
+	var cvs []CategoryView
+	for _, cat := range cats {
+		cv := CategoryView{ThemeCategory: cat}
+		for _, l := range cat.Labels {
+			cv.Uses += byKey[l.Label]
+			assigned[l.Label] = true
+		}
+		cvs = append(cvs, cv)
+	}
+	sort.SliceStable(cvs, func(i, j int) bool { return cvs[i].Uses > cvs[j].Uses })
+	var loose []LabelView
+	for k, n := range byKey {
+		if !assigned[k] {
+			loose = append(loose, LabelView{ThemeLabel: db.ThemeLabel{Label: k, Display: display[k]}, Uses: n})
+		}
+	}
+	sort.Slice(loose, func(i, j int) bool {
+		if loose[i].Uses != loose[j].Uses {
+			return loose[i].Uses > loose[j].Uses
+		}
+		return loose[i].Label < loose[j].Label
+	})
+	return cvs, loose, nil
+}
+
+// MoveLabel puts a theme label (normalised or as written) in a category, or in
+// none (categoryID 0). The label is pinned there: consolidation leaves it alone.
+func (c *Curator) MoveLabel(ctx context.Context, label string, categoryID int) error {
+	key := Normalize(label)
+	if key == "" {
+		return fmt.Errorf("empty label")
+	}
+	display := label
+	cats, _, err := c.DB.Taxonomy(ctx)
+	if err != nil {
+		return err
+	}
+	found := categoryID == 0
+	for _, cat := range cats {
+		if cat.ID == categoryID {
+			found = true
+		}
+		for _, l := range cat.Labels {
+			if l.Label == key {
+				display = l.Display
+			}
+		}
+	}
+	if !found {
+		return db.ErrNotFound
+	}
+	if categoryID == 0 {
+		return c.DB.AssignLabel(ctx, key, display, nil, nil, true)
+	}
+	return c.DB.AssignLabel(ctx, key, display, &categoryID, nil, true)
+}
+func (s *Curator) vocabulary(ctx context.Context) ([]string, error) {
+	v, err := s.DB.Vocabulary(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(v) > s.Cfg.VocabularySize {
+		v = v[:s.Cfg.VocabularySize]
+	}
+	return v, nil
+}

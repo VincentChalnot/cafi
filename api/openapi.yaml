@@ -3,7 +3,9 @@ info:
   title: Cafi HTTP API
   version: "1"
   description: |
-    Read API of the Cafi index (specs/02-web-api.md, docs/api.md). Authenticated
+    API of the Cafi index (specs/02-web-api.md, docs/api.md): reads, and the review
+    actions on classifications and the theme taxonomy, which need a token with the
+    `admin` scope (a `read` token gets 403 on them). Authenticated
     with a web token (JWT) in `Authorization: Bearer <jwt>`; machine tokens
     (`cafi_<id>_<secret>`) are rejected. Unknown query parameters and unknown
     JSON body fields are rejected with 400.
@@ -19,6 +21,9 @@ tags:
   - name: projects
   - name: search
   - name: blobs
+  - name: classification
+  - name: taxonomy
+  - name: dashboard
 paths:
   /healthz:
     get:
@@ -134,6 +139,152 @@ paths:
         "200": { description: Files, content: { application/json: { schema: { type: object, required: [total, order, files], properties: { total: { type: integer }, order: { type: string }, files: { type: array, items: { $ref: "#/components/schemas/FolderFile" } } } } } } }
         "404": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+  /api/v1/folders/{id}/classification:
+    get:
+      tags: [classification]
+      summary: The decision on a folder, its history, the coherence score computed next to it and its place in the queue
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: Classification detail, content: { application/json: { schema: { $ref: "#/components/schemas/ClassificationDetail" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [classification]
+      summary: Record a human decision on a folder (a correction)
+      description: It wins over every other decision, is never sent to the model again, and becomes a few-shot example for similar folders.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Correction" } } }
+      responses:
+        "201": { description: The decision recorded, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/folders/{id}/classification/validate:
+    post:
+      tags: [classification]
+      summary: Confirm the current verdict (model or marker) as a human decision
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      requestBody:
+        required: false
+        content: { application/json: { schema: { type: object, properties: { note: { type: string, maxLength: 1000 } } } } }
+      responses:
+        "201": { description: The decision recorded, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "`nothing_to_validate`: no verdict yet, an unusable one, or already a human decision", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /api/v1/folders/{id}/classification/prioritize:
+    post:
+      tags: [classification]
+      summary: Queue a subtree for classification and put it ahead of the rest
+      description: The folders below the given one are classified first (bottom-up), then it. Folders already decided are queued again only with `force`.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      requestBody:
+        required: false
+        content: { application/json: { schema: { type: object, properties: { priority: { type: integer, minimum: 0, maximum: 99, default: 10, description: "Lower goes first; the rest of the queue is at 100" }, force: { type: boolean, default: false } } } } }
+      responses:
+        "200": { description: What was queued, content: { application/json: { schema: { type: object, required: [queued, prioritized, priority], properties: { queued: { type: integer, format: int64 }, prioritized: { type: integer, format: int64 }, priority: { type: integer } } } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/folders/{id}/export:
+    get:
+      tags: [classification]
+      summary: The structure under a folder as Markdown (statistics, decisions, reasons; no file names, no content)
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: depth, in: query, schema: { type: integer, minimum: 1, maximum: 12, default: 4 }, description: Levels below the folder }
+        - { name: reasons, in: query, schema: { type: string, enum: ["true", "false"], default: "true" } }
+      responses:
+        "200": { description: A Markdown document (cut at 3 000 folders, with a note), content: { text/markdown: { schema: { type: string } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/classification/review:
+    get:
+      tags: [classification]
+      summary: Folders to review, by filter
+      description: Folders worth a verdict (they hold files and are not inside a project). Human-decided folders are in `all` only.
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+        - { name: path, in: query, schema: { type: string }, description: This folder and below }
+        - { name: filter, in: query, schema: { type: string, enum: [all, unclassified, low_confidence, disagreement, needs_review, candidates], default: all } }
+        - { name: kind, in: query, schema: { type: string, enum: [project, thematic_block, mixed, unknown] } }
+        - { name: max_confidence, in: query, schema: { type: number, minimum: 0, maximum: 1, default: 0.6 }, description: "For `low_confidence`: verdicts under this confidence" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: A page, content: { application/json: { schema: { $ref: "#/components/schemas/ReviewList" } } } }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/taxonomy:
+    get:
+      tags: [taxonomy]
+      summary: Theme categories with their synonyms, the labels in use that belong to none, and the vocabulary offered to the model
+      responses:
+        "200": { description: The taxonomy, content: { application/json: { schema: { $ref: "#/components/schemas/Taxonomy" } } } }
+  /api/v1/taxonomy/consolidate:
+    post:
+      tags: [taxonomy]
+      summary: Group the theme labels in use into pending categories by the meaning of their embeddings
+      responses:
+        "200": { description: What changed, content: { application/json: { schema: { type: object, required: [labels, attached, new_categories, unchanged], properties: { labels: { type: integer }, attached: { type: integer }, new_categories: { type: integer }, unchanged: { type: integer } } } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { description: "`mode_unavailable`: no embedding service is configured", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: "`embedder_unavailable`", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /api/v1/taxonomy/categories/{id}:
+    patch:
+      tags: [taxonomy]
+      summary: Rename a category and/or validate or reject it
+      description: Only validated categories are offered to the model as the vocabulary to reuse.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { canonical: { type: string, minLength: 1, maxLength: 80 }, status: { type: string, enum: [pending, validated, rejected] } } } } }
+      responses:
+        "204": { description: Done }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/taxonomy/categories/{id}/merge:
+    post:
+      tags: [taxonomy]
+      summary: Merge a category into another (its labels move there, pinned)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [into], properties: { into: { type: integer, minimum: 1 } } } } }
+      responses:
+        "204": { description: Done }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/taxonomy/labels/move:
+    post:
+      tags: [taxonomy]
+      summary: Put a theme label in a category, or in none (the label is pinned there)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [label], properties: { label: { type: string }, category_id: { type: integer, nullable: true } } } } }
+      responses:
+        "204": { description: Done }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/dashboard:
+    get:
+      tags: [dashboard]
+      summary: Progress of the pipeline (inventoried, extracted, embedded, classified), the queues and the state of the model endpoint
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+      responses:
+        "200": { description: The dashboard, content: { application/json: { schema: { $ref: "#/components/schemas/Dashboard" } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/stats:
     get:
       tags: [sources]
@@ -236,7 +387,7 @@ components:
       properties: { value: { type: string }, count: { type: integer, format: int64 } }
     Folder:
       type: object
-      required: [id, source, path, name, parent_id, depth, folder_count, direct_file_count, file_count, direct_size, total_size, mime_types, min_mtime, max_mtime, markers, project, stale, computed_at]
+      required: [id, source, path, name, parent_id, depth, folder_count, direct_file_count, file_count, direct_size, total_size, mime_types, min_mtime, max_mtime, markers, project, classification, stale, computed_at]
       properties:
         id: { type: integer, format: int64 }
         source: { type: string }
@@ -254,6 +405,7 @@ components:
         max_mtime: { type: string, format: date-time, nullable: true }
         markers: { type: array, description: Project markers directly inside, items: { $ref: "#/components/schemas/Marker" } }
         project: { $ref: "#/components/schemas/Project" }
+        classification: { $ref: "#/components/schemas/Classification" }
         stale: { type: boolean, description: The source changed since these statistics were computed }
         computed_at: { type: string, format: date-time }
     Project:
@@ -270,6 +422,158 @@ components:
         root_id: { type: integer, format: int64, nullable: true, description: The topmost enclosing project, for subprojects and inside folders }
         subproject_count: { type: integer }
         needs_review: { type: boolean, description: Detected from weak markers only; to be settled by the LLM }
+    Classification:
+      type: object
+      nullable: true
+      description: The effective decision on a folder (a human one beats any other, otherwise the latest); null when the folder has not been classified
+      required: [kind, theme, confidence, source, needs_review, decided_at, score, candidate, disagreement]
+      properties:
+        kind: { type: string, enum: [project, thematic_block, mixed, unknown], description: "`unknown`: the model gave no usable answer; to review" }
+        theme: { type: string, description: In French; empty for mixed }
+        confidence: { type: number }
+        source: { type: string, enum: [marker, llm, human] }
+        needs_review: { type: boolean }
+        decided_at: { type: string, format: date-time }
+        score: { type: number, nullable: true, description: Coherence score computed without the model }
+        candidate: { type: boolean, description: The score says thematic_block }
+        disagreement: { type: string, nullable: true, enum: [candidate_vs_llm, low_vs_block] }
+    Decision:
+      type: object
+      required: [id, node_type, path, kind, theme, confidence, reasons, source, needs_review, prompt_version, model, note, created_at, summary_version]
+      properties:
+        id: { type: integer, format: int64 }
+        node_type: { type: string, enum: [folder, file] }
+        path: { type: string }
+        kind: { type: string, enum: [project, thematic_block, mixed, file, unknown] }
+        theme: { type: string }
+        confidence: { type: number }
+        reasons: { type: array, items: { type: string } }
+        source: { type: string, enum: [marker, llm, human] }
+        needs_review: { type: boolean }
+        prompt_version: { type: string }
+        model: { type: string }
+        note: { type: string }
+        created_at: { type: string, format: date-time }
+        summary_version: { type: integer }
+    Correction:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [project, thematic_block, mixed] }
+        theme: { type: string, maxLength: 80, description: Required unless mixed }
+        note: { type: string, maxLength: 1000 }
+    Coherence:
+      type: object
+      nullable: true
+      required: [score, theme_share, date_score, prefix_score, children_decided, candidate, same_theme_children, disagreement, computed_at]
+      properties:
+        score: { type: number }
+        theme_share: { type: number, nullable: true }
+        date_score: { type: number, nullable: true }
+        prefix_score: { type: number, nullable: true }
+        children_decided: { type: integer }
+        candidate: { type: boolean }
+        same_theme_children: { type: boolean }
+        disagreement: { type: string, nullable: true, enum: [candidate_vs_llm, low_vs_block] }
+        computed_at: { type: string, format: date-time }
+    ClassificationDetail:
+      type: object
+      required: [folder_id, current, history, coherence, queue, files]
+      properties:
+        folder_id: { type: integer, format: int64 }
+        current: { type: object, nullable: true, allOf: [{ $ref: "#/components/schemas/Decision" }] }
+        history: { type: array, description: Every decision on the folder, newest first (append-only), items: { $ref: "#/components/schemas/Decision" } }
+        coherence: { $ref: "#/components/schemas/Coherence" }
+        queue:
+          type: object
+          nullable: true
+          required: [status, attempts, priority, available_after, last_error]
+          properties:
+            status: { type: string, enum: [pending, processing, done, skipped, failed] }
+            attempts: { type: integer }
+            priority: { type: integer }
+            available_after: { type: string, format: date-time }
+            last_error: { type: string, nullable: true }
+        files: { type: array, description: Decisions on the files of a mixed folder (first 200), items: { $ref: "#/components/schemas/Decision" } }
+    ReviewList:
+      type: object
+      required: [total, filter, max_confidence, counts, folders]
+      properties:
+        total: { type: integer, format: int64 }
+        filter: { type: string }
+        max_confidence: { type: number }
+        counts: { type: object, description: "Folders per filter in the same scope (all, unclassified, low_confidence, disagreement, needs_review, candidates)", additionalProperties: { type: integer, format: int64 } }
+        folders: { type: array, items: { $ref: "#/components/schemas/Folder" } }
+    TaxonomyLabel:
+      type: object
+      required: [label, display, uses, pinned, similarity]
+      properties:
+        label: { type: string, description: Normalised (case and accents folded) }
+        display: { type: string }
+        uses: { type: integer, format: int64, description: Folders carrying the label }
+        pinned: { type: boolean, description: A human put it there; consolidation leaves it }
+        similarity: { type: number, nullable: true }
+    TaxonomyCategory:
+      type: object
+      required: [id, canonical, status, uses, labels]
+      properties:
+        id: { type: integer }
+        canonical: { type: string }
+        status: { type: string, enum: [pending, validated, rejected] }
+        uses: { type: integer, format: int64 }
+        labels: { type: array, items: { $ref: "#/components/schemas/TaxonomyLabel" } }
+    Taxonomy:
+      type: object
+      required: [categories, unassigned, vocabulary, can_consolidate]
+      properties:
+        categories: { type: array, items: { $ref: "#/components/schemas/TaxonomyCategory" } }
+        unassigned: { type: array, items: { $ref: "#/components/schemas/TaxonomyLabel" } }
+        vocabulary: { type: array, items: { type: string }, description: The validated categories offered to the model }
+        can_consolidate: { type: boolean }
+    Dashboard:
+      type: object
+      required: [source, inventory, extraction, embedding, classification, llm]
+      properties:
+        source: { type: string }
+        inventory:
+          type: object
+          required: [paths, blobs, total_bytes, folders, folders_stale_sources]
+          properties: { paths: { type: integer, format: int64 }, blobs: { type: integer, format: int64 }, total_bytes: { type: integer, format: int64 }, folders: { type: integer, format: int64 }, folders_stale_sources: { type: integer } }
+        extraction:
+          type: object
+          required: [blobs_with_content, blobs, queue]
+          properties: { blobs_with_content: { type: integer, format: int64 }, blobs: { type: integer, format: int64 }, queue: { type: object, additionalProperties: { type: integer, format: int64 } } }
+        embedding:
+          type: object
+          required: [enabled]
+          properties: { enabled: { type: boolean }, model: { type: string }, vectors: { type: integer, format: int64 }, queue: { type: object, additionalProperties: { type: integer, format: int64 } } }
+        classification:
+          type: object
+          required: [eligible, decided, unclassified, by_kind, by_source, needs_review, candidates, disagreements, file_decisions, prompts, queue]
+          properties:
+            eligible: { type: integer, format: int64, description: Folders worth a verdict (they hold files, not inside a project) }
+            decided: { type: integer, format: int64 }
+            unclassified: { type: integer, format: int64 }
+            by_kind: { type: object, additionalProperties: { type: integer, format: int64 } }
+            by_source: { type: object, additionalProperties: { type: integer, format: int64 } }
+            needs_review: { type: integer, format: int64 }
+            candidates: { type: integer, format: int64 }
+            disagreements: { type: integer, format: int64 }
+            file_decisions: { type: integer, format: int64 }
+            prompts: { type: object, description: Decisions per prompt version, additionalProperties: { type: integer, format: int64 } }
+            queue: { type: object, additionalProperties: { type: integer, format: int64 } }
+        llm:
+          type: object
+          required: [configured, state]
+          properties:
+            configured: { type: boolean }
+            state: { type: string, enum: [up, down, unknown], description: As the last worker saw it }
+            since: { type: string, format: date-time }
+            seen_at: { type: string, format: date-time }
+            last_ok_at: { type: string, format: date-time, nullable: true }
+            last_error: { type: string, nullable: true }
+            model: { type: string, nullable: true }
+            endpoint: { type: string, nullable: true }
     ProjectList:
       type: object
       required: [total, order, projects, facets]

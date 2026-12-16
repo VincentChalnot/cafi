@@ -32,7 +32,7 @@ func Signature(sum *Summary) string {
 // most similar folders. Similarity is the embedding of the folder signature when
 // an embedder is there; the proximity in the tree (shared leading path
 // segments, then the most recent) completes or replaces it.
-func (s *Service) examples(ctx context.Context, f *db.Folder, sum *Summary) ([]Example, error) {
+func (s *Curator) examples(ctx context.Context, f *db.Folder, sum *Summary) ([]Example, error) {
 	n := s.Cfg.Summary.FewShot
 	if n <= 0 {
 		return nil, nil
@@ -99,7 +99,7 @@ func (s *Service) examples(ctx context.Context, f *db.Folder, sum *Summary) ([]E
 // Correct records a human decision on a node: it beats every other decision from
 // now on and, for a folder, feeds the few-shot examples of similar folders. An
 // empty kind for a file node defaults to "file".
-func (s *Service) Correct(ctx context.Context, sourceID int, nodeType, p, kind, theme, note string) (int64, error) {
+func (s *Curator) Correct(ctx context.Context, sourceID int, nodeType, p, kind, theme, note string) (int64, error) {
 	if nodeType == db.NodeFileNode {
 		kind = db.KindFile
 	}
@@ -109,6 +109,9 @@ func (s *Service) Correct(ctx context.Context, sourceID int, nodeType, p, kind, 
 		return 0, fmt.Errorf("kind %q is not one of project, thematic_block, mixed", kind)
 	}
 	theme = strings.TrimSpace(theme)
+	if kind == db.KindMixed {
+		theme = "" // a mixed folder has no theme
+	}
 	if kind != db.KindMixed && theme == "" {
 		return 0, fmt.Errorf("a %s needs a theme", kind)
 	}

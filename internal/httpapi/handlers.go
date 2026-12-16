@@ -224,6 +224,9 @@ type folderDTO struct {
 	// Project is the project detection result; null for folders that are not
 	// in a project.
 	Project *projectDTO `json:"project"`
+	// Classification is the effective decision on the folder; null when it has
+	// not been classified.
+	Classification *classificationDTO `json:"classification"`
 	// Stale is true while the statistics do not yet reflect the latest sync.
 	Stale      bool   `json:"stale"`
 	ComputedAt string `json:"computed_at"`
@@ -275,7 +278,8 @@ func (s *Server) toFolderDTO(f db.Folder) folderDTO {
 			RootID: p.RootID, SubprojectCount: p.SubprojectCount, NeedsReview: p.NeedsReview}
 	}
 	return folderDTO{
-		Project: project,
+		Classification: toClassificationDTO(f.Class),
+		Project:        project,
 		ID:      f.ID, Source: f.SourceCode, Path: f.Path, Name: f.Name, ParentID: f.ParentID, Depth: f.Depth,
 		FolderCount: f.FolderCount, DirectFileCount: f.DirectFileCount, FileCount: f.FileCount,
 		DirectSize: f.DirectSize, TotalSize: f.TotalSize, MimeTypes: mimes,
