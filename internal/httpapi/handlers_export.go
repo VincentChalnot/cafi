@@ -2,12 +2,12 @@ package httpapi
 
 import (
 	"fmt"
+	"github.com/VincentChalnot/cafi/internal/authn"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/db"
-	"github.com/VincentChalnot/cafi/internal/webauth"
 )
 
 const exportMaxNodes = 3000
@@ -18,7 +18,7 @@ const exportMaxNodes = 3000
 // each folder (kind, theme, confidence, who decided), the reasons and the flags
 // a reviewer cares about. Never file contents, and no file names. Meant to be
 // read by a person or handed to another tool to think about a reorganisation.
-func (s *Server) exportFolder(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) exportFolder(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	q := newQuery(r, "depth", "reasons")
 	depth := q.integer("depth", 4, 1, 12)
 	reasons := q.enum("reasons", "true", "true", "false") == "true"
@@ -160,7 +160,7 @@ func humanSize(n int64) string {
 }
 
 // GET /api/v1/dashboard?source=
-func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	q := newQuery(r, "source")
 	if q.err != nil {
 		return q.err

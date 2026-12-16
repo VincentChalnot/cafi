@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/authn"
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/httpapi"
@@ -33,9 +34,17 @@ func newHTTPServer(cfg *config.Config, database *db.DB, opts ...func(*httpapi.Co
 	if err != nil {
 		return nil, fmt.Errorf("the HTTP API cannot start: %w", err)
 	}
+	settings, err := authn.LoadConfig(cfg.AuthFile, nil)
+	if err != nil {
+		return nil, fmt.Errorf("the HTTP API cannot start: %w", err)
+	}
+	logger := newLogger(cfg.LogLevel)
 	hc := httpapi.Config{
-		DB: database, Verifier: verifier, Logger: newLogger(cfg.LogLevel), CORSOrigins: cfg.CORSOrigins,
-		Markers: markerSet(database),
+		DB: database, Verifier: verifier, Logger: logger, CORSOrigins: cfg.CORSOrigins,
+		Markers: markerSet(database), Auth: authn.NewService(settings, database, logger),
+	}
+	if hc.Auth.Enabled() {
+		logger.Info("OIDC login enabled", "issuer", settings.OIDC.Issuer)
 	}
 	for _, o := range opts {
 		o(&hc)

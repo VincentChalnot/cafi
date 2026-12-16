@@ -77,6 +77,208 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How a user can sign in (public, before any credential) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The methods */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AuthConfig"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Start an OIDC login (authorization code with PKCE, run by the server)
+         * @description Redirects to the identity provider and sets the flow cookie that binds the
+         *     login to this browser. `return` is a same-origin path to come back to.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Path to return to after the login (same origin only) */
+                    return?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Redirect to the identity provider */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                404: components["responses"]["Error"];
+                503: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return of the identity provider (code flow)
+         * @description Checks `state` against the flow cookie, exchanges the code (PKCE), validates
+         *     the ID token, maps the user and sets the `HttpOnly` session cookie, then
+         *     redirects to the page the login started from.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    code?: string;
+                    state?: string;
+                    error?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Signed in; redirect to the return path */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                503: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End the session; returns the provider's RP-initiated logout URL
+         * @description Needs the session cookie and the `X-Cafi-CSRF` header.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Session ended */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            end_session_url: string | null;
+                        };
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/logout/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the identity provider sends the browser back after logout */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Redirect to the application */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/session": {
         parameters: {
             query?: never;
@@ -84,7 +286,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Validate the token and negotiate capabilities */
+        /** Validate the credential (session, identity-provider token or web token) and negotiate capabilities */
         get: {
             parameters: {
                 query?: never;
@@ -1325,13 +1527,36 @@ export interface components {
             user: {
                 id: number;
                 username: string;
+                display_name: string;
+                email?: string;
             };
             scope: string;
             /** Format: date-time */
             expires_at: string;
+            auth: {
+                /**
+                 * @description Which credential this request used
+                 * @enum {string}
+                 */
+                via: "session" | "idp_token" | "web_token";
+                methods: ("web_token" | "oidc")[];
+                /** @description Sessions only: send it as `X-Cafi-CSRF` (with an `Origin` equal to the public URL) on every POST, PUT, PATCH and DELETE */
+                csrf_token?: string;
+            };
             server: {
                 version: string;
                 capabilities: string[];
+            };
+        };
+        AuthConfig: {
+            methods: ("web_token" | "oidc")[];
+            oidc?: {
+                login_url: string;
+                /**
+                 * @description `unavailable` while the identity provider cannot be discovered; web tokens keep working
+                 * @enum {string}
+                 */
+                status: "ok" | "unavailable";
             };
         };
         Source: {

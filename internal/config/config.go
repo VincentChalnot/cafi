@@ -35,6 +35,9 @@ type Config struct {
 	// admin commands that do not need it must keep working without it; `serve`
 	// and `webtoken create` require it.
 	JWTSecret string
+	// AuthFile is the OIDC and session configuration (CAFI_AUTH_FILE). Unset:
+	// web tokens only, as before.
+	AuthFile string
 	// MarkersFile extends the default project marker table (CAFI_MARKERS_FILE).
 	MarkersFile string
 	// ProcessorsFile is the processors configuration (CAFI_PROCESSORS_FILE).
@@ -74,7 +77,7 @@ func load(requireDB bool) (*Config, error) {
 	v.SetDefault("CAFI_INDEX_WORKERS", 2)
 
 	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_MARKERS_FILE",
-		"CAFI_PROCESSORS_FILE", "CAFI_STAGING_DIR", "CAFI_STAGING_MAX_BYTES", "CAFI_MAX_BLOB_SIZE", "CAFI_INDEX_WORKERS", "CAFI_AI_FILE"} {
+		"CAFI_PROCESSORS_FILE", "CAFI_STAGING_DIR", "CAFI_STAGING_MAX_BYTES", "CAFI_MAX_BLOB_SIZE", "CAFI_INDEX_WORKERS", "CAFI_AI_FILE", "CAFI_AUTH_FILE", "CAFI_SESSION_KEY"} {
 		if err := v.BindEnv(name); err != nil {
 			return nil, fmt.Errorf("binding %s: %w", name, err)
 		}
@@ -89,6 +92,7 @@ func load(requireDB bool) (*Config, error) {
 	cfg.MarkersFile = v.GetString("CAFI_MARKERS_FILE")
 	cfg.ProcessorsFile = v.GetString("CAFI_PROCESSORS_FILE")
 	cfg.AIFile = v.GetString("CAFI_AI_FILE")
+	cfg.AuthFile = v.GetString("CAFI_AUTH_FILE")
 	cfg.StagingDir = v.GetString("CAFI_STAGING_DIR")
 	cfg.IndexWorkers = v.GetInt("CAFI_INDEX_WORKERS")
 	var err error

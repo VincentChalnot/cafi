@@ -108,6 +108,7 @@ internal/markers  project marker table, detection  internal/httpapi  HTTP API (a
 internal/embed    embedding client, chunker, service  internal/aiconfig  CAFI_AI_FILE (config/ai.toml)
 internal/llm      OpenAI-compatible chat client      internal/classify  summaries, prompts, decisions, coherence
 internal/indexer  content queue, workers, pull       internal/processors  processor config, sandbox runner
+internal/authn    OIDC login, sessions, JWT/JWKS     internal/oidctest  in-process fake OIDC provider (tests)
 internal/staging  transient staging store            config/processors.toml  reference processors
 web/              Svelte + Vite UI (static bundle) internal/folders  folder maintenance worker
 proto/            gRPC definitions                 docs/             architecture, specs, decisions

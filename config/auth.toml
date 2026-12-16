@@ -1,0 +1,46 @@
+# Sign-in with an identity provider (OIDC). Point CAFI_AUTH_FILE at a copy of this file.
+# Without [auth.oidc] the server behaves as before: web tokens only.
+# Reference: docs/specs/11-identity-and-multi-user.md, operator guide: docs/identity.md.
+
+[auth]
+# The address users type, no path. https in production: the session cookie is then
+# `__Host-` prefixed and Secure. http is for a development machine.
+public_url = "https://cafi.example.net"
+# Environment variable holding 32 random bytes in base64 (`openssl rand -base64 32`):
+# it encrypts the refresh tokens kept with each session.
+session_key_env = "CAFI_SESSION_KEY"
+
+[auth.oidc]
+# The issuer URL exactly as the provider publishes it (the discovery document must say the same).
+issuer = "https://auth.example.net/application/o/cafi/"
+client_id = "cafi"
+# Confidential client: the secret comes from the environment, never from this file.
+client_secret_env = "CAFI_OIDC_CLIENT_SECRET"
+# scopes = ["openid", "profile", "email", "offline_access"]
+# Access tokens accepted from tools and the CLI (resource-server mode); default: [client_id].
+# audiences = ["cafi"]
+# Who may sign in at all: users with one of these groups in the provider's `groups` claim.
+# Empty: anyone the provider authenticates (acceptable only with a closed provider).
+login_groups = ["cafi-users"]
+# jit: a first login creates the user; pre_provisioned_only: only existing users may sign in.
+provisioning = "jit"
+# Take an unverified e-mail as proof of identity for adoption/linking. Off unless the
+# provider is yours and verifies e-mails itself.
+# trust_email = false
+# Link a first login to an existing user with the same VERIFIED e-mail (bootstrap only;
+# prefer `cafi-server auth adopt`).
+# link_by_email = false
+# username_claim = "preferred_username"
+# groups_claim = "groups"
+# jwks_ttl = "1h"
+# clock_skew = "60s"
+
+[auth.session]
+absolute_ttl = "168h"     # a session never lives longer than this
+idle_ttl = "24h"          # nor without activity for this long
+revalidate_after = "15m"  # how often the provider is asked whether the user is still allowed
+
+# Provider groups mapped to Cafi groups (applied with the grants, spec 11 §5).
+# [[auth.group_map]]
+# claim_group = "cafi-admins"
+# group = "admins"

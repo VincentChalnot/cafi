@@ -261,6 +261,7 @@ are used for verification.
 | `CAFI_JWT_SECRET` | —    | HMAC key (≥ 32 bytes) signing web tokens; required by `serve` and `webtoken create`. |
 | `CAFI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (HTTP access log). |
 | `CAFI_AI_FILE` | *(unset: off)* | Model services configuration: embeddings ([docs/semantic-search.md](docs/semantic-search.md)) and the classification LLM ([docs/classification.md](docs/classification.md)); `CAFI_EMBEDDER_URL`, `CAFI_EMBEDDER_API_KEY`, `LLM_BASE_URL` and `LLM_API_KEY` override the endpoints and carry the keys. |
+| `CAFI_AUTH_FILE` | *(unset: web tokens only)* | Sign-in with an OIDC identity provider ([docs/identity.md](docs/identity.md), example `config/auth.toml`); `CAFI_SESSION_KEY` (32 random bytes, base64) encrypts the stored refresh tokens and `CAFI_OIDC_CLIENT_SECRET` carries the client secret. |
 | `CAFI_PROCESSORS_FILE` | *(unset: off)* | Content processors configuration ([docs/processors.md](docs/processors.md)). |
 | `CAFI_STAGING_DIR`, `CAFI_STAGING_MAX_BYTES`, `CAFI_MAX_BLOB_SIZE`, `CAFI_INDEX_WORKERS` | `/var/lib/cafi/staging`, `10GiB`, `2GiB`, `2` | Staging area, its cap, the largest blob pulled, parallel extractions. |
 | `CAFI_MARKERS_FILE` | *(empty)* | YAML file extending the project marker table ([docs/projects.md](docs/projects.md)). |

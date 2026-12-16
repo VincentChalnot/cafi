@@ -6,6 +6,7 @@ export type Project = NonNullable<components['schemas']['Project']>;
 export type ProjectList = components['schemas']['ProjectList'];
 export type Source = components['schemas']['Source'];
 export type Session = components['schemas']['Session'];
+export type AuthConfig = components['schemas']['AuthConfig'];
 
 export type Classification = NonNullable<components['schemas']['Classification']>;
 export type Decision = components['schemas']['Decision'];
@@ -33,20 +34,37 @@ export class ApiError extends Error {
   }
 }
 
-export function createApi(baseUrl: string, getToken: () => string | null, onUnauthorized: () => void) {
+export const CSRF_HEADER = 'X-Cafi-CSRF';
+
+/**
+ * The API client. Credentials: the pasted web token as a bearer, or, after an
+ * OIDC login, the session cookie the browser sends by itself, in which case every
+ * state-changing request carries the CSRF token the server gave with the session.
+ */
+export function createApi(
+  baseUrl: string,
+  getToken: () => string | null,
+  onUnauthorized: () => void,
+  getCsrf: () => string | null = () => null,
+  fetcher?: typeof fetch,
+) {
   const auth: Middleware = {
     onRequest({ request }) {
       const token = getToken();
       if (token) request.headers.set('Authorization', `Bearer ${token}`);
+      else if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+        const csrf = getCsrf();
+        if (csrf) request.headers.set(CSRF_HEADER, csrf);
+      }
       return request;
     },
     onResponse({ response }) {
-      // A 401 anywhere clears the token and returns to the setup screen.
+      // A 401 anywhere clears the credentials and returns to the sign-in screen.
       if (response.status === 401) onUnauthorized();
       return undefined;
     },
   };
-  const client = createClient<paths>({ baseUrl });
+  const client = createClient<paths>({ baseUrl, ...(fetcher ? { fetch: fetcher } : {}) });
   client.use(auth);
   return client;
 }

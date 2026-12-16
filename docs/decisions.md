@@ -1915,3 +1915,52 @@ record the design of the three specs; nothing is implemented by them.
   deployment itself, not by Cloudflare or another third-party edge**: the bundle handles the session and sees the archive; the
   supply-chain and account-compromise risk is disproportionate) and an **email/mbox processor**. **Not planned**: Nextcloud-like
   sharing and synchronisation, Immich-like photo features (`Photos/` stays Immich's), any server-side file execution.
+
+## Identity implementation (I1)
+
+### D147. OIDC login is a server-side session; the JWT and JWKS code is the standard library's
+
+- **Choices.** The server runs the authorization-code flow with PKCE (S256), `state` and `nonce`; the browser keeps only an
+  opaque `HttpOnly` cookie (`__Host-cafi_session`, `Secure`, `SameSite=Lax`, no `Domain`; `cafi_session` without `Secure` when the
+  public URL is http, for a development machine). The session row holds the **hash** of the cookie value and the refresh and ID
+  tokens **encrypted** (AES-256-GCM, `CAFI_SESSION_KEY`). Lifetimes: absolute 168 h, idle 24 h, revalidation every 15 min by
+  refreshing the token and re-checking `login_groups` (`invalid_grant` or a disabled user ends the session, an unreachable
+  provider does not). The CSRF token is an HMAC of the cookie value (nothing stored) sent as `X-Cafi-CSRF`, plus an `Origin` equal
+  to the public URL, on every non-GET request that relies on the cookie; bearer credentials are exempt. Logout is RP-initiated
+  (`id_token_hint`, `post_logout_redirect_uri`, `state`). JWT validation (RS256, PS256, ES256, EdDSA; never `none`, never HS*) and
+  the JWKS cache (TTL, one refetch per minute on an unknown `kid`) use only `crypto` and `encoding/json`; no OIDC library is added.
+  The server starts with the provider down and discovers it lazily (5 s retry).
+- **Why.** The archive's browser must hold no token a script can read; the validation rules are short, specified, and tested
+  against a fake provider that forges every wrong token; a library would hide the cases that matter (`alg`, `kid`, audiences,
+  `azp`) behind defaults.
+- **Rejected.** A token in `localStorage` (readable by any script of the page); a stateless signed cookie (no revocation); a
+  third-party OIDC client library (a larger surface for rules this small).
+
+### D148. Mapping a login to a user, and adopting the existing one
+
+- **Choices.** A login resolves, in order: a known `(issuer, subject)` identity; a pending adoption link (`cafi-server auth adopt
+  --user U --email|--sub`, consumed once; the e-mail counts only if `email_verified` or `trust_email`); the optional bootstrap
+  `link_by_email` (verified e-mail, logged); else a new user (`jit`) or a refusal (`pre_provisioned_only`). `login_groups` gates
+  every login and every revalidation; a disabled user is refused and loses their sessions. The username is made unique at creation
+  and then **frozen**; the display name and e-mail follow the provider. Access tokens presented as bearers need the scope
+  `cafi:api` and an accepted audience, and the user they resolve to is re-resolved every 5 minutes.
+- **Why.** An e-mail is not an identity unless the provider says it is verified; the owner of the sources must be reachable
+  without editing the database; a changing username would rewrite history in logs and URLs.
+
+### D149. Until grants exist, a signed-in user has the rights of a web token
+
+- **Choices.** I1 gives sessions and provider tokens the legacy scope `admin` on the user's own rows (what `webtoken create`
+  does today); a user with no source sees nothing. The access rules (`authz.Scope`, grants, deny holes) are the next milestone and
+  replace this; single-user deployments without `[auth.oidc]` are unchanged.
+- **Why.** The identity layer can be reviewed and shipped on its own; the rights model touches every data function and deserves
+  its own review.
+
+### D150. Open questions of specs 09–11: the defaults are taken, **provisional pending Vincent**
+
+- **Choices** (each can be reversed with a migration of policy, not of data):
+  1. The partner **cannot see hidden subtrees at all**, and the totals shown to them are adjusted (no hint that something is hidden).
+  2. Tidy plans are **household-owned**, with per-operation attribution (who proposed, who reviewed).
+  3. **No auto-accept** in triage: every decision is a user action, however bulk.
+  4. Paperless in v1: **send the file and accept a rejected duplicate** (no pre-check, no custom matching).
+- **Why.** These are the specs' proposed defaults, the least permissive or the simplest; Vincent has not answered yet, so they are
+  recorded as provisional and nothing built so far depends on the other choice.

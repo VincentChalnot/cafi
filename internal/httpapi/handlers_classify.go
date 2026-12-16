@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"github.com/VincentChalnot/cafi/internal/authn"
 	"math"
 	"net/http"
 	"sort"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/VincentChalnot/cafi/internal/classify"
 	"github.com/VincentChalnot/cafi/internal/db"
-	"github.com/VincentChalnot/cafi/internal/webauth"
 )
 
 // The review API (specs 02, C8): the decisions the classification took, the
@@ -23,7 +23,7 @@ import (
 // ScopeAdmin may change things; any valid web token may read.
 const ScopeAdmin = "admin"
 
-func requireAdmin(p *webauth.Principal) *apiError {
+func requireAdmin(p *authn.Principal) *apiError {
 	if p.Scope != ScopeAdmin {
 		return errf(http.StatusForbidden, CodeForbidden, "this token cannot change anything: it needs the admin scope").with("scope", p.Scope)
 	}
@@ -115,7 +115,7 @@ type queueDTO struct {
 }
 
 // GET /api/v1/folders/{id}/classification
-func (s *Server) folderClassification(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) folderClassification(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
@@ -173,7 +173,7 @@ type correctionBody struct {
 }
 
 // POST /api/v1/folders/{id}/classification: a human decision.
-func (s *Server) correctFolder(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) correctFolder(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if e := requireAdmin(p); e != nil {
 		return e
 	}
@@ -197,7 +197,7 @@ func (s *Server) correctFolder(w http.ResponseWriter, r *http.Request, p *webaut
 }
 
 // POST /api/v1/folders/{id}/classification/validate: confirm the verdict.
-func (s *Server) validateFolder(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) validateFolder(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if e := requireAdmin(p); e != nil {
 		return e
 	}
@@ -241,7 +241,7 @@ func curatorError(err error) *apiError {
 }
 
 // POST /api/v1/folders/{id}/classification/prioritize
-func (s *Server) prioritizeFolder(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) prioritizeFolder(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if e := requireAdmin(p); e != nil {
 		return e
 	}
@@ -275,7 +275,7 @@ func (s *Server) prioritizeFolder(w http.ResponseWriter, r *http.Request, p *web
 }
 
 // GET /api/v1/classification/review
-func (s *Server) classificationReview(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) classificationReview(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	q := newQuery(r, "source", "path", "filter", "kind", "max_confidence", "limit", "offset")
 	filter := q.enum("filter", db.ReviewAll, db.ReviewAll, db.ReviewUnclassified, db.ReviewLowConfidence, db.ReviewDisagreement, db.ReviewNeedsReview, db.ReviewCandidates)
 	kind := q.enum("kind", "", db.KindProject, db.KindBlock, db.KindMixed, db.KindUnknown)
@@ -333,7 +333,7 @@ type categoryDTO struct {
 }
 
 // GET /api/v1/taxonomy
-func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
@@ -373,7 +373,7 @@ func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *webauth.Pri
 }
 
 // POST /api/v1/taxonomy/consolidate
-func (s *Server) taxonomyConsolidate(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) taxonomyConsolidate(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if e := requireAdmin(p); e != nil {
 		return e
 	}
@@ -407,7 +407,7 @@ func taxonomyError(err error) *apiError {
 }
 
 // PATCH /api/v1/taxonomy/categories/{id}: rename, validate, reject.
-func (s *Server) patchCategory(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) patchCategory(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if e := requireAdmin(p); e != nil {
 		return e
 	}
@@ -451,7 +451,7 @@ func (s *Server) patchCategory(w http.ResponseWriter, r *http.Request, p *webaut
 }
 
 // POST /api/v1/taxonomy/categories/{id}/merge
-func (s *Server) mergeCategory(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) mergeCategory(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if e := requireAdmin(p); e != nil {
 		return e
 	}
@@ -476,7 +476,7 @@ func (s *Server) mergeCategory(w http.ResponseWriter, r *http.Request, p *webaut
 }
 
 // POST /api/v1/taxonomy/labels/move
-func (s *Server) moveLabel(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) moveLabel(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if e := requireAdmin(p); e != nil {
 		return e
 	}

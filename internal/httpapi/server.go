@@ -6,6 +6,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"github.com/VincentChalnot/cafi/internal/authn"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -43,7 +44,9 @@ func (s *Server) capabilities() []string {
 type Config struct {
 	DB       *db.DB
 	Verifier *webauth.Verifier
-	Logger   *slog.Logger
+	// Auth is the OIDC service (spec 11); nil or disabled: web tokens only, as before.
+	Auth   *authn.Service
+	Logger *slog.Logger
 	// CORSOrigins is the explicit allowlist of browser origins.
 	CORSOrigins []string
 	// Markers is the project marker table, to describe a folder's markers; the
@@ -167,7 +170,7 @@ type reqInfo struct {
 
 type route struct {
 	pattern string
-	h       func(http.ResponseWriter, *http.Request, *webauth.Principal) *apiError
+	h       func(http.ResponseWriter, *http.Request, *authn.Principal) *apiError
 	plain   http.HandlerFunc
 }
 
@@ -201,6 +204,7 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/v1/taxonomy/labels/move", h: s.moveLabel},
 		{pattern: "GET /api/v1/dashboard", h: s.dashboard},
 	}
+	routes = append(routes, s.authRoutes()...)
 	return append(routes, s.duplicateRoutes()...)
 }
 
@@ -230,25 +234,80 @@ func (s *Server) Handler() http.Handler {
 	return s.recoverer(s.accessLog(s.cors(mux)))
 }
 
-// authenticated checks the bearer token, applies the rate limit and calls h.
-func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, *webauth.Principal) *apiError) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		const prefix = "Bearer "
-		if !strings.HasPrefix(auth, prefix) || strings.TrimSpace(auth[len(prefix):]) == "" {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="cafi"`)
-			writeAPIError(w, errf(http.StatusUnauthorized, CodeMissingToken, "an Authorization: Bearer <token> header is required"))
-			return
+// authenticate resolves the principal of a request: an IdP access token or a web
+// token in the Authorization header, else the session cookie. On failure it has
+// written the response.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) *authn.Principal {
+	auth := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	oidc := s.cfg.Auth.Enabled()
+	if strings.HasPrefix(auth, prefix) && strings.TrimSpace(auth[len(prefix):]) != "" {
+		raw := strings.TrimSpace(auth[len(prefix):])
+		if oidc && authn.PeekIssuer(raw) == s.cfg.Auth.St.OIDC.Issuer {
+			p, err := s.cfg.Auth.VerifyBearer(r.Context(), raw)
+			if err != nil {
+				if errors.Is(err, authn.ErrProviderUnavailable) {
+					writeAPIError(w, errf(http.StatusServiceUnavailable, CodeAuthUnavailable, "the identity provider is unavailable"))
+					return nil
+				}
+				if class := authn.ClassOf(err); class != "" {
+					s.log.Warn("bearer token rejected", "class", class)
+					w.Header().Set("WWW-Authenticate", `Bearer realm="cafi", error="invalid_token"`)
+					writeAPIError(w, errf(http.StatusUnauthorized, CodeInvalidToken, "invalid token"))
+					return nil
+				}
+				s.log.Error("verifying an identity provider token", "err", err)
+				writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+				return nil
+			}
+			return p
 		}
-		p, err := s.cfg.Verifier.Verify(r.Context(), strings.TrimSpace(auth[len(prefix):]))
+		wp, err := s.cfg.Verifier.Verify(r.Context(), raw)
 		if err != nil {
 			if errors.Is(err, webauth.ErrUnauthorized) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="cafi", error="invalid_token"`)
 				writeAPIError(w, errf(http.StatusUnauthorized, CodeInvalidToken, err.Error()))
-				return
+				return nil
 			}
 			s.log.Error("verifying token", "err", err)
 			writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+			return nil
+		}
+		return &authn.Principal{UserID: wp.UserID, OrgID: 1, Username: wp.Username, Scope: wp.Scope, Via: "web_token", Name: "",
+			JTI: wp.JTI, TokenID: wp.TokenID, ExpiresAt: wp.ExpiresAt}
+	}
+	if oidc {
+		if c, err := r.Cookie(s.cfg.Auth.SessionCookieName()); err == nil && c.Value != "" {
+			p, err := s.cfg.Auth.FromSession(r.Context(), c.Value)
+			switch {
+			case errors.Is(err, authn.ErrUnauthenticated):
+				http.SetCookie(w, s.cfg.Auth.SessionCookie("", -1))
+				writeAPIError(w, errf(http.StatusUnauthorized, CodeInvalidToken, "the session ended: sign in again"))
+				return nil
+			case err != nil:
+				s.log.Error("resolving a session", "err", err)
+				writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+				return nil
+			}
+			if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+				if err := s.cfg.Auth.CheckCSRF(c.Value, r); err != nil {
+					writeAPIError(w, errf(http.StatusForbidden, CodeForbidden, "request refused: "+err.Error()))
+					return nil
+				}
+			}
+			return p
+		}
+	}
+	w.Header().Set("WWW-Authenticate", `Bearer realm="cafi"`)
+	writeAPIError(w, errf(http.StatusUnauthorized, CodeMissingToken, "an Authorization: Bearer <token> header or a session is required"))
+	return nil
+}
+
+// authenticated resolves the caller, applies the rate limit and calls h.
+func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, *authn.Principal) *apiError) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p := s.authenticate(w, r)
+		if p == nil {
 			return
 		}
 		if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
@@ -416,7 +475,7 @@ func (s *Server) duplicateRoutes() []route {
 	api := &dupapi.Server{}
 	var out []route
 	for _, rt := range api.Routes() {
-		out = append(out, route{pattern: rt.Pattern, h: func(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+		out = append(out, route{pattern: rt.Pattern, h: func(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 			// The store is built per request: Routes() is also called with no database (OpenAPI test).
 			(&dupapi.Server{Store: &duplicates.Store{Pool: s.cfg.DB.Pool}}).ServeRoute(rt.Pattern, w, r, p.UserID)
 			return nil
