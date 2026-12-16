@@ -4,12 +4,16 @@
   import Setup from './lib/Setup.svelte';
   import Tree from './lib/Tree.svelte';
   import Projects from './lib/Projects.svelte';
+  import Review from './lib/Review.svelte';
+  import Taxonomy from './lib/Taxonomy.svelte';
+  import Dashboard from './lib/Dashboard.svelte';
 
   onMount(() => app.init());
 
   const source = $derived(app.route.params.get('source') ?? app.sources[0]?.code ?? '');
   const path = $derived(app.route.params.get('path') ?? '');
   const projectsEnabled = $derived(app.has('projects'));
+  const classification = $derived(app.has('classification'));
 </script>
 
 {#if !app.ready}
@@ -23,6 +27,11 @@
       <a href="#/tree?source={encodeURIComponent(source)}" class:active={app.route.view === 'tree'}>Tree</a>
       {#if projectsEnabled}
         <a href="#/projects" class:active={app.route.view === 'projects'}>Projects</a>
+      {/if}
+      {#if classification}
+        <a href="#/review" class:active={app.route.view === 'review'}>Review</a>
+        <a href="#/taxonomy" class:active={app.route.view === 'taxonomy'}>Themes</a>
+        <a href="#/dashboard" class:active={app.route.view === 'dashboard'}>Progress</a>
       {/if}
     </nav>
     {#if app.route.view === 'tree'}
@@ -43,6 +52,12 @@
       <p>No source yet: run a scan first.</p>
     {:else if app.route.view === 'projects' && projectsEnabled}
       <Projects />
+    {:else if app.route.view === 'review' && classification}
+      <Review />
+    {:else if app.route.view === 'taxonomy' && classification}
+      <Taxonomy />
+    {:else if app.route.view === 'dashboard' && classification}
+      <Dashboard />
     {:else}
       <Tree {source} {path} />
     {/if}

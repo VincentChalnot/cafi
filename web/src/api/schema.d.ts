@@ -442,6 +442,563 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/folders/{id}/classification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The decision on a folder, its history, the coherence score computed next to it and its place in the queue */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Classification detail */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ClassificationDetail"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        /**
+         * Record a human decision on a folder (a correction)
+         * @description It wins over every other decision, is never sent to the model again, and becomes a few-shot example for similar folders.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["Correction"];
+                };
+            };
+            responses: {
+                /** @description The decision recorded */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Decision"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/folders/{id}/classification/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm the current verdict (model or marker) as a human decision */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        note?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The decision recorded */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Decision"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                /** @description `nothing_to_validate`: no verdict yet, an unusable one, or already a human decision */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/folders/{id}/classification/prioritize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue a subtree for classification and put it ahead of the rest
+         * @description The folders below the given one are classified first (bottom-up), then it. Folders already decided are queued again only with `force`.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /**
+                         * @description Lower goes first; the rest of the queue is at 100
+                         * @default 10
+                         */
+                        priority?: number;
+                        /** @default false */
+                        force?: boolean;
+                    };
+                };
+            };
+            responses: {
+                /** @description What was queued */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: int64 */
+                            queued: number;
+                            /** Format: int64 */
+                            prioritized: number;
+                            priority: number;
+                        };
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/folders/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The structure under a folder as Markdown (statistics, decisions, reasons; no file names, no content) */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Levels below the folder */
+                    depth?: number;
+                    reasons?: "true" | "false";
+                };
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description A Markdown document (cut at 3 000 folders */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/markdown": string;
+                    };
+                };
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/classification/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Folders to review, by filter
+         * @description Folders worth a verdict (they hold files and are not inside a project). Human-decided folders are in `all` only.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    source?: string;
+                    /** @description This folder and below */
+                    path?: string;
+                    filter?: "all" | "unclassified" | "low_confidence" | "disagreement" | "needs_review" | "candidates";
+                    kind?: "project" | "thematic_block" | "mixed" | "unknown";
+                    /** @description For `low_confidence`: verdicts under this confidence */
+                    max_confidence?: number;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description A page */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReviewList"];
+                    };
+                };
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/taxonomy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Theme categories with their synonyms, the labels in use that belong to none, and the vocabulary offered to the model */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The taxonomy */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Taxonomy"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/taxonomy/consolidate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Group the theme labels in use into pending categories by the meaning of their embeddings */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description What changed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            labels: number;
+                            attached: number;
+                            new_categories: number;
+                            unchanged: number;
+                        };
+                    };
+                };
+                403: components["responses"]["Error"];
+                /** @description `mode_unavailable`: no embedding service is configured */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description `embedder_unavailable` */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/taxonomy/categories/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Rename a category and/or validate or reject it
+         * @description Only validated categories are offered to the model as the vocabulary to reuse.
+         */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: number;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        canonical?: string;
+                        /** @enum {string} */
+                        status?: "pending" | "validated" | "rejected";
+                    };
+                };
+            };
+            responses: {
+                /** @description Done */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        trace?: never;
+    };
+    "/api/v1/taxonomy/categories/{id}/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Merge a category into another (its labels move there, pinned) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: number;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        into: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Done */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/taxonomy/labels/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Put a theme label in a category, or in none (the label is pinned there) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        label: string;
+                        category_id?: number | null;
+                    };
+                };
+            };
+            responses: {
+                /** @description Done */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dashboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Progress of the pipeline (inventoried, extracted, embedded, classified), the queues and the state of the model endpoint */
+        get: {
+            parameters: {
+                query?: {
+                    source?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The dashboard */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Dashboard"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stats": {
         parameters: {
             query?: never;
@@ -669,6 +1226,7 @@ export interface components {
             /** @description Project markers directly inside */
             markers: components["schemas"]["Marker"][];
             project: components["schemas"]["Project"];
+            classification: components["schemas"]["Classification"];
             /** @description The source changed since these statistics were computed */
             stale: boolean;
             /** Format: date-time */
@@ -698,6 +1256,209 @@ export interface components {
             /** @description Detected from weak markers only; to be settled by the LLM */
             needs_review: boolean;
         } | null;
+        /** @description The effective decision on a folder (a human one beats any other, otherwise the latest); null when the folder has not been classified */
+        Classification: {
+            /**
+             * @description `unknown`: the model gave no usable answer; to review
+             * @enum {string}
+             */
+            kind: "project" | "thematic_block" | "mixed" | "unknown";
+            /** @description In French; empty for mixed */
+            theme: string;
+            confidence: number;
+            /** @enum {string} */
+            source: "marker" | "llm" | "human";
+            needs_review: boolean;
+            /** Format: date-time */
+            decided_at: string;
+            /** @description Coherence score computed without the model */
+            score: number | null;
+            /** @description The score says thematic_block */
+            candidate: boolean;
+            /** @enum {string|null} */
+            disagreement: "candidate_vs_llm" | "low_vs_block" | null;
+        } | null;
+        Decision: {
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            node_type: "folder" | "file";
+            path: string;
+            /** @enum {string} */
+            kind: "project" | "thematic_block" | "mixed" | "file" | "unknown";
+            theme: string;
+            confidence: number;
+            reasons: string[];
+            /** @enum {string} */
+            source: "marker" | "llm" | "human";
+            needs_review: boolean;
+            prompt_version: string;
+            model: string;
+            note: string;
+            /** Format: date-time */
+            created_at: string;
+            summary_version: number;
+        };
+        Correction: {
+            /** @enum {string} */
+            kind: "project" | "thematic_block" | "mixed";
+            /** @description Required unless mixed */
+            theme?: string;
+            note?: string;
+        };
+        Coherence: {
+            score: number;
+            theme_share: number | null;
+            date_score: number | null;
+            prefix_score: number | null;
+            children_decided: number;
+            candidate: boolean;
+            same_theme_children: boolean;
+            /** @enum {string|null} */
+            disagreement: "candidate_vs_llm" | "low_vs_block" | null;
+            /** Format: date-time */
+            computed_at: string;
+        } | null;
+        ClassificationDetail: {
+            /** Format: int64 */
+            folder_id: number;
+            current: components["schemas"]["Decision"] | null;
+            /** @description Every decision on the folder */
+            history: components["schemas"]["Decision"][];
+            coherence: components["schemas"]["Coherence"];
+            queue: {
+                /** @enum {string} */
+                status: "pending" | "processing" | "done" | "skipped" | "failed";
+                attempts: number;
+                priority: number;
+                /** Format: date-time */
+                available_after: string;
+                last_error: string | null;
+            } | null;
+            /** @description Decisions on the files of a mixed folder (first 200) */
+            files: components["schemas"]["Decision"][];
+        };
+        ReviewList: {
+            /** Format: int64 */
+            total: number;
+            filter: string;
+            max_confidence: number;
+            /** @description Folders per filter in the same scope (all, unclassified, low_confidence, disagreement, needs_review, candidates) */
+            counts: {
+                [key: string]: number;
+            };
+            folders: components["schemas"]["Folder"][];
+        };
+        TaxonomyLabel: {
+            /** @description Normalised (case and accents folded) */
+            label: string;
+            display: string;
+            /**
+             * Format: int64
+             * @description Folders carrying the label
+             */
+            uses: number;
+            /** @description A human put it there; consolidation leaves it */
+            pinned: boolean;
+            similarity: number | null;
+        };
+        TaxonomyCategory: {
+            id: number;
+            canonical: string;
+            /** @enum {string} */
+            status: "pending" | "validated" | "rejected";
+            /** Format: int64 */
+            uses: number;
+            labels: components["schemas"]["TaxonomyLabel"][];
+        };
+        Taxonomy: {
+            categories: components["schemas"]["TaxonomyCategory"][];
+            unassigned: components["schemas"]["TaxonomyLabel"][];
+            /** @description The validated categories offered to the model */
+            vocabulary: string[];
+            can_consolidate: boolean;
+        };
+        Dashboard: {
+            source: string;
+            inventory: {
+                /** Format: int64 */
+                paths: number;
+                /** Format: int64 */
+                blobs: number;
+                /** Format: int64 */
+                total_bytes: number;
+                /** Format: int64 */
+                folders: number;
+                folders_stale_sources: number;
+            };
+            extraction: {
+                /** Format: int64 */
+                blobs_with_content: number;
+                /** Format: int64 */
+                blobs: number;
+                queue: {
+                    [key: string]: number;
+                };
+            };
+            embedding: {
+                enabled: boolean;
+                model?: string;
+                /** Format: int64 */
+                vectors?: number;
+                queue?: {
+                    [key: string]: number;
+                };
+            };
+            classification: {
+                /**
+                 * Format: int64
+                 * @description Folders worth a verdict (they hold files
+                 */
+                eligible: number;
+                /** Format: int64 */
+                decided: number;
+                /** Format: int64 */
+                unclassified: number;
+                by_kind: {
+                    [key: string]: number;
+                };
+                by_source: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                needs_review: number;
+                /** Format: int64 */
+                candidates: number;
+                /** Format: int64 */
+                disagreements: number;
+                /** Format: int64 */
+                file_decisions: number;
+                /** @description Decisions per prompt version */
+                prompts: {
+                    [key: string]: number;
+                };
+                queue: {
+                    [key: string]: number;
+                };
+            };
+            llm: {
+                configured: boolean;
+                /**
+                 * @description As the last worker saw it
+                 * @enum {string}
+                 */
+                state: "up" | "down" | "unknown";
+                /** Format: date-time */
+                since?: string;
+                /** Format: date-time */
+                seen_at?: string;
+                /** Format: date-time */
+                last_ok_at?: string | null;
+                last_error?: string | null;
+                model?: string | null;
+                endpoint?: string | null;
+            };
+        };
         ProjectList: {
             /** Format: int64 */
             total: number;

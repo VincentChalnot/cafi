@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -73,8 +74,13 @@ type Service struct {
 	// takes it back (default 1 hour: a mixed folder is many requests).
 	Lease time.Duration
 
-	builder  *Builder
-	metrics  Metrics
+	metrics Metrics
+	seen    struct {
+		sync.Mutex
+		known bool
+		up    bool
+		at    time.Time
+	}
 	instance string
 	wake     chan struct{}
 	wg       sync.WaitGroup

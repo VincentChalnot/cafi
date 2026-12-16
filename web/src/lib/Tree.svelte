@@ -5,6 +5,8 @@
   import { TreeNode } from './tree.svelte';
   import TreeRow from './TreeRow.svelte';
   import Badges from './Badges.svelte';
+  import ClassificationPanel from './ClassificationPanel.svelte';
+  import { KIND_LABEL } from './classification';
   import { formatCount, formatDate, formatSize } from './format';
 
   let { source, path }: { source: string; path: string } = $props();
@@ -53,6 +55,14 @@
 
 <div class="split">
   <section class="tree" aria-label="Folders">
+    {#if app.has('classification')}
+      <p class="legend" aria-label="Legend">
+        {#each ['project', 'thematic_block', 'mixed', 'unknown'] as k (k)}
+          <span class="cls {k} high"></span> {KIND_LABEL[k]}
+        {/each}
+        <span class="cls none"></span> not classified · fainter = less sure · ✓ yours · ! to review
+      </p>
+    {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if root}
       <ul>
@@ -92,6 +102,8 @@
           {/each}
         </ul>
       {/if}
+      {#if selected && app.has('classification')}<ClassificationPanel node={selected} />{/if}
+      <p><a href="#/review?source={encodeURIComponent(f.source)}&path={encodeURIComponent(f.path)}&filter=all">Review this subtree</a></p>
       {#if f.stale}<p class="note">The source changed since these statistics were computed.</p>{/if}
     {:else}
       <p>Select a folder.</p>

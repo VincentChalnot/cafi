@@ -1139,3 +1139,81 @@ examples are made for that).
 Operational data: the model is free of rate limits but the box is shared; at
 ~800 folders/hour a home of 20 000 folders is a day of GPU time, bottom-up and
 resumable.
+
+## C8 — Review UI
+
+### D91. Actions need the `admin` scope; `read` tokens exist
+
+Until C8 the API only read, and `admin` was the only scope. Actions (correct,
+validate, prioritise, taxonomy changes) require `admin` and answer `403
+forbidden` otherwise; reads accept any valid token. `webtoken create --scope
+admin|read` (default `admin`, as before). It is the minimum that makes "auth per
+spec 02" meaningful for writes: a token left in a shared browser can look, not
+change. Every action goes through the folder's owner check (`GetFolderByID` with
+the user id), so another user's folders answer 404. CORS now allows `PATCH`.
+
+### D92. The classification is part of every folder
+
+`Folder.classification` (kind, theme, confidence, source, needs_review,
+decided_at, coherence score/candidate/disagreement) comes from a lateral join on
+the decisions index plus the coherence row, in every folder query (tree
+children, search, projects, review lists): the tree is coloured without a second
+request per folder. The JSON confidence is rounded to 3 decimals (it is stored
+as a `real`). The detail endpoint carries the rest: reasons, prompt, model, the
+full history, the components of the score, the queue row, and the file decisions.
+
+### D93. Human actions are decisions, and need no model
+
+*Validate* inserts a human decision copying the current verdict (append-only
+history keeps the model's); *Correct* inserts one with the user's kind and
+theme; both feed the few-shot examples and stop the folder from being sent to the
+model again. `classify.Curator` (corrections, validation, prioritising, taxonomy)
+is separate from `Service` (the model), so the API works with no LLM configured
+and the CLI and API share the code. *Prioritise* queues the subtree (decided
+folders only with `force`) and sets its priority (default 10, the rest is 100),
+and wakes the workers of the process if there are any.
+
+### D94. Review lists
+
+Scope: folders worth a verdict (files, not inside a project). `unclassified` (no
+decision), `low_confidence` (a model or marker verdict under `max_confidence`,
+default 0.6), `disagreement` (score vs model), `needs_review`, `candidates` (the
+score says one theme, the verdict does not say thematic_block), `all`. A human
+decision settles a folder: it leaves every list but `all`. Counts of every filter
+come with the page so the tabs show them. Lowest confidence first for
+`low_confidence`, biggest first otherwise.
+
+### D95. The state of the model endpoint is data, not a probe
+
+The API process may not be the one working the queue (`classify run` is a CLI).
+Workers write `llm_state` (up/down, since when, last success, last error, model,
+endpoint without credentials) when the state changes or every 30 s; the
+dashboard reads it. The API never calls the model. "Unknown" means no worker ever
+ran; the dashboard says what it knows, with the time it was last seen.
+
+### D96. Export
+
+`GET /folders/{id}/export` is Markdown: one bullet per folder (nested by depth)
+with file count, size, date range, kind, theme, confidence and who decided, the
+flags (to review, score vs model), the reasons indented under it. **No file
+names and no content**, so it can be pasted into another tool or a chat without
+leaking either. Depth 4 by default (1–12), cut at 3 000 folders with a note. The
+UI saves it from a Blob, because the token travels in a header.
+
+### D97. Taxonomy actions
+
+`PATCH` a category: rename (a name already taken is `409 conflict`),
+validate/reject/reopen. Merging and moving a label pin the labels (consolidation
+leaves them). The taxonomy is the instance's, not per user (the instance has one
+owner); label use counts are over all decisions. Consolidation is synchronous in
+the request: a few hundred labels embed in well under a second once cached.
+
+### D98. Not done in C8
+
+- No browser end-to-end tests in CI (no browser in the pipeline): the API is
+  covered by Go tests on PostgreSQL, the helpers and routing by vitest; the screens were
+  exercised by hand once, against the real model (see the PR).
+- The tree does not dim folders that do not match a filter; the filters are
+  lists (Review) that link into the tree.
+- No live push: the dashboard polls every 5 s.
+- No bulk validation (validate-all-above-0.9): one folder at a time, on purpose.

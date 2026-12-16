@@ -248,3 +248,24 @@ names the paths.
   (skipped otherwise); the `[llm]` TOML lines default to "thinking off" for llama.cpp
   (`CAFI_EVAL_LLM_TOML` replaces them; `LLM_API_KEY` for a bearer token). It prints the
   confusion matrix, theme agreement, throughput and the unusable-answer rate.
+
+## Review API and screens (C8)
+
+- `internal/httpapi/review_test.go`, on PostgreSQL: the classification on every
+  folder and in the children listing (a human decision wins whatever comes later);
+  each review filter, `max_confidence`, kind and path scopes, counts and the
+  human-decided folders leaving the lists; the detail endpoint (history,
+  coherence, queue); validate (409 when nothing to validate, history stays
+  append-only), correct (invalid kinds/themes, unknown fields, unknown folder);
+  **a `read` token gets 403 on every action and records nothing, and 200 on every
+  read**; prioritise (subtree at the priority, the rest untouched, the next claim
+  inside the subtree, queueing what was not queued); taxonomy with the embedder
+  (consolidate, validate offers the vocabulary, rename/409/422/404, reject, move
+  a label and pin it, merge) and without it (422); the Markdown export (content
+  type, no file names, escaping, depth and reasons options); the dashboard
+  (numbers, per source, the endpoint state down then up).
+- The OpenAPI conformance test keeps the routes and `api/openapi.yaml` in step;
+  CI regenerates `web/src/api/schema.d.ts` and fails on a diff.
+- `web/`: vitest on the marker (colour by kind, shade by confidence, human is
+  certain, flags), the filters, the routes and the export file name;
+  `svelte-check` and the build.

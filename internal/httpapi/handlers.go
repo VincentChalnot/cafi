@@ -280,7 +280,7 @@ func (s *Server) toFolderDTO(f db.Folder) folderDTO {
 	return folderDTO{
 		Classification: toClassificationDTO(f.Class),
 		Project:        project,
-		ID:      f.ID, Source: f.SourceCode, Path: f.Path, Name: f.Name, ParentID: f.ParentID, Depth: f.Depth,
+		ID:             f.ID, Source: f.SourceCode, Path: f.Path, Name: f.Name, ParentID: f.ParentID, Depth: f.Depth,
 		FolderCount: f.FolderCount, DirectFileCount: f.DirectFileCount, FileCount: f.FileCount,
 		DirectSize: f.DirectSize, TotalSize: f.TotalSize, MimeTypes: mimes,
 		MinMtime: rfc3339Ptr(f.MinMtime), MaxMtime: rfc3339Ptr(f.MaxMtime), Markers: ms,

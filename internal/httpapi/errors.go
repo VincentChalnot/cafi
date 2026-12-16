@@ -8,25 +8,27 @@ import (
 // Error codes. They are a closed, documented enum (docs/api.md): clients must
 // tolerate codes added by a newer server.
 const (
-	CodeBadRequest       = "bad_request"            // 400 malformed request
-	CodeMissingToken     = "missing_token"          // 401
-	CodeInvalidToken     = "invalid_token"          // 401 bad, expired, revoked, or machine token
-	CodeForbidden        = "forbidden"              // 403
-	CodeNotFound         = "not_found"              // 404 unknown route
-	CodeSourceNotFound   = "source_not_found"       // 404
-	CodeFolderNotFound   = "folder_not_found"       // 404
-	CodeBlobNotFound     = "blob_not_found"         // 404
-	CodeMethodNotAllowed = "method_not_allowed"     // 405
-	CodeFoldersNotBuilt  = "folders_not_built"      // 409 statistics of the source are being computed
-	CodeInvalidQuery     = "invalid_query"          // 422
-	CodeUnknownSource    = "unknown_source"         // 422 a filter names a source that does not exist
-	CodeModeUnavailable  = "mode_unavailable"       // 422 search mode not advertised in capabilities
-	CodeWindowExceeded   = "result_window_exceeded" // 422
-	CodeRateLimited      = "rate_limited"           // 429
-	CodeInternal         = "internal"               // 500
-	CodeNotReady         = "not_ready"              // 503 /readyz
-	CodeEmbedderDown     = "embedder_unavailable"   // 503 the embedding service is not reachable (semantic search)
-	codeRequestTooLarge  = "request_too_large"      // 413
+	CodeBadRequest        = "bad_request"            // 400 malformed request
+	CodeMissingToken      = "missing_token"          // 401
+	CodeInvalidToken      = "invalid_token"          // 401 bad, expired, revoked, or machine token
+	CodeForbidden         = "forbidden"              // 403
+	CodeNotFound          = "not_found"              // 404 unknown route
+	CodeSourceNotFound    = "source_not_found"       // 404
+	CodeFolderNotFound    = "folder_not_found"       // 404
+	CodeBlobNotFound      = "blob_not_found"         // 404
+	CodeMethodNotAllowed  = "method_not_allowed"     // 405
+	CodeFoldersNotBuilt   = "folders_not_built"      // 409 statistics of the source are being computed
+	CodeNothingToValidate = "nothing_to_validate"    // 409 the folder has no model or marker verdict to confirm
+	CodeConflict          = "conflict"               // 409 the change conflicts with what exists
+	CodeInvalidQuery      = "invalid_query"          // 422
+	CodeUnknownSource     = "unknown_source"         // 422 a filter names a source that does not exist
+	CodeModeUnavailable   = "mode_unavailable"       // 422 search mode not advertised in capabilities
+	CodeWindowExceeded    = "result_window_exceeded" // 422
+	CodeRateLimited       = "rate_limited"           // 429
+	CodeInternal          = "internal"               // 500
+	CodeNotReady          = "not_ready"              // 503 /readyz
+	CodeEmbedderDown      = "embedder_unavailable"   // 503 the embedding service is not reachable (semantic search)
+	codeRequestTooLarge   = "request_too_large"      // 413
 )
 
 // apiError is an error with an HTTP status and a stable code.

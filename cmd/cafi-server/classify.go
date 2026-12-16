@@ -15,6 +15,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/embed"
 	"github.com/VincentChalnot/cafi/internal/fixtures"
+	"github.com/VincentChalnot/cafi/internal/httpapi"
 	"github.com/VincentChalnot/cafi/internal/llm"
 	"github.com/spf13/cobra"
 )
