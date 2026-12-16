@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,7 +21,8 @@ const hashBufSize = 1 << 20
 // HashFile computes the BLAKE3 of the full content and the MIME type sniffed
 // from the first 512 bytes (steps 3 and 4) with a single open and a single
 // pass over the file. The two results equal ComputeBLAKE3 and DetectMIME.
-func HashFile(path string) (blake3Hex, mime string, err error) {
+// Cancelling ctx abandons the read between two chunks, with ctx's error.
+func HashFile(ctx context.Context, path string) (blake3Hex, mime string, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", "", fmt.Errorf("opening file %s: %w", path, err)
@@ -43,6 +45,9 @@ func HashFile(path string) (blake3Hex, mime string, err error) {
 	if err == nil { // more than 512 bytes: hash the rest
 		buf := make([]byte, hashBufSize)
 		for {
+			if err := ctx.Err(); err != nil {
+				return "", "", err
+			}
 			m, rerr := f.Read(buf)
 			if m > 0 {
 				_, _ = hasher.Write(buf[:m])
@@ -110,7 +115,11 @@ func (p *Progress) Line() string {
 // A file that cannot be read is not an error of the scan: it is returned in
 // failed, and its state must be left as it is (see ProcessCandidates). p may
 // be nil.
-func ProcessCandidatesStream(root string, candidates []Candidate, workers int, p *Progress, emit func(Candidate)) (failed []Unreadable) {
+//
+// Cancelling ctx stops handing out files and abandons the reads in flight:
+// those are neither emitted nor reported as failed (they were not read, so
+// nothing is known about them); what was emitted before stays valid.
+func ProcessCandidatesStream(ctx context.Context, root string, candidates []Candidate, workers int, p *Progress, emit func(Candidate)) (failed []Unreadable) {
 	if workers < 1 {
 		workers = 1
 	}
@@ -133,15 +142,20 @@ func ProcessCandidatesStream(root string, candidates []Candidate, workers int, p
 					// The hash is already known: only the MIME type is missing.
 					c.MimeType, err = DetectMIME(abs)
 				} else {
-					c.Blake3, c.MimeType, err = HashFile(abs)
+					c.Blake3, c.MimeType, err = HashFile(ctx, abs)
 				}
 				results <- result{c, err}
 			}
 		}()
 	}
 	go func() {
+	feed:
 		for _, c := range candidates {
-			jobs <- c
+			select {
+			case jobs <- c:
+			case <-ctx.Done():
+				break feed
+			}
 		}
 		close(jobs)
 		wg.Wait()
@@ -149,6 +163,9 @@ func ProcessCandidatesStream(root string, candidates []Candidate, workers int, p
 	}()
 
 	for r := range results {
+		if ctx.Err() != nil && r.err != nil {
+			continue // abandoned mid-read, not unreadable
+		}
 		if r.err != nil {
 			failed = append(failed, Unreadable{Path: r.c.Path, Code: ErrCode(r.err)})
 			if p != nil {

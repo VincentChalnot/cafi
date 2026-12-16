@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -53,6 +54,9 @@ func runScheduled(ctx context.Context, next schedule, runNow bool, retry time.Du
 		}
 		start := now()
 		err := scan()
+		if errors.Is(err, errInterrupted) {
+			return err // a signal stopped it: the process is going away, no retry
+		}
 		due = next(start)
 		if err != nil {
 			log.Printf("Scan failed: %v", err)

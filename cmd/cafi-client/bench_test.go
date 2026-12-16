@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,7 +38,7 @@ func BenchmarkScan(b *testing.B) {
 				useMachine(b, state, addr, "tok")
 				runCLI(b, sourceAddCmd(), "home", root)
 				b.StartTimer()
-				if err := runScan(4, false, false, false, false); err != nil {
+				if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 					b.Fatal(err)
 				}
 				b.StopTimer()

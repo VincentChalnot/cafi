@@ -211,7 +211,7 @@ func contentAcceptance(t *testing.T, strategy int) {
 	}
 	t.Setenv("CAFI_IGNORE_FILE", ignore)
 	runCLI(t, sourceAddCmd(), "home", root)
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -442,7 +442,7 @@ func TestClientThatDoesNotPullIsNeverAsked(t *testing.T) {
 	old := pullOptions.MaxConcurrent
 	pullOptions.MaxConcurrent = 0
 	defer func() { pullOptions.MaxConcurrent = old }()
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 	counts, _ := stack.db.QueueCounts(context.Background())
@@ -464,7 +464,7 @@ func TestSessionPullBudgetWithTheRealClient(t *testing.T) {
 	stack := startContentStack(t, db.StrategyRemote, nil, cfg)
 	useMachine(t, filepath.Join(t.TempDir(), "cafi.db"), stack.addr, stack.token)
 	runCLI(t, sourceAddCmd(), "home", root)
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -476,7 +476,7 @@ func TestSessionPullBudgetWithTheRealClient(t *testing.T) {
 	if _, err := stack.svc.DrainLocal(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 	if counts, _ = stack.db.QueueCounts(ctx); counts[db.QueueStaged] != 3 || counts[db.QueueDone] < 3 {

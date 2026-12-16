@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -82,7 +83,7 @@ func TestScanUnreadableSubdirectoryAndFile(t *testing.T) {
 	}
 
 	// Verbose mode (debug level) names them.
-	out = captureOutput(t, func() { _ = runScan(1, false, false, true, false) })
+	out = captureOutput(t, func() { _ = runScan(context.Background(), scanOptions{Parallelism: 1, Verbose: true}) })
 	rec.take()
 	if !strings.Contains(out, "unreadable home:/Documents/Santé: EACCES") || !strings.Contains(out, "unreadable file home:/Notes/todo.txt: EACCES") {
 		t.Errorf("verbose output lacks the paths:\n%s", out)

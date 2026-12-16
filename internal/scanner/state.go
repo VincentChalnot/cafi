@@ -162,3 +162,31 @@ func (s *StateDB) Delete(sourceID, path string) error {
 	_, err := s.db.Exec(deleteSQL, sourceID, path)
 	return err
 }
+
+// DeleteAll removes the state of every source.
+func (s *StateDB) DeleteAll() error {
+	_, err := s.db.Exec(`DELETE FROM scan_state`)
+	return err
+}
+
+// DeleteScope removes the state rows of one source that are in scope: all of
+// them with no prefix, otherwise the rows at or below the prefixes only (whole
+// path elements, as InScope). The other rows are not touched.
+func (s *StateDB) DeleteScope(sourceID string, prefixes []string) error {
+	if len(prefixes) == 0 {
+		_, err := s.db.Exec(`DELETE FROM scan_state WHERE source_id = ?`, sourceID)
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	for _, p := range prefixes {
+		if _, err := tx.Exec(`DELETE FROM scan_state WHERE source_id = ? AND (path = ? OR substr(path, 1, ?) = ?)`,
+			sourceID, p, len(p)+1, p+"/"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

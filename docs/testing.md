@@ -126,6 +126,22 @@ reported deleted), and so is the state of a file that cannot be hashed.
 skipped as root). The scan logs aggregates only (counts per error code); `-v`
 names the paths.
 
+A **scoped scan** (`scan --source CODE --only PREFIX,...`) is pinned by
+`cmd/cafi-client/scoped_scan_test.go` (short suite, a recording fake server):
+a narrower re-scan sends no deletion and moves no state outside its scope, also
+with the "staged scan" ignore file (`/*` + `!/Dir`) that caused the incident
+behind it; inside the scope changes and deletions are sent and a newly ignored
+path counts as removed; prefixes are whole path elements; the empty-source guard
+holds per prefix (an emptied or missing sub-tree with indexed files is refused,
+`--allow-empty` overrides), as do the missing-root guard (D9) and the unreadable
+directory shield (D11); `--reset-state` is limited to the scope. The same file
+checks that a scan stopped by a signal (the server stops reading, the client is
+cancelled halfway through 3000 files) returns the interruption, sends no
+deletion it did not get to, keeps the state of what it did send marked as sent,
+and that the next scan sends the rest and the deletions.
+`internal/scanner/scope_test.go` covers the walk, the prefix rules and
+cancellation.
+
 ## Folders, the HTTP API and the oracle
 
 - `internal/db/folders_test.go`: statistics of a hand-made tree (recursive and

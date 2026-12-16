@@ -160,6 +160,10 @@ func main() {
 	rootCmd.AddCommand(searchCmd())
 
 	if err := rootCmd.Execute(); err != nil {
+		var exit *exitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.code)
+		}
 		os.Exit(1)
 	}
 }
@@ -445,55 +449,177 @@ type sourceEntry struct {
 }
 
 func scanCmd() *cobra.Command {
-	var parallelism int
-	var dryRun bool
-	var resetState bool
-	var allowEmpty bool
-	var verbose bool
+	var opts scanOptions
 	var scheduleSpec string
 	var runNow bool
 	var retry time.Duration
 
 	cmd := &cobra.Command{
 		Use:   "scan",
-		Short: "Scan all configured sources and sync to server (once, or on a schedule)",
+		Short: "Scan all configured sources and sync to the server (once, or on a schedule)",
 		Long: `Scan all configured sources and sync what changed to the server.
 
 Only files whose size or mtime moved are read again; the server then puts the
 folders that changed, and their ancestors, back in the classification queue.
 
+--source CODE scans one source only. --only PREFIX[,PREFIX...] goes further: it walks
+only those sub-trees of the source (paths relative to its root, "Documents" or
+"Photos/2023") and only considers deletions inside them. The state of every other
+file is left exactly as it is and nothing is sent for it, so a narrower scan can
+follow a wider one without reporting the rest of the source as deleted. Inside the
+scope the usual rules hold: a file that is gone, or that the ignore file now
+excludes, is reported deleted, and a prefix that is empty or missing while files
+are indexed under it is refused unless --allow-empty is given.
+
 With --schedule the command keeps running and rescans on its own: "03:00" every
 night at that local time, "6h" every six hours. A failed scan is tried again
-after --retry. Run it under systemd, or a container with a restart policy.`,
+after --retry. Run it under systemd, or a container with a restart policy.
+
+SIGINT and SIGTERM stop a scan cleanly: hashing stops, the events already sent are
+acknowledged and the scan state is saved (a second signal quits at once). The exit
+status is 130 or 143, and the next scan carries on where this one stopped.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, stop, caught := scanContext(cmd.Context())
+			defer stop()
 			if scheduleSpec == "" {
-				return runScan(parallelism, dryRun, resetState, verbose, allowEmpty)
+				return interruptedExit(cmd, runScan(ctx, opts), caught)
 			}
 			next, err := parseSchedule(scheduleSpec)
 			if err != nil {
 				return err
 			}
-			if dryRun || resetState {
+			if opts.DryRun || opts.ResetState {
 				return fmt.Errorf("--schedule cannot be combined with --dry-run or --reset-state")
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			return runScheduled(ctx, next, runNow, retry, func() error {
-				return runScan(parallelism, false, false, verbose, allowEmpty)
-			}, time.Now, sleepCtx)
+			return interruptedExit(cmd, runScheduled(ctx, next, runNow, retry, func() error {
+				return runScan(ctx, opts)
+			}, time.Now, sleepCtx), caught)
 		},
 	}
 	cmd.Flags().StringVar(&scheduleSpec, "schedule", "", `Keep running and scan on a schedule: a time of day ("03:00", local) or an interval ("6h")`)
 	cmd.Flags().BoolVar(&runNow, "run-now", false, "With --schedule: scan at startup too, not only at the next slot")
 	cmd.Flags().DurationVar(&retry, "retry", 15*time.Minute, "With --schedule: wait this long before trying again after a failed scan")
-	cmd.Flags().IntVar(&parallelism, "parallelism", 4, "Number of concurrent file readers (hashing); raise it on a network filesystem")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Scan only, do not connect to server or modify state")
-	cmd.Flags().BoolVar(&resetState, "reset-state", false, "Clear scan_state before scanning")
-	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Display every path scanned")
+	cmd.Flags().IntVar(&opts.Parallelism, "parallelism", 4, "Number of concurrent file readers (hashing); raise it on a network filesystem")
+	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Scan only, do not connect to server or modify state")
+	cmd.Flags().BoolVar(&opts.ResetState, "reset-state", false, "Clear scan_state before scanning (only the --only sub-trees of the --source, when given)")
+	cmd.Flags().BoolVarP(&opts.Verbose, "verbose", "v", false, "Display every path scanned")
 	cmd.Flags().IntVar(&pullOptions.MaxConcurrent, "max-pulls", 2, "Transfers served at once when the server asks for file contents (remote sources); 0 never sends contents")
 	cmd.Flags().Uint64Var(&pullOptions.MaxBlobSize, "max-blob-size", 0, "Never send files larger than this many bytes when the server asks for them (0 = no limit)")
-	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a source that is now empty although files were indexed (otherwise it is refused: the volume is probably not mounted)")
+	cmd.Flags().BoolVar(&opts.AllowEmpty, "allow-empty", false, "Accept a source (or --only prefix) that is now empty although files were indexed (otherwise it is refused: the volume is probably not mounted)")
+	cmd.Flags().StringVar(&opts.Source, "source", "", "Scan this source only (by code)")
+	cmd.Flags().StringSliceVar(&opts.Only, "only", nil, "Walk only these sub-trees of the source, relative to its root (comma-separated or repeated); deletions are considered inside them only. Needs --source when several sources are configured")
 	return cmd
+}
+
+// scanOptions are the settings of one scan.
+type scanOptions struct {
+	Parallelism int
+	DryRun      bool
+	ResetState  bool
+	Verbose     bool
+	AllowEmpty  bool
+	// Source restricts the scan to one source, by code; Only to sub-trees of
+	// it (prefixes relative to the root of the source).
+	Source string
+	Only   []string
+}
+
+// selectSources applies --source and --only to the configured sources: the
+// sources to scan and the normalised prefixes (nil: whole sources).
+func selectSources(all []sourceEntry, opts scanOptions) ([]sourceEntry, []string, error) {
+	only, err := scanner.NormalizePrefixes(opts.Only)
+	if err != nil {
+		return nil, nil, fmt.Errorf("--only: %w", err)
+	}
+	sources := all
+	if opts.Source != "" {
+		sources = nil
+		for _, s := range all {
+			if s.Code == opts.Source {
+				sources = append(sources, s)
+			}
+		}
+		if len(sources) == 0 {
+			return nil, nil, fmt.Errorf("no source %q is configured here; run 'cafi-client source list'", opts.Source)
+		}
+	}
+	if len(only) > 0 && len(sources) != 1 {
+		return nil, nil, fmt.Errorf("--only is relative to the root of one source: give --source CODE (%d sources are configured)", len(all))
+	}
+	return sources, only, nil
+}
+
+// errInterrupted ends a scan stopped by SIGINT or SIGTERM once its state is
+// saved. The next scan carries on from there.
+var errInterrupted = errors.New("scan interrupted: the events already sent and the scan state are saved; run the scan again to carry on")
+
+// ackDrainTimeout is how long an interrupted scan waits for the server to
+// acknowledge what it already sent.
+var ackDrainTimeout = 5 * time.Second
+
+// exitError makes the process exit with a given status.
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
+
+// scanContext is cancelled by the first SIGINT or SIGTERM; a second one quits
+// at once. caught tells which signal came first.
+func scanContext(parent context.Context) (ctx context.Context, stop func(), caught func() os.Signal) {
+	ctx, cancel := context.WithCancel(parent)
+	ch := make(chan os.Signal, 2)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	var mu sync.Mutex
+	var first os.Signal
+	go func() {
+		select {
+		case sig := <-ch:
+			mu.Lock()
+			first = sig
+			mu.Unlock()
+			log.Printf("Received %s: stopping and saving the scan state (send it again to quit at once)", sig)
+			cancel()
+		case <-done:
+			return
+		}
+		select {
+		case sig := <-ch:
+			os.Exit(signalExitCode(sig))
+		case <-done:
+		}
+	}()
+	stop = func() {
+		signal.Stop(ch)
+		close(done)
+		cancel()
+	}
+	caught = func() os.Signal {
+		mu.Lock()
+		defer mu.Unlock()
+		return first
+	}
+	return ctx, stop, caught
+}
+
+func signalExitCode(sig os.Signal) int {
+	if sig == syscall.SIGTERM {
+		return 143
+	}
+	return 130
+}
+
+// interruptedExit turns errInterrupted into the conventional exit status of
+// the signal that caused it.
+func interruptedExit(cmd *cobra.Command, err error, caught func() os.Signal) error {
+	if errors.Is(err, errInterrupted) {
+		cmd.SilenceUsage = true
+		return &exitError{code: signalExitCode(caught()), err: err}
+	}
+	return err
 }
 
 func searchCmd() *cobra.Command {
@@ -508,7 +634,11 @@ func searchCmd() *cobra.Command {
 	return cmd
 }
 
-func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) error {
+func runScan(ctx context.Context, opts scanOptions) error {
+	parallelism, dryRun, verbose, allowEmpty := opts.Parallelism, opts.DryRun, opts.Verbose, opts.AllowEmpty
+	if ctx.Err() != nil {
+		return errInterrupted
+	}
 	clientDB, err := openClientDB()
 	if err != nil {
 		return err
@@ -545,11 +675,9 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 		return fmt.Errorf("no sources configured; run 'cafi-client source --help'")
 	}
 
-	// Reset state if requested
-	if resetState {
-		if _, err := clientDB.Exec(`DELETE FROM scan_state`); err != nil {
-			return fmt.Errorf("clearing scan_state: %w", err)
-		}
+	sources, only, err := selectSources(sources, opts)
+	if err != nil {
+		return err
 	}
 
 	// Load blocklist
@@ -570,6 +698,19 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 	}
 	defer stateDB.Close()
 
+	// Reset state if requested: all of it, or the scope of the scan.
+	if opts.ResetState {
+		var err error
+		if opts.Source == "" {
+			err = stateDB.DeleteAll()
+		} else {
+			err = stateDB.DeleteScope(sources[0].Code, only)
+		}
+		if err != nil {
+			return fmt.Errorf("clearing scan_state: %w", err)
+		}
+	}
+
 	var failed []string // sources left untouched because they could not be scanned safely
 	var unreadable unreadableTotals
 	start := time.Now()
@@ -583,10 +724,10 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 		}
 
 		md := metadata.Pairs("authorization", "Bearer "+token)
-		ctx := metadata.NewOutgoingContext(context.Background(), md)
+		streamCtx := metadata.NewOutgoingContext(context.Background(), md)
 
 		client := cafiv1.NewIndexerClient(conn)
-		stream, err := client.Sync(ctx)
+		stream, err := client.Sync(streamCtx)
 		if err != nil {
 			conn.Close()
 			return fmt.Errorf("opening sync stream: %w", err)
@@ -686,14 +827,23 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 		sem := make(chan struct{}, parallelism)
 		var wg sync.WaitGroup
 
+		cut := false // an interruption stopped the scan before its end
 		for _, src := range sources {
-			fmt.Printf("\nScanning source %q (%s)...\n", src.Code, src.Path)
+			if ctx.Err() != nil {
+				cut = true
+				break
+			}
+			fmt.Printf("\nScanning source %q (%s)%s...\n", src.Code, src.Path, scopeNote(only))
 
 			// The planner reads the state: make sure our own writes are in.
 			if err := writer.Flush(); err != nil {
 				return err
 			}
-			plan, err := planSource(src, gitIgnore, stateDB, verbose, allowEmpty)
+			plan, err := planSource(ctx, src, gitIgnore, stateDB, only, verbose, allowEmpty)
+			if ctx.Err() != nil {
+				cut = true
+				break
+			}
 			var skipped *skipError
 			if errors.As(err, &skipped) {
 				log.Print(skipped)
@@ -704,14 +854,13 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 			}
 			totalFiles += plan.files
 			totalCandidates += len(plan.candidates)
-			totalDeleted += len(plan.deleted)
 			deleted := plan.deleted
 
 			// Hash with `parallelism` concurrent readers; each file is persisted in the
 			// scan state (batched) and its event sent as soon as it is hashed, so an
 			// interrupted scan loses at most the files still in flight and a long
 			// scan makes visible progress on the server.
-			hashCandidates(src, plan, parallelism, verbose, func(c scanner.Candidate) {
+			hashCandidates(ctx, src, plan, parallelism, verbose, func(c scanner.Candidate) {
 				if c.Type != scanner.CandidatePendingRetry {
 					writer.Upsert(src.Code, c.Path, c.Blake3, c.Mtime, c.Size)
 				}
@@ -742,7 +891,16 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 			totalCandidates -= len(plan.unreadableFiles)
 			unreadable.add(plan)
 
+			// A deletion is sent, and its state row removed, only if it really
+			// went out: one that is interrupted or fails is found again by the
+			// next scan.
+			var sentMu sync.Mutex
+			var sentDeleted []string
 			for _, p := range deleted {
+				if ctx.Err() != nil {
+					cut = true
+					break
+				}
 				sem <- struct{}{}
 				wg.Add(1)
 				go func() {
@@ -762,49 +920,66 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 						if verbose {
 							log.Printf("  (delete was for %s)", p)
 						}
-					} else if verbose {
+						return
+					}
+					if verbose {
 						log.Printf("Sent: %v", clientMsg)
 					}
+					sentMu.Lock()
+					sentDeleted = append(sentDeleted, p)
+					sentMu.Unlock()
 				}()
 			}
 
 			wg.Wait()
+			totalDeleted += len(sentDeleted)
 
 			// Remove state entries for deleted files
-			for _, p := range deleted {
+			for _, p := range sentDeleted {
 				writer.Delete(src.Code, p)
+			}
+			if ctx.Err() != nil {
+				cut = true
+				break
 			}
 		}
 
-		// All sources processed, send EndOfQueue
-		endOfQueue := &cafiv1.ClientMessage{
-			Message: &cafiv1.ClientMessage_EndOfQueue{
-				EndOfQueue: &cafiv1.EndOfQueue{},
-			},
-		}
-		if err := stream.Send(endOfQueue); err != nil {
-			return fmt.Errorf("sending end of queue: %w", err)
-		}
-		if verbose {
-			log.Printf("Sent: %v", endOfQueue)
-		}
+		recvFinished := false
+		if !cut {
+			// All sources processed, send EndOfQueue
+			endOfQueue := &cafiv1.ClientMessage{
+				Message: &cafiv1.ClientMessage_EndOfQueue{
+					EndOfQueue: &cafiv1.EndOfQueue{},
+				},
+			}
+			if err := stream.Send(endOfQueue); err != nil {
+				return fmt.Errorf("sending end of queue: %w", err)
+			}
+			if verbose {
+				log.Printf("Sent: %v", endOfQueue)
+			}
 
-		// The stream stays open until the server sends Stop: it may ask for file
-		// contents first (remote sources). Silence in both directions for 30 s
-		// means the server is gone.
-		idle := time.NewTicker(time.Second)
-		defer idle.Stop()
-	waitStop:
-		for {
-			select {
-			case err := <-recvDone:
-				if err != nil && err != io.EOF {
-					log.Printf("Stream ended with error: %v", err)
-				}
-				break waitStop
-			case <-idle.C:
-				if time.Since(time.Unix(0, lastActivity.Load())) > 30*time.Second {
-					return fmt.Errorf("timeout waiting for ACKs")
+			// The stream stays open until the server sends Stop: it may ask for file
+			// contents first (remote sources). Silence in both directions for 30 s
+			// means the server is gone.
+			idle := time.NewTicker(time.Second)
+			defer idle.Stop()
+		waitStop:
+			for {
+				select {
+				case err := <-recvDone:
+					recvFinished = true
+					if err != nil && err != io.EOF {
+						log.Printf("Stream ended with error: %v", err)
+					}
+					break waitStop
+				case <-ctx.Done():
+					cut = true
+					break waitStop
+				case <-idle.C:
+					if time.Since(time.Unix(0, lastActivity.Load())) > 30*time.Second {
+						return fmt.Errorf("timeout waiting for ACKs")
+					}
 				}
 			}
 		}
@@ -812,6 +987,19 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 		pulls.wait()
 		if err := stream.CloseSend(); err != nil {
 			log.Printf("Closing the stream: %v", err)
+		}
+		if cut && !recvFinished {
+			// Interrupted: no EndOfQueue (the server ends the session on the
+			// closed stream); give it a moment to acknowledge what was sent, so
+			// those state rows are marked as sent.
+			fmt.Println("\nInterrupted: saving the scan state...")
+			select {
+			case err := <-recvDone:
+				if err != nil && err != io.EOF {
+					log.Printf("Stream ended with error: %v", err)
+				}
+			case <-time.After(ackDrainTimeout):
+			}
 		}
 
 		conn.Close()
@@ -828,15 +1016,21 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 		fmt.Printf("Send errors:  %d\n", sendErrs.Load())
 		unreadable.print()
 		fmt.Printf("Duration:     %.1fs\n", time.Since(start).Seconds())
+		if cut {
+			return errInterrupted
+		}
 		if len(failed) > 0 {
 			return fmt.Errorf("%d source(s) could not be scanned and were left untouched: %s", len(failed), strings.Join(failed, ", "))
 		}
 	} else {
 		// Dry run mode
 		for _, src := range sources {
-			fmt.Printf("\nScanning source %q (%s)...\n", src.Code, src.Path)
+			fmt.Printf("\nScanning source %q (%s)%s...\n", src.Code, src.Path, scopeNote(only))
 
-			plan, err := planSource(src, gitIgnore, stateDB, verbose, allowEmpty)
+			plan, err := planSource(ctx, src, gitIgnore, stateDB, only, verbose, allowEmpty)
+			if ctx.Err() != nil {
+				return errInterrupted
+			}
 			var skipped *skipError
 			if errors.As(err, &skipped) {
 				log.Print(skipped)
@@ -846,7 +1040,10 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 				return err
 			}
 			var hashed []scanner.Candidate
-			hashCandidates(src, plan, parallelism, verbose, func(c scanner.Candidate) { hashed = append(hashed, c) })
+			hashCandidates(ctx, src, plan, parallelism, verbose, func(c scanner.Candidate) { hashed = append(hashed, c) })
+			if ctx.Err() != nil {
+				return errInterrupted
+			}
 			sort.Slice(hashed, func(i, j int) bool { return hashed[i].Path < hashed[j].Path })
 			unreadable.add(plan)
 
@@ -894,9 +1091,16 @@ type sourcePlan struct {
 // of an unreadable sub-directory is left exactly as it was, and an unreadable
 // file keeps its previous state so the next scan tries again. Only aggregates
 // are logged; paths are printed in verbose mode.
-func planSource(src sourceEntry, gitIgnore *ignore.GitIgnore, stateDB *scanner.StateDB, verbose, allowEmpty bool) (*sourcePlan, error) {
-	walk, err := scanner.WalkDirectory(src.Code, src.Path, gitIgnore, verbose)
+//
+// With only (see scanner.NormalizePrefixes) the walk and the comparison are
+// restricted to those sub-trees: the state outside them is not even read into
+// the comparison, so nothing outside can be reported deleted.
+func planSource(ctx context.Context, src sourceEntry, gitIgnore *ignore.GitIgnore, stateDB *scanner.StateDB, only []string, verbose, allowEmpty bool) (*sourcePlan, error) {
+	walk, err := scanner.Walk(ctx, src.Code, src.Path, gitIgnore, verbose, only)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, &skipError{fmt.Sprintf("source %q: %v", src.Code, err)}
 	}
 	fmt.Printf("  Found %d files\n", len(walk.Files))
@@ -906,9 +1110,13 @@ func planSource(src sourceEntry, gitIgnore *ignore.GitIgnore, stateDB *scanner.S
 		return nil, fmt.Errorf("reading state for %s: %w", src.Code, err)
 	}
 
-	candidates, deleted := scanner.DetectChanges(walk.Files, stateEntries)
+	candidates, deleted := scanner.DetectChanges(walk.Files, scanner.ScopeState(stateEntries, only))
 	deleted, shielded := scanner.FilterDeleted(deleted, walk.Unreadable)
-	if err := guardEmptyScan(src.Code, len(walk.Files), len(deleted), allowEmpty); err != nil {
+	if len(only) == 0 {
+		if err := guardEmptyScan(src.Code, len(walk.Files), len(deleted), allowEmpty); err != nil {
+			return nil, &skipError{err.Error()}
+		}
+	} else if err := guardEmptyScope(src.Code, scanner.EmptiedPrefixes(only, walk.Files, deleted), allowEmpty); err != nil {
 		return nil, &skipError{err.Error()}
 	}
 	if verbose {
@@ -934,7 +1142,7 @@ const progressInterval = 30 * time.Second
 // (see scanner.ProcessCandidatesStream). The files that could not be read are
 // recorded in the plan, and logged as counts (paths only with -v). While it
 // runs, an aggregate progress line is printed every progressInterval.
-func hashCandidates(src sourceEntry, plan *sourcePlan, workers int, verbose bool, emit func(scanner.Candidate)) {
+func hashCandidates(ctx context.Context, src sourceEntry, plan *sourcePlan, workers int, verbose bool, emit func(scanner.Candidate)) {
 	if len(plan.candidates) == 0 {
 		return
 	}
@@ -955,7 +1163,7 @@ func hashCandidates(src sourceEntry, plan *sourcePlan, workers int, verbose bool
 			}
 		}
 	}()
-	plan.unreadableFiles = scanner.ProcessCandidatesStream(src.Path, plan.candidates, workers, progress, emit)
+	plan.unreadableFiles = scanner.ProcessCandidatesStream(ctx, src.Path, plan.candidates, workers, progress, emit)
 	close(done)
 	<-reported
 	fmt.Println("  " + progress.Line())
@@ -1001,4 +1209,27 @@ func guardEmptyScan(code string, files, wouldDelete int, allowEmpty bool) error 
 		return fmt.Errorf("source %q is empty but %d files are indexed: is its volume mounted at the registered path? refusing to mark them deleted (use --allow-empty to override)", code, wouldDelete)
 	}
 	return nil
+}
+
+// guardEmptyScope is the empty-source guard of a scoped scan, per prefix: a
+// sub-tree that walks to no file while files are indexed under it is almost
+// always one that is not mounted, not there, or that the ignore file now
+// excludes as a whole, not one the user emptied.
+func guardEmptyScope(code string, emptied []scanner.EmptiedPrefix, allowEmpty bool) error {
+	if len(emptied) == 0 || allowEmpty {
+		return nil
+	}
+	var parts []string
+	for _, e := range emptied {
+		parts = append(parts, fmt.Sprintf("%q (%d files indexed)", e.Prefix, e.Deleted))
+	}
+	return fmt.Errorf("source %q: nothing found under %s: is the volume mounted at the registered path, and is the prefix right? refusing to mark those files deleted (use --allow-empty to override)", code, strings.Join(parts, ", "))
+}
+
+// scopeNote names the scope of a scan in its output, "" for a whole source.
+func scopeNote(only []string) string {
+	if len(only) == 0 {
+		return ""
+	}
+	return " only " + strings.Join(only, ", ")
 }

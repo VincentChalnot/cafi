@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -32,7 +33,7 @@ func TestMigrationLock(t *testing.T) {
 	useMachine(t, stateA, addrA, "token-a")
 	runCLI(t, sourceAddCmd(), source, root)
 	// Concurrent senders on the stream (the default parallelism).
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatalf("first scan: %v", err)
 	}
 	events := recA.take()

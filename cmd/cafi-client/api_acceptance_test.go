@@ -190,7 +190,7 @@ func TestFolderTreeMatchesManifest(t *testing.T) {
 	}
 	t.Setenv("CAFI_IGNORE_FILE", ignore)
 	runCLI(t, sourceAddCmd(), "home", root)
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -209,7 +209,7 @@ func TestFolderTreeMatchesManifest(t *testing.T) {
 	if err := os.Chtimes(todo, later, later); err != nil {
 		t.Fatal(err)
 	}
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 	waitFreshAfterChange(t, api, m, "Notes", int64(len("a much longer todo list than before\n"))-m.File("Notes/todo.txt").Size)
