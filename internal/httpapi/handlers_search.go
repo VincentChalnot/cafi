@@ -21,7 +21,13 @@ var searchModes = []string{"auto", "filename", "content", "semantic", "hybrid"}
 
 // advertisedModes are the modes this server can run: the others are refused
 // with 422 rather than silently degraded (spec 02 §4.4).
-var advertisedModes = []string{"auto", "filename"}
+func (s *Server) advertisedModes() []string {
+	modes := []string{"auto", "filename", "content"}
+	if s.cfg.Embedder != nil {
+		modes = append(modes, "semantic", "hybrid")
+	}
+	return modes
+}
 
 var knownFacets = []string{"mime_type", "source", "mtime_year"}
 
@@ -85,9 +91,22 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *webauth.Princ
 	if !contains(searchModes, mode) {
 		return invalid("mode must be one of "+strings.Join(searchModes, ", "), "mode")
 	}
-	if !contains(advertisedModes, mode) {
+	if !contains(s.advertisedModes(), mode) {
 		return errf(http.StatusUnprocessableEntity, CodeModeUnavailable, fmt.Sprintf("search mode %q is not available on this server", mode)).
-			with("mode", mode).with("available", advertisedModes)
+			with("mode", mode).with("available", s.advertisedModes())
+	}
+	if mode == "auto" {
+		// The best the server can do: hybrid when it has embeddings, the
+		// filename search of before otherwise.
+		if s.cfg.Embedder != nil && strings.TrimSpace(req.Q) != "" {
+			mode = "hybrid"
+		} else {
+			mode = "filename"
+		}
+	}
+	fused := mode != "filename"
+	if fused && strings.TrimSpace(req.Q) == "" {
+		return invalid("q is required for the "+mode+" mode", "q")
 	}
 	limit, offset := 50, 0
 	if req.Limit != nil {
@@ -139,6 +158,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *webauth.Princ
 	}
 
 	start := s.now()
+	if fused {
+		return s.searchFused(w, r, p, req, mode, text, prefix, from, to, limit, offset, start)
+	}
 	res, err := s.cfg.DB.Search(r.Context(), p.UserID, db.SearchParams{
 		Q: text, Sources: req.Filters.Sources, MimePrefixes: req.Filters.MimePrefixes, PathPrefix: prefix,
 		SizeMin: req.Filters.Size.Min, SizeMax: req.Filters.Size.Max, MtimeFrom: from, MtimeTo: to,
@@ -153,18 +175,6 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *webauth.Princ
 		return internalErr(err)
 	}
 
-	type hitDTO struct {
-		Blake3     string        `json:"blake3"`
-		Size       int64         `json:"size"`
-		MimeType   *string       `json:"mime_type"`
-		Score      float64       `json:"score"`
-		MatchedOn  []string      `json:"matched_on"`
-		Paths      []blobPathDTO `json:"paths"`
-		PathCount  int           `json:"path_count"`
-		Highlights []string      `json:"highlights"`
-		Artifacts  []string      `json:"artifacts"`
-		HasContent bool          `json:"has_content"`
-	}
 	hits := make([]hitDTO, 0, len(res.Hits))
 	matched := []string{}
 	modeUsed := "browse"
@@ -178,7 +188,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *webauth.Princ
 		}
 		hits = append(hits, hitDTO{
 			Blake3: h.Blake3, Size: h.Size, MimeType: h.MimeType, Score: h.Score, MatchedOn: matched,
-			Paths: paths, PathCount: h.PathCount, Highlights: []string{}, Artifacts: []string{}, HasContent: h.HasContent,
+			Paths: paths, PathCount: h.PathCount, Highlights: []highlightDTO{}, Artifacts: []string{}, HasContent: h.HasContent,
 		})
 	}
 	facets := map[string][]countDTO{}
@@ -197,9 +207,112 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *webauth.Princ
 		"took_ms":            s.now().Sub(start).Milliseconds(),
 		"mode_used":          modeUsed,
 		"fuzzy":              res.Fuzzy,
+		"degraded":           []string{},
 		"results":            hits,
 		"facets":             facets,
 		"facets_approximate": res.FacetsApproximate,
+	})
+	return nil
+}
+
+type highlightDTO struct {
+	ProcessorCode string `json:"processor_code"`
+	BlockKind     string `json:"block_kind"`
+	BlockIndex    int    `json:"block_index"`
+	CharStart     int    `json:"char_start"`
+	CharEnd       int    `json:"char_end"`
+	Snippet       string `json:"snippet"`
+	// Arm is the retrieval path that surfaced the block: content or semantic.
+	Arm string `json:"arm"`
+}
+
+type hitDTO struct {
+	Blake3     string         `json:"blake3"`
+	Size       int64          `json:"size"`
+	MimeType   *string        `json:"mime_type"`
+	Score      float64        `json:"score"`
+	MatchedOn  []string       `json:"matched_on"`
+	Paths      []blobPathDTO  `json:"paths"`
+	PathCount  int            `json:"path_count"`
+	Highlights []highlightDTO `json:"highlights"`
+	Artifacts  []string       `json:"artifacts"`
+	HasContent bool           `json:"has_content"`
+}
+
+// searchFused answers the content, semantic and hybrid modes (spec 06).
+func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *webauth.Principal, req searchRequest, mode, text, prefix string, from, to *int64, limit, offset int, start time.Time) *apiError {
+	fp := db.FusedParams{
+		SearchParams: db.SearchParams{
+			Q: text, Sources: req.Filters.Sources, MimePrefixes: req.Filters.MimePrefixes, PathPrefix: prefix,
+			SizeMin: req.Filters.Size.Min, SizeMax: req.Filters.Size.Max, MtimeFrom: from, MtimeTo: to,
+			HasContent: req.Filters.HasContent, Facets: req.Facets, MaxPaths: 5, Limit: limit, Offset: offset, Timeout: s.cfg.SearchTimeout,
+		},
+	}
+	f := s.cfg.Fusion.withDefaults()
+	fp.K, fp.Weights = f.K, db.Weights{Filename: f.Filename, Content: f.Content, Semantic: f.Semantic, RRFK: f.RRFK}
+	var degraded []string
+	switch mode {
+	case "content":
+		fp.Arms = []string{db.ArmContent}
+	case "semantic":
+		fp.Arms = []string{db.ArmSemantic}
+	default:
+		fp.Arms = []string{db.ArmFilename, db.ArmContent, db.ArmSemantic}
+	}
+	if contains(fp.Arms, db.ArmSemantic) {
+		model := s.cfg.Embedder.ActiveModel()
+		vec, err := s.cfg.Embedder.QueryVector(r.Context(), text)
+		switch {
+		case err != nil && mode == "semantic":
+			return errf(http.StatusServiceUnavailable, CodeEmbedderDown, "the embedding service is not reachable: "+err.Error())
+		case err != nil:
+			// Hybrid degrades: the other arms still answer, and the response says so.
+			s.log.Warn("semantic arm unavailable", "error", err)
+			degraded = append(degraded, db.ArmSemantic)
+			fp.Arms = []string{db.ArmFilename, db.ArmContent}
+		default:
+			fp.QueryVec, fp.Model = vec, model
+		}
+	}
+	res, err := s.cfg.DB.SearchFused(r.Context(), p.UserID, fp)
+	var unknown *db.UnknownSourcesError
+	switch {
+	case errors.As(err, &unknown):
+		return errf(http.StatusUnprocessableEntity, CodeUnknownSource, "filters.sources names an unknown source").with("sources", unknown.Codes)
+	case err != nil:
+		return internalErr(err)
+	}
+	hits := make([]hitDTO, 0, len(res.Hits))
+	for _, h := range res.Hits {
+		paths := make([]blobPathDTO, 0, len(h.Paths))
+		for _, bp := range h.Paths {
+			paths = append(paths, pathDTO(bp))
+		}
+		hls := make([]highlightDTO, 0, len(h.Highlights))
+		for _, hl := range h.Highlights {
+			hls = append(hls, highlightDTO{ProcessorCode: hl.Processor, BlockKind: hl.Kind, BlockIndex: hl.Index, CharStart: hl.Start, CharEnd: hl.End, Snippet: hl.Snippet, Arm: hl.Arm})
+		}
+		hits = append(hits, hitDTO{Blake3: h.Blake3, Size: h.Size, MimeType: h.MimeType, Score: h.Score, MatchedOn: h.MatchedOn,
+			Paths: paths, PathCount: h.PathCount, Highlights: hls, Artifacts: []string{}, HasContent: h.HasContent})
+	}
+	facets := map[string][]countDTO{}
+	for _, name := range req.Facets {
+		facets[name] = []countDTO{}
+		for _, v := range res.Facets[name] {
+			facets[name] = append(facets[name], countDTO{Value: v.Value, Count: v.Count})
+		}
+	}
+	if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
+		info.results = len(hits)
+	}
+	if degraded == nil {
+		degraded = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total": res.Total, "total_is_estimate": res.TotalIsEstimate, "took_ms": s.now().Sub(start).Milliseconds(),
+		"mode_used": mode, "fuzzy": false, "degraded": degraded, "results": hits, "facets": facets,
+		// Facets of a fused search are computed over the fused candidates only.
+		"facets_approximate": len(req.Facets) > 0,
 	})
 	return nil
 }

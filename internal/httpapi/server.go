@@ -23,7 +23,17 @@ var Version = "dev"
 
 // Capabilities advertised by this server. The UI branches on this list, never
 // on the version. It grows as phases land (spec 02 §4.1).
-var Capabilities = []string{"search.filename", "folders", "projects"}
+var Capabilities = []string{"search.filename", "search.content", "folders", "projects"}
+
+// capabilities are those of this server: the semantic ones need an embedding
+// service.
+func (s *Server) capabilities() []string {
+	caps := append([]string(nil), Capabilities...)
+	if s.cfg.Embedder != nil {
+		caps = append(caps, "search.semantic", "search.hybrid")
+	}
+	return caps
+}
 
 // Config configures a Server.
 type Config struct {
@@ -42,8 +52,40 @@ type Config struct {
 	SearchTimeout time.Duration
 	// SlowQuery is the duration above which a search is logged, with its body.
 	SlowQuery time.Duration
+	// Embedder turns a query into a vector for semantic search; nil disables the
+	// semantic and hybrid modes. Weights and K tune the fusion (spec 06 §5.2).
+	Embedder QueryEmbedder
+	Fusion   Fusion
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
+}
+
+// QueryEmbedder is the embedding service as search sees it.
+type QueryEmbedder interface {
+	QueryVector(ctx context.Context, q string) ([]float32, error)
+	ActiveModel() *db.EmbedModel
+}
+
+// Fusion are the parameters of fused searches. Zero values take the defaults.
+type Fusion struct {
+	K                           int
+	RRFK                        int
+	Filename, Content, Semantic float64
+}
+
+func (f Fusion) withDefaults() Fusion {
+	if f.K == 0 {
+		f.K = 200
+	}
+	if f.RRFK == 0 {
+		f.RRFK = 60
+	}
+	for _, w := range []*float64{&f.Filename, &f.Content, &f.Semantic} {
+		if *w == 0 {
+			*w = 1
+		}
+	}
+	return f
 }
 
 // Server is the HTTP API.

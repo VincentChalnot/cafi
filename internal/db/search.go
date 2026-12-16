@@ -300,72 +300,8 @@ func (d *DB) searchOnce(ctx context.Context, userID int, p SearchParams, sourceI
 		return res, nil
 	}
 
-	hits := make(map[int64]*SearchHit, len(blobIDs))
-	brows, err := tx.Query(ctx, `SELECT id, blake3, size, mime_type FROM blobs WHERE id = ANY($1)`, blobIDs)
+	hits, err := hydrateHits(ctx, tx, blobIDs, bestPathIDs, scores, sourceIDs, p.MaxPaths)
 	if err != nil {
-		return nil, err
-	}
-	for brows.Next() {
-		var id int64
-		h := &SearchHit{}
-		if err := brows.Scan(&id, &h.Blake3, &h.Size, &h.MimeType); err != nil {
-			brows.Close()
-			return nil, err
-		}
-		h.Score = scores[id]
-		hits[id] = h
-	}
-	brows.Close()
-	if err := brows.Err(); err != nil {
-		return nil, err
-	}
-
-	maxPaths := p.MaxPaths
-	if maxPaths <= 0 {
-		maxPaths = 5
-	}
-	prows, err := tx.Query(ctx,
-		`SELECT blob_id, code, folder, filename, mtime, cnt FROM (
-		   SELECT fp.blob_id, s.code, fp.folder, fp.filename, fp.mtime,
-		          row_number() OVER (PARTITION BY fp.blob_id ORDER BY (fp.id = ANY($2)) DESC, fp.mtime DESC, fp.id) AS rn,
-		          count(*) OVER (PARTITION BY fp.blob_id) AS cnt
-		     FROM file_paths fp JOIN sources s ON s.id = fp.source_id
-		    WHERE fp.blob_id = ANY($1) AND fp.deleted_at IS NULL AND fp.source_id = ANY($3)) x
-		  WHERE rn <= $4 ORDER BY blob_id, rn`, blobIDs, bestPathIDs, sourceIDs, maxPaths)
-	if err != nil {
-		return nil, err
-	}
-	for prows.Next() {
-		var blobID int64
-		var bp BlobPath
-		var cnt int
-		if err := prows.Scan(&blobID, &bp.Source, &bp.Folder, &bp.Filename, &bp.Mtime, &cnt); err != nil {
-			prows.Close()
-			return nil, err
-		}
-		h := hits[blobID]
-		h.Paths = append(h.Paths, bp)
-		h.PathCount = cnt
-	}
-	prows.Close()
-	if err := prows.Err(); err != nil {
-		return nil, err
-	}
-
-	crows, err := tx.Query(ctx, `SELECT DISTINCT blob_id FROM blob_content WHERE blob_id = ANY($1)`, blobIDs)
-	if err != nil {
-		return nil, err
-	}
-	for crows.Next() {
-		var id int64
-		if err := crows.Scan(&id); err != nil {
-			crows.Close()
-			return nil, err
-		}
-		hits[id].HasContent = true
-	}
-	crows.Close()
-	if err := crows.Err(); err != nil {
 		return nil, err
 	}
 	for _, id := range blobIDs {
@@ -418,4 +354,78 @@ func facets(ctx context.Context, tx pgx.Tx, p SearchParams, sourceIDs []int, ter
 	}
 	res.FacetsApproximate = res.Total > FacetWindow
 	return rows.Err()
+}
+
+// hydrateHits loads the blobs, their best paths and whether they have content,
+// for the blobs of a result page. bestPathIDs (optional, parallel to blobIDs)
+// puts the path that matched first.
+func hydrateHits(ctx context.Context, tx pgx.Tx, blobIDs, bestPathIDs []int64, scores map[int64]float64, sourceIDs []int, maxPaths int) (map[int64]*SearchHit, error) {
+	hits := make(map[int64]*SearchHit, len(blobIDs))
+	brows, err := tx.Query(ctx, `SELECT id, blake3, size, mime_type FROM blobs WHERE id = ANY($1)`, blobIDs)
+	if err != nil {
+		return nil, err
+	}
+	for brows.Next() {
+		var id int64
+		h := &SearchHit{}
+		if err := brows.Scan(&id, &h.Blake3, &h.Size, &h.MimeType); err != nil {
+			brows.Close()
+			return nil, err
+		}
+		h.Score = scores[id]
+		hits[id] = h
+	}
+	brows.Close()
+	if err := brows.Err(); err != nil {
+		return nil, err
+	}
+
+	if maxPaths <= 0 {
+		maxPaths = 5
+	}
+	prows, err := tx.Query(ctx,
+		`SELECT blob_id, code, folder, filename, mtime, cnt FROM (
+		   SELECT fp.blob_id, s.code, fp.folder, fp.filename, fp.mtime,
+		          row_number() OVER (PARTITION BY fp.blob_id ORDER BY (fp.id = ANY($2)) DESC, fp.mtime DESC, fp.id) AS rn,
+		          count(*) OVER (PARTITION BY fp.blob_id) AS cnt
+		     FROM file_paths fp JOIN sources s ON s.id = fp.source_id
+		    WHERE fp.blob_id = ANY($1) AND fp.deleted_at IS NULL AND fp.source_id = ANY($3)) x
+		  WHERE rn <= $4 ORDER BY blob_id, rn`, blobIDs, bestPathIDs, sourceIDs, maxPaths)
+	if err != nil {
+		return nil, err
+	}
+	for prows.Next() {
+		var blobID int64
+		var bp BlobPath
+		var cnt int
+		if err := prows.Scan(&blobID, &bp.Source, &bp.Folder, &bp.Filename, &bp.Mtime, &cnt); err != nil {
+			prows.Close()
+			return nil, err
+		}
+		h := hits[blobID]
+		h.Paths = append(h.Paths, bp)
+		h.PathCount = cnt
+	}
+	prows.Close()
+	if err := prows.Err(); err != nil {
+		return nil, err
+	}
+
+	crows, err := tx.Query(ctx, `SELECT DISTINCT blob_id FROM blob_content WHERE blob_id = ANY($1)`, blobIDs)
+	if err != nil {
+		return nil, err
+	}
+	for crows.Next() {
+		var id int64
+		if err := crows.Scan(&id); err != nil {
+			crows.Close()
+			return nil, err
+		}
+		hits[id].HasContent = true
+	}
+	crows.Close()
+	if err := crows.Err(); err != nil {
+		return nil, err
+	}
+	return hits, nil
 }

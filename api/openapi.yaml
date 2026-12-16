@@ -143,8 +143,17 @@ paths:
   /api/v1/search:
     post:
       tags: [search]
-      summary: Search blobs by filename (or browse)
+      summary: Search blobs by filename, content or meaning (or browse)
       description: |
+        `filename` (the default without an embedding service) is described
+        below. `content` ranks blocks of extracted text with BM25; `semantic`
+        ranks chunks by the similarity of their vectors to the query's;
+        `hybrid` runs the filename, content and semantic arms with the same
+        filters and fuses their rankings with reciprocal rank fusion, so an
+        exact filename match keeps its first place. Each arm contributes at
+        most 200 candidates: `total` of a fused search is at most 600 and
+        `total_is_estimate` says when an arm was full.
+
         Results are blob-centric: a file present at several paths is returned
         once, with its best paths. `score` is comparable within one response
         only. Terms are ANDed; each may match the filename or the folder. When
@@ -157,6 +166,7 @@ paths:
         "200": { description: Results, content: { application/json: { schema: { $ref: "#/components/schemas/SearchResponse" } } } }
         "400": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/blobs/{blake3}:
     get:
       tags: [blobs]
@@ -312,7 +322,7 @@ components:
       additionalProperties: false
       properties:
         q: { type: string }
-        mode: { type: string, enum: [auto, filename, content, semantic, hybrid], default: auto, description: "`content`, `semantic` and `hybrid` are refused with 422 `mode_unavailable` until the server advertises them" }
+        mode: { type: string, enum: [auto, filename, content, semantic, hybrid], default: auto, description: "`auto` is `hybrid` when the server has an embedding service, otherwise `filename`. `semantic` and `hybrid` are refused with 422 `mode_unavailable` unless `capabilities` has `search.semantic` / `search.hybrid`. `content`, `semantic` and `hybrid` need `q`." }
         filters:
           type: object
           additionalProperties: false
@@ -329,13 +339,14 @@ components:
         offset: { type: integer, minimum: 0, maximum: 10000, default: 0 }
     SearchResponse:
       type: object
-      required: [total, total_is_estimate, took_ms, mode_used, fuzzy, results, facets, facets_approximate]
+      required: [total, total_is_estimate, took_ms, mode_used, fuzzy, degraded, results, facets, facets_approximate]
       properties:
         total: { type: integer, format: int64 }
         total_is_estimate: { type: boolean, description: "`total` is a lower bound (capped at 10000)" }
         took_ms: { type: integer }
-        mode_used: { type: string, enum: [filename, browse] }
+        mode_used: { type: string, enum: [filename, browse, content, semantic, hybrid] }
         fuzzy: { type: boolean }
+        degraded: { type: array, items: { type: string, enum: [semantic] }, description: "Arms of a hybrid search that could not run (the embedding service was unreachable); the others answered" }
         results:
           type: array
           items:
@@ -349,7 +360,20 @@ components:
               matched_on: { type: array, items: { type: string } }
               paths: { type: array, items: { $ref: "#/components/schemas/BlobPath" } }
               path_count: { type: integer }
-              highlights: { type: array, items: { type: string } }
+              highlights:
+                type: array
+                description: "The best matching blocks (at most 3) with the retrieval path that surfaced them"
+                items:
+                  type: object
+                  required: [processor_code, block_kind, block_index, char_start, char_end, snippet, arm]
+                  properties:
+                    processor_code: { type: string }
+                    block_kind: { type: string }
+                    block_index: { type: integer, description: "For kind `page`, the page number minus one" }
+                    char_start: { type: integer, description: "Characters from the start of the block: the chunk (semantic) or the window shown (content)" }
+                    char_end: { type: integer }
+                    snippet: { type: string, description: "Text of the span; matched terms of a content hit are in <mark>" }
+                    arm: { type: string, enum: [content, semantic] }
               artifacts: { type: array, items: { type: string } }
               has_content: { type: boolean }
         facets: { type: object, additionalProperties: { type: array, items: { $ref: "#/components/schemas/Count" } } }

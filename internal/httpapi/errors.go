@@ -25,6 +25,7 @@ const (
 	CodeRateLimited      = "rate_limited"           // 429
 	CodeInternal         = "internal"               // 500
 	CodeNotReady         = "not_ready"              // 503 /readyz
+	CodeEmbedderDown     = "embedder_unavailable"   // 503 the embedding service is not reachable (semantic search)
 	codeRequestTooLarge  = "request_too_large"      // 413
 )
 
