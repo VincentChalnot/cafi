@@ -329,8 +329,8 @@ needs no Authentik.
 
 - `internal/authn`: the configuration (unknown keys, bad durations, missing secrets, short session
   key), the cookie attributes (`__Host-`, `Secure`, `HttpOnly`, `SameSite`) and the ID token rules
-  (nonce, audience, authorized party, issuer, expiry, issued-in-the-future, `alg` none/HS256/confusion,
-  `at_hash`, a discovery document of another issuer).
+  as run through go-oidc and our checks (nonce, audience, authorized party, issuer, expiry, issued-in-the-future,
+  `alg` none/HS256/confusion, RS256 and PS256 keys, `at_hash`, a discovery document of another issuer).
 - `internal/httpapi/oidc_test.go`: the whole browser flow with PKCE and cookies; state replay,
   a callback from another browser, a forged state, open redirects in `return`; CSRF and `Origin`
   on sessions and not on bearers; RP-initiated logout; absolute and idle lifetimes; revalidation
@@ -338,7 +338,7 @@ needs no Authentik.
   unreachable provider not ending it; refresh tokens encrypted at rest; JIT, `pre_provisioned_only`,
   adoption by subject and by (verified) e-mail, `link_by_email`, username uniqueness and
   freezing, disabled users; bearer access tokens (every rejection class; web tokens untouched),
-  key rotation, retired keys and a flood of unknown key ids (one JWKS refetch); a server that boots
+  key rotation, a retired key after a refetch, invented key ids, an unreachable JWKS (503, not 401); a server that boots
   with the provider down and recovers; and, with no `[auth.oidc]`, the behaviour of before.
 - `internal/db`: users, identities, adoption links, sessions and login flows.
 - `web`: the API client sends the CSRF token for sessions only, the bearer token alone otherwise.

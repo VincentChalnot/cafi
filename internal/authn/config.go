@@ -54,7 +54,6 @@ type OIDC struct {
 	// LinkByEmail adopts an existing user without a pending link when the
 	// verified e-mail matches (bootstrap only).
 	LinkByEmail bool   `toml:"link_by_email"`
-	JWKSTTL     string `toml:"jwks_ttl"`
 	ClockSkew   string `toml:"clock_skew"`
 }
 
@@ -79,7 +78,7 @@ type Settings struct {
 	OIDC      OIDC
 	Enabled   bool
 
-	JWKSTTL, ClockSkew                    time.Duration
+	ClockSkew                             time.Duration
 	AbsoluteTTL, IdleTTL, RevalidateAfter time.Duration
 	ClientSecret                          string
 	SessionKey                            []byte
@@ -186,9 +185,6 @@ func ParseConfig(data []byte, name string, getenv func(string) string) (*Setting
 			return 0, fmt.Errorf("auth file %s: %s %q is not a positive duration (such as 168h)", name, field, v)
 		}
 		return d, nil
-	}
-	if s.JWKSTTL, err = dur("jwks_ttl", o.JWKSTTL, "1h"); err != nil {
-		return nil, err
 	}
 	if s.ClockSkew, err = dur("clock_skew", o.ClockSkew, "60s"); err != nil {
 		return nil, err

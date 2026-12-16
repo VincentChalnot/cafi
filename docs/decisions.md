@@ -1918,7 +1918,7 @@ record the design of the three specs; nothing is implemented by them.
 
 ## Identity implementation (I1)
 
-### D147. OIDC login is a server-side session; the JWT and JWKS code is the standard library's
+### D147. OIDC login is a server-side session; the protocol work is go-oidc and x/oauth2
 
 - **Choices.** The server runs the authorization-code flow with PKCE (S256), `state` and `nonce`; the browser keeps only an
   opaque `HttpOnly` cookie (`__Host-cafi_session`, `Secure`, `SameSite=Lax`, no `Domain`; `cafi_session` without `Secure` when the
@@ -1927,14 +1927,24 @@ record the design of the three specs; nothing is implemented by them.
   refreshing the token and re-checking `login_groups` (`invalid_grant` or a disabled user ends the session, an unreachable
   provider does not). The CSRF token is an HMAC of the cookie value (nothing stored) sent as `X-Cafi-CSRF`, plus an `Origin` equal
   to the public URL, on every non-GET request that relies on the cookie; bearer credentials are exempt. Logout is RP-initiated
-  (`id_token_hint`, `post_logout_redirect_uri`, `state`). JWT validation (RS256, PS256, ES256, EdDSA; never `none`, never HS*) and
-  the JWKS cache (TTL, one refetch per minute on an unknown `kid`) use only `crypto` and `encoding/json`; no OIDC library is added.
-  The server starts with the provider down and discovers it lazily (5 s retry).
-- **Why.** The archive's browser must hold no token a script can read; the validation rules are short, specified, and tested
-  against a fake provider that forges every wrong token; a library would hide the cases that matter (`alg`, `kid`, audiences,
-  `azp`) behind defaults.
+  (`id_token_hint`, `post_logout_redirect_uri`, `state`). **Discovery, the JWKS key set and the JWS verification are
+  `github.com/coreos/go-oidc/v3`** (verifiers restricted to RS256, PS256, ES256 and EdDSA; `none` and HS* are refused by the
+  parser), **the code flow, PKCE, refresh and token requests are `golang.org/x/oauth2`**; ours are the configuration, the
+  claims-to-user mapping, sessions, cookies and CSRF, the extra checks the libraries leave (authorized party, `iat`, `exp`/`nbf`
+  with `clock_skew`, the accepted audiences and scopes of access tokens, nonce, `at_hash`) and the failure classes for the logs.
+  The server starts with the provider down and discovers it lazily (5 s retry). Versions are the newest that build with the
+  repository's Go (`oauth2` v0.36, `go-oidc` v3.17).
+- **Key rotation behaviour (go-oidc's, not reimplemented).** `RemoteKeySet` caches keys until a signature fails to verify with
+  them, then refetches the JWKS (concurrent fetches are shared; no lock is held during the HTTP call). So a rotation is followed
+  on the first token of the new key; a key withdrawn at the provider keeps verifying until the next refetch; and a token with an
+  unknown `kid` costs one JWKS request each. The last point is the cost of not owning the cache: unauthenticated traffic to the API
+  should be rate-limited at the reverse proxy (documented in `docs/identity.md`).
+- **Why.** The archive's browser must hold no token a script can read; JWS/JWK handling is security-critical code that is better
+  maintained and audited by many users than by this project; what is left to us is policy, which the fake provider's forged tokens
+  test.
 - **Rejected.** A token in `localStorage` (readable by any script of the page); a stateless signed cookie (no revocation); a
-  third-party OIDC client library (a larger surface for rules this small).
+  hand-written JWT/JWKS implementation (written first, replaced on review: more code to audit forever for no gain).
+- **Later.** The device authorization grant of the CLI (I4) uses `oauth2.Config.DeviceAuth` / `DeviceAccessToken`.
 
 ### D148. Mapping a login to a user, and adopting the existing one
 

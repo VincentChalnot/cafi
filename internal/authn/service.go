@@ -229,10 +229,7 @@ func (s *Service) StartLogin(ctx context.Context, returnTo string) (authURL, flo
 	if err != nil {
 		return "", "", err
 	}
-	verifier, err := randomToken(48)
-	if err != nil {
-		return "", "", err
-	}
+	verifier := NewVerifier()
 	venc, err := seal(s.St.SessionKey, verifier)
 	if err != nil {
 		return "", "", err
@@ -240,7 +237,7 @@ func (s *Service) StartLogin(ctx context.Context, returnTo string) (authURL, flo
 	if err := s.DB.CreateAuthFlow(ctx, sha(state), nonce, venc, SafeReturn(returnTo), s.now().Add(10*time.Minute)); err != nil {
 		return "", "", err
 	}
-	return p.AuthURL(state, nonce, PKCEChallenge(verifier), s.RedirectURI()), state, nil
+	return p.AuthURL(state, nonce, verifier), state, nil
 }
 
 // LoginResult is a completed login.
@@ -279,7 +276,7 @@ func (s *Service) CompleteLogin(ctx context.Context, q url.Values, flowCookie, i
 	if err != nil {
 		return nil, err
 	}
-	tok, err := p.Exchange(ctx, code, verifier, s.RedirectURI())
+	tok, err := p.Exchange(ctx, code, verifier)
 	if err != nil {
 		if errors.Is(err, ErrInvalidGrant) {
 			return nil, &LoginDenied{Reason: "the authorization code was refused"}

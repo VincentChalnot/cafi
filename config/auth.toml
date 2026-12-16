@@ -32,7 +32,6 @@ provisioning = "jit"
 # link_by_email = false
 # username_claim = "preferred_username"
 # groups_claim = "groups"
-# jwks_ttl = "1h"
 # clock_skew = "60s"
 
 [auth.session]

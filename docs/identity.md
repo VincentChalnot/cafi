@@ -52,8 +52,14 @@ has the same access a web token of that user has, and a new user owns nothing.
 - State-changing requests of a session need the CSRF token and a same-origin `Origin`.
 - Signing out ends the session here and at the provider (RP-initiated logout).
 - Access tokens presented as `Authorization: Bearer` are validated as a resource server:
-  signature against the published keys (rotation handled, unknown key ids refetch at most once a
-  minute), `iss`, `aud`, expiry, `nbf`, and scope `cafi:api`.
+  signature against the published keys, `iss`, `aud`, expiry, `nbf` (with `clock_skew`), and scope
+  `cafi:api`. Discovery, the key set and the signature checks are
+  [go-oidc](https://github.com/coreos/go-oidc)'s, the code flow and refresh are
+  [x/oauth2](https://pkg.go.dev/golang.org/x/oauth2)'s. go-oidc follows key rotation by refetching the
+  JWKS when no cached key verifies a token (concurrent fetches are shared, no lock is held during
+  the fetch) and keeps keys until then: a key withdrawn at the provider keeps verifying until the
+  next refetch, and **every token with an unknown key id costs one JWKS request to the provider**.
+  Rate-limit unauthenticated traffic to `/api/` at the reverse proxy.
 - Refresh tokens are stored encrypted (AES-GCM, `CAFI_SESSION_KEY`); session ids are stored hashed.
 
 `cafi-server auth purge-sessions` deletes what has expired (the server also does it hourly).

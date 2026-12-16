@@ -144,7 +144,7 @@ func TestIDTokenValidation(t *testing.T) {
 		"alg none":         {idp.Sign(nil, map[string]any{"alg": "none"}, claims(nil)), "n1", authn.ClassBadAlg},
 		"alg HS256":        {idp.Sign(nil, map[string]any{"alg": "HS256"}, claims(nil)), "n1", authn.ClassBadAlg},
 		"alg confusion":    {idp.Sign(idp.KeyByKid("k1"), map[string]any{"alg": "ES256"}, claims(nil)), "n1", ""},
-		"no kid, no key":   {idp.Sign(nil, map[string]any{"kid": "nope"}, claims(nil)), "n1", authn.ClassUnknownKey},
+		"no kid, no key":   {idp.Sign(nil, map[string]any{"kid": "nope"}, claims(nil)), "n1", authn.ClassBadSignature},
 	}
 	for name, c := range cases {
 		_, err := p.VerifyIDToken(ctx, c.tok, c.nonce, "")

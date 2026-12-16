@@ -401,6 +401,7 @@ func (p *Provider) clientAuth(r *http.Request) bool {
 }
 
 func tokenError(w http.ResponseWriter, code string) {
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
 	writeJSON(w, map[string]string{"error": code})
 }
@@ -411,6 +412,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	p.tokenHits++
 	p.mu.Unlock()
 	if !p.clientAuth(r) {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		writeJSON(w, map[string]string{"error": "invalid_client"})
 		return

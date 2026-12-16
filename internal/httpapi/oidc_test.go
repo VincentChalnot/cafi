@@ -779,33 +779,44 @@ func TestKeyRotationAndUnknownKeys(t *testing.T) {
 		t.Fatal("first token")
 	}
 	hits := idp.JWKSHits()
-	// The provider rotates: a token signed by a new key verifies without a restart.
+	// The provider rotates: a token signed by a new key verifies without a restart (go-oidc's
+	// key set refetches when no cached key verifies a token).
 	old := idp.Active().Kid
 	idp.AddKey("RS256")
-	e.clock.Advance(2 * time.Minute) // past the minimum refetch interval
 	if code := bearer(e, tok(), "GET", "/api/v1/session"); code != 200 {
 		t.Errorf("token signed by a rotated key: %d", code)
 	}
 	if idp.JWKSHits() != hits+1 {
-		t.Errorf("JWKS fetches: %d, want %d (one refetch on the unknown kid)", idp.JWKSHits(), hits+1)
+		t.Errorf("JWKS fetches: %d, want %d (one refetch for the new key)", idp.JWKSHits(), hits+1)
 	}
-	// A key retired at the provider stops verifying once the cache is refreshed.
+	// The old key is withdrawn at the provider. A token it signed stops verifying as soon as
+	// the key set has been refetched (the library keeps keys until a verification fails).
 	oldKey := idp.KeyByKid(old)
 	forged := idp.Sign(oldKey, nil, map[string]any{"iss": idp.Issuer, "sub": "sub-alice", "aud": "cafi-web", "scope": "cafi:api",
 		"iat": e.clock.Now().Unix(), "exp": e.clock.Now().Add(time.Minute).Unix()})
 	idp.RetireKey(old)
-	e.clock.Advance(2 * time.Minute)
+	ghost := idp.Sign(idp.Active(), map[string]any{"kid": "ghost"}, map[string]any{"iss": idp.Issuer, "sub": "x", "aud": "cafi-web", "scope": "cafi:api", "exp": e.clock.Now().Add(time.Minute).Unix()})
+	if code := bearer(e, ghost, "GET", "/api/v1/session"); code != http.StatusUnauthorized {
+		t.Errorf("a token with an invented key id: %d", code)
+	}
 	if code := bearer(e, forged, "GET", "/api/v1/session"); code != http.StatusUnauthorized {
-		t.Errorf("a token of a retired key: %d", code)
+		t.Errorf("a token of a retired key after a refetch: %d", code)
 	}
-	// A flood of tokens with invented key ids refetches the JWKS once, not once each.
+	// Tokens with invented key ids are all refused, and each costs at most one fetch (documented in
+	// docs/identity.md: rate-limit unauthenticated traffic at the proxy).
 	before := idp.JWKSHits()
-	e.clock.Advance(2 * time.Minute)
-	for i := 0; i < 30; i++ {
-		ghost := idp.Sign(idp.Active(), map[string]any{"kid": "ghost-" + string(rune('a'+i%26))}, map[string]any{"iss": idp.Issuer, "sub": "x", "aud": "cafi-web", "scope": "cafi:api", "exp": e.clock.Now().Add(time.Minute).Unix()})
-		bearer(e, ghost, "GET", "/api/v1/session")
+	for i := 0; i < 10; i++ {
+		if code := bearer(e, ghost, "GET", "/api/v1/session"); code != http.StatusUnauthorized {
+			t.Fatalf("ghost key: %d", code)
+		}
 	}
-	if got := idp.JWKSHits() - before; got > 1 {
-		t.Errorf("a flood of unknown key ids caused %d JWKS fetches", got)
+	if got := idp.JWKSHits() - before; got > 10 {
+		t.Errorf("%d JWKS fetches for 10 tokens", got)
+	}
+	// A provider whose JWKS cannot be fetched is not a reason to accept anything, and is a 503, not a 401.
+	idp.Server.Close()
+	unknown := idp.Sign(idp.Active(), map[string]any{"kid": "another"}, map[string]any{"iss": idp.Issuer, "sub": "x", "aud": "cafi-web", "scope": "cafi:api", "exp": e.clock.Now().Add(time.Minute).Unix()})
+	if code := bearer(e, unknown, "GET", "/api/v1/session"); code != http.StatusServiceUnavailable {
+		t.Errorf("JWKS unreachable: %d", code)
 	}
 }
