@@ -17,6 +17,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/folders"
 	"github.com/VincentChalnot/cafi/internal/markers"
+	"github.com/VincentChalnot/cafi/internal/processors"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"github.com/VincentChalnot/cafi/internal/server"
 	"github.com/jackc/pgx/v5/pgxpool"
