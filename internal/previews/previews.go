@@ -97,9 +97,17 @@ type Image struct {
 
 // Config configures a Service. Zero values take the defaults of the spec.
 type Config struct {
-	// CacheDir and CacheSize (default 2 GiB) bound the derived-artifact store.
+	// CacheDir and CacheSize (default 2 GiB) bound the cache of previews made on demand (least recently used out).
 	CacheDir  string
 	CacheSize int64
+	// ArtifactDir and ArtifactSize (default 5 GiB) hold the previews made while the bytes were pulled into staging, for the
+	// files the server cannot read again (remote sources): they are never evicted, only deleted with the last path of their
+	// blob, and when the quota is used up nothing more is made (default ArtifactDir: "artifacts" next to CacheDir).
+	ArtifactDir  string
+	ArtifactSize int64
+	// RequestPull asks for a blob to be pulled again to make its previews (db.EnqueuePreview); nil: a file the server
+	// cannot read is simply not_local.
+	RequestPull func(ctx context.Context, blobID int) error
 	// MaxInput is the largest picture or document read (default 512 MB; PDFs 200 MB, videos 8 GB).
 	MaxInput, MaxPDF, MaxVideo int64
 	// MaxPixels is the decode budget against decompression bombs (default 100 MP).
@@ -133,11 +141,12 @@ type Config struct {
 
 // Service makes and serves previews.
 type Service struct {
-	cfg   Config
-	pool  *pgxpool.Pool
-	cache *cache
-	group singleflight.Group
-	sem   chan struct{}
+	cfg       Config
+	pool      *pgxpool.Pool
+	cache     *cache
+	artifacts *cache
+	group     singleflight.Group
+	sem       chan struct{}
 
 	mu     sync.Mutex
 	budget map[string]int
@@ -187,11 +196,22 @@ func New(pool *pgxpool.Pool, cfg Config) (*Service, error) {
 	if len(cfg.Key) < 16 {
 		return nil, errors.New("previews need a signing key of at least 16 bytes")
 	}
+	if cfg.ArtifactSize <= 0 {
+		cfg.ArtifactSize = 5 << 30
+	}
+	if cfg.ArtifactDir == "" {
+		cfg.ArtifactDir = filepath.Join(filepath.Dir(filepath.Clean(cfg.CacheDir)), "artifacts")
+	}
 	c, err := newCache(cfg.CacheDir, cfg.CacheSize)
 	if err != nil {
 		return nil, err
 	}
-	return &Service{cfg: cfg, pool: pool, cache: c, sem: make(chan struct{}, cfg.Concurrency), budget: map[string]int{}}, nil
+	art, err := newCache(cfg.ArtifactDir, cfg.ArtifactSize)
+	if err != nil {
+		return nil, err
+	}
+	art.fixed = true
+	return &Service{cfg: cfg, pool: pool, cache: c, artifacts: art, sem: make(chan struct{}, cfg.Concurrency), budget: map[string]int{}}, nil
 }
 
 // ---- signed URLs ------------------------------------------------------------------------
@@ -314,6 +334,10 @@ func (s *Service) allow(user int) bool {
 	return true
 }
 
+func artifactKey(b3 string, kind Kind) string {
+	return b3 + "." + string(kind) + "." + generatorVersion + ".jpg"
+}
+
 // Serve returns the rendition of a blob for a caller, from the cache or made now. The access check runs on every
 // call, cached or not.
 func (s *Service) Serve(ctx context.Context, sc authz.Scope, userID int, b3 string, kind Kind) (*Image, error) {
@@ -324,7 +348,10 @@ func (s *Service) Serve(ctx context.Context, sc authz.Scope, userID int, b3 stri
 	if err != nil {
 		return nil, err
 	}
-	key := b3 + "." + string(kind) + "." + generatorVersion + ".jpg"
+	key := artifactKey(b3, kind)
+	if data, ok := s.artifacts.get(key); ok {
+		return &Image{Data: data, ContentType: "image/jpeg", ETag: `"` + key + `"`}, nil
+	}
 	if data, ok := s.cache.get(key); ok {
 		return &Image{Data: data, ContentType: "image/jpeg", ETag: `"` + key + `"`}, nil
 	}
@@ -376,9 +403,10 @@ func (s *Service) generate(ctx context.Context, b3 string, bi *blobInfo, kind Ki
 		return nil, &UnavailableError{Reason: "unsupported"} // Immich's, and not matched: the disk is not read
 	}
 	var lastErr error = &UnavailableError{Reason: "not_local"}
-	changed := false
+	changed, remote := false, false
 	for _, l := range bi.locations {
 		if l.root == "" {
+			remote = true
 			continue
 		}
 		p := filepath.Join(l.root, filepath.FromSlash(paths.JoinPath(l.folder, l.name)))
@@ -395,6 +423,15 @@ func (s *Service) generate(ctx context.Context, b3 string, bi *blobInfo, kind Ki
 	}
 	if changed {
 		return nil, &UnavailableError{Reason: "changed"}
+	}
+	// The bytes are on a machine the server only hears from: the previews are made when they are pulled. One that is
+	// missing (the file arrived before previews were on, or the quota was full) is asked for now, and made at the next
+	// session of the client that holds the file.
+	if remote && s.cfg.RequestPull != nil {
+		if err := s.cfg.RequestPull(ctx, bi.id); err != nil {
+			return nil, err
+		}
+		return nil, &UnavailableError{Reason: "pending"}
 	}
 	return nil, lastErr
 }
@@ -456,6 +493,12 @@ func (s *Service) render(ctx context.Context, path, b3 string, bi *blobInfo, kin
 	if err := verifyFile(path, b3, bi.size); err != nil {
 		return nil, err
 	}
+	return s.renderFile(ctx, path, b3, bi.size, typ, kind)
+}
+
+// renderFile makes a rendition of a file already known to be the blob: verified here for a local file, or when it
+// was pulled into staging.
+func (s *Service) renderFile(ctx context.Context, path, b3 string, size int64, typ string, kind Kind) ([]byte, error) {
 	switch typ {
 	case typeImage:
 		f, err := os.Open(path)
@@ -463,14 +506,10 @@ func (s *Service) render(ctx context.Context, path, b3 string, bi *blobInfo, kin
 			return nil, err
 		}
 		defer func() { _ = f.Close() }()
-		out, err := renderImage(f, kind.edge(), s.cfg.MaxPixels, s.cfg.MaxOutput)
-		if errors.Is(err, ErrTooLarge) {
-			return nil, err
-		}
-		return out, err
+		return renderImage(f, kind.edge(), s.cfg.MaxPixels, s.cfg.MaxOutput)
 	case typePDF:
-		return s.renderPDF(ctx, path, b3, bi, kind)
+		return s.renderPDF(ctx, path, b3, size, kind)
 	default:
-		return s.renderVideo(ctx, path, b3, bi, kind)
+		return s.renderVideo(ctx, path, b3, size, kind)
 	}
 }

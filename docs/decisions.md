@@ -2191,3 +2191,20 @@ record the design of the three specs; nothing is implemented by them.
   grants would allow, for five minutes. (3) Between the verification of a local file and the moment the tool reads it, the file can change;
   the preview would then show the new content for that one rendition (cached under the old hash). (4) Videos are read by the tool from the
   verified path; hashing a multi-gigabyte file costs a read of it on every cache miss.
+
+### D166. Previews of remote files are made while the bytes are in staging, kept as artifacts
+
+- **Choices.** The real deployment's sources are remote: the server never mounts the NAS and only sees file bytes through the pulls of
+  content indexation. So the previews of a pulled blob are made by the extraction worker, as soon as the bytes are claimed from staging and
+  before the processors (a failure of a preview never fails the blob), two renditions per type (thumb and preview, page and preview, poster and
+  preview), with the same sandbox, limits and generator version as on-demand previews. They go to a separate **artifact store**
+  (`<previews dir>/artifacts`), not to the evictable cache: what cannot be remade must not be evicted. It has its own quota (default 5 GiB, `CAFI_PREVIEWS_ARTIFACT_SIZE`);
+  when it is full nothing more is made (never an eviction), and a preview is deleted only with the last live path of its blob. The queue gains a
+  `preview_only` flag (migration 00065): a blob no processor matches is still pulled when its type is previewable (it used to be skipped), and
+  a row for previews only does not run the extraction again. Local sources keep on-demand generation into the cache.
+- **On-demand pull: yes.** The shared mechanism made it cheap: a preview missing for a remote file queues a preview-only row (`EnqueuePreview`) and the
+  route answers `pending` with `Retry-After`; at startup the same is done for finished remote blobs whose previews are missing (backfill: a deployment
+  that turns previews on later gets them at the next sessions). It needs content indexation enabled, since that is what pulls.
+- **Not done / residual.** The policy that keeps project internals and Immich subtrees out of content indexation also keeps them out of previews (they are
+  not cards anyway); a `pending` request for such a blob stays pending. The 1024 px variant doubles the work per picture: it was kept because a card's full-size view
+  needs it and a remote file cannot be remade later. Quota exhaustion is logged per blob, not as a metric.

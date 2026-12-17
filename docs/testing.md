@@ -443,6 +443,16 @@ needs no Authentik.
   most recent kept), eight concurrent requests running the tool once, the daily budget, signed links (bound to user, blob and
   kind, tamper-proof, expiring); Immich (the thumbnail request, its key, GPS in Immich's own thumbnail removed, an unmatched
   file under Immich's subtree refused, a failing Immich remembered) with a source that has **no root on the disk at all**.
+- Remote sources: `internal/previews` (a source with no root on the disk: artifacts served for a file the server cannot read, a
+  missing one asked for and answered `pending`, never in the evictable cache, access checked all the same; PDF, video, text and bomb
+  by type; the artifact quota refusing more without evicting anything kept; the previews of a vanished blob pruned),
+  `internal/db/preview_queue_test.go` (preview-only rows: finished goes back to pending, in progress left alone, flag kept by a
+  retry and cleared when done, carried by the claim, backfill candidates), and
+  **`cmd/cafi-client/previews_acceptance_test.go` with the real client and the real gRPC server on the fixture tree as a
+  remote-strategy source**: after the content session every previewable eligible file is served as a decodable JPEG within
+  bounds and different from the original, none of what the content policy keeps out was pulled or previewed, staging is purged
+  and no queue row is left; a preview lost is asked for (`pending`, a preview-only row) and exists again after the client's next
+  session without the extraction being run again.
 - `internal/httpapi/previews_test.go`: the route over HTTP (headers, ETag, a reading token, every error code, no name or path in the
   log), signed links used with no credential (and refused when forged, for another user, expired, or when the user is disabled),
   previews off by default, the per-user rate limit.

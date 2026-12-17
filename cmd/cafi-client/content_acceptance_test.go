@@ -68,7 +68,7 @@ type contentStack struct {
 
 // startContentStack runs the real gRPC server with content indexation wired
 // in, on a fresh database. The "home" source has the given strategy.
-func startContentStack(t *testing.T, strategy int, sourcePath *string, cfg *processors.Config) *contentStack {
+func startContentStack(t *testing.T, strategy int, sourcePath *string, cfg *processors.Config, tune ...func(*indexer.Options)) *contentStack {
 	t.Helper()
 	ctx := context.Background()
 	database := db.New(testdb.Pool(t))
@@ -101,8 +101,12 @@ func startContentStack(t *testing.T, strategy int, sourcePath *string, cfg *proc
 	}
 	exe, _ := os.Executable()
 	work := t.TempDir()
-	svc, err := indexer.New(indexer.Options{DB: database, Config: cfg, Staging: store, WorkDir: work, SandboxExe: exe, Workers: 2,
-		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))})
+	opts := indexer.Options{DB: database, Config: cfg, Staging: store, WorkDir: work, SandboxExe: exe, Workers: 2,
+		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))}
+	for _, f := range tune {
+		f(&opts)
+	}
+	svc, err := indexer.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

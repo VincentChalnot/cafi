@@ -112,6 +112,9 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, sc authz.S
 			s.audit(r, p, "preview_denied", 0, "", map[string]any{"blob": prefix(b3)})
 			return errf(http.StatusForbidden, CodePreviewForbidden, "preview not allowed")
 		case errors.As(err, &un):
+			if un.Reason == "pending" {
+				w.Header().Set("Retry-After", "300")
+			}
 			return errf(http.StatusNotFound, CodePreviewUnavailable, "no preview can be made of this file").with("reason", un.Reason)
 		case errors.Is(err, previews.ErrTooLarge):
 			return errf(http.StatusRequestEntityTooLarge, CodePreviewTooLarge, "the file is over the preview limits")

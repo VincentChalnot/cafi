@@ -83,6 +83,8 @@ type Claim struct {
 	Size     int64
 	Attempts int
 	Priority int
+	// PreviewOnly: the row exists to make previews; the processors are not run.
+	PreviewOnly bool
 	// The path through which the blob is reached.
 	SourceID   int
 	SourceCode string
@@ -94,13 +96,13 @@ type Claim struct {
 }
 
 const claimReturning = `
-	RETURNING q.blob_id, q.attempts, q.priority, b.blake3, coalesce(b.mime_type, ''), b.size,
+	RETURNING q.blob_id, q.attempts, q.priority, q.preview_only, b.blake3, coalesce(b.mime_type, ''), b.size,
 	          coalesce(c.source_id, 0), coalesce(c.code, ''), coalesce(c.strategy, 0), coalesce(c.spath, ''),
 	          coalesce(c.folder, ''), coalesce(c.filename, ''), coalesce(c.mtime, 0)`
 
 func scanClaim(row pgx.Row) (*Claim, error) {
 	var c Claim
-	err := row.Scan(&c.BlobID, &c.Attempts, &c.Priority, &c.Blake3, &c.Mime, &c.Size,
+	err := row.Scan(&c.BlobID, &c.Attempts, &c.Priority, &c.PreviewOnly, &c.Blake3, &c.Mime, &c.Size,
 		&c.SourceID, &c.SourceCode, &c.Strategy, &c.SourcePath, &c.Folder, &c.Filename, &c.Mtime)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -190,7 +192,8 @@ func (d *DB) FilenameOf(ctx context.Context, blobID int) (string, error) {
 // SetStatus moves a row to a status, releasing its lease.
 func (d *DB) setStatus(ctx context.Context, blobID int, status, msg string) error {
 	_, err := d.Pool.Exec(ctx, `
-		UPDATE index_queue SET status = $2, last_error = nullif($3, ''), locked_by = NULL, locked_at = NULL, updated_at = now()
+		UPDATE index_queue SET status = $2, last_error = nullif($3, ''), locked_by = NULL, locked_at = NULL, updated_at = now(),
+		       preview_only = preview_only AND $2 NOT IN ('done', 'failed', 'skipped')
 		 WHERE blob_id = $1`, blobID, status, msg)
 	return err
 }
@@ -211,7 +214,7 @@ func (d *DB) MarkDone(ctx context.Context, blobID int) error {
 // MarkSkipped ends a row without running anything.
 func (d *DB) MarkSkipped(ctx context.Context, blobID int, reason string) error {
 	_, err := d.Pool.Exec(ctx, `
-		UPDATE index_queue SET status = 'skipped', reason = $2, locked_by = NULL, locked_at = NULL, updated_at = now()
+		UPDATE index_queue SET status = 'skipped', reason = $2, preview_only = false, locked_by = NULL, locked_at = NULL, updated_at = now()
 		 WHERE blob_id = $1`, blobID, reason)
 	return err
 }
@@ -310,11 +313,57 @@ func (d *DB) PolicySweep(ctx context.Context, pol ContentPolicy) (skipped, reviv
 // EnqueueBlob adds a blob to the queue. An existing row is left alone: the
 // content of a blob never changes, so a blob already queued or done is not
 // queued again.
-func (d *DB) EnqueueBlob(ctx context.Context, blobID, priority int, status, reason string) error {
+func (d *DB) EnqueueBlob(ctx context.Context, blobID, priority int, status, reason string, previewOnly bool) error {
 	_, err := d.Pool.Exec(ctx, `
-		INSERT INTO index_queue (blob_id, status, priority, reason) VALUES ($1, $2, $3, nullif($4, ''))
-		ON CONFLICT (blob_id) DO NOTHING`, blobID, status, priority, reason)
+		INSERT INTO index_queue (blob_id, status, priority, reason, preview_only) VALUES ($1, $2, $3, nullif($4, ''), $5)
+		ON CONFLICT (blob_id) DO NOTHING`, blobID, status, priority, reason, previewOnly)
 	return err
+}
+
+// EnqueuePreview asks for the previews of a blob to be made the next time its bytes can be read: a row that is
+// finished goes back to pending as a preview-only row (the extraction is not run again), a blob with no row
+// gets one, a row in progress is left alone. It is how a preview that does not exist yet for a file of a remote
+// source gets pulled at the next session of its client.
+func (d *DB) EnqueuePreview(ctx context.Context, blobID int) error {
+	_, err := d.Pool.Exec(ctx, `
+		INSERT INTO index_queue (blob_id, status, priority, preview_only) VALUES ($1, 'pending', 20, true)
+		ON CONFLICT (blob_id) DO UPDATE SET status = 'pending', preview_only = true, priority = least(index_queue.priority, 20),
+		       attempts = 0, reason = NULL, last_error = NULL, available_after = now(), locked_by = NULL, locked_at = NULL, updated_at = now()
+		 WHERE index_queue.status IN ('done', 'skipped', 'failed')`, blobID)
+	return err
+}
+
+// PreviewCandidate is a finished blob of a type previews are made of, held by a remote source.
+type PreviewCandidate struct {
+	ID     int
+	Blake3 string
+	Mime   string
+}
+
+// PreviewCandidates pages through the blobs whose extraction is over, that have a live path in a remote source
+// and a MIME type in the given patterns (exact types, or prefixes ending in "/"): the ones that may still lack
+// their previews.
+func (d *DB) PreviewCandidates(ctx context.Context, mimes []string, after, limit int) ([]PreviewCandidate, error) {
+	rows, err := d.Pool.Query(ctx, `
+		SELECT b.id, b.blake3, coalesce(b.mime_type, '')
+		  FROM blobs b JOIN index_queue q ON q.blob_id = b.id
+		 WHERE b.id > $1 AND q.status IN ('done', 'skipped', 'failed')
+		   AND EXISTS (SELECT 1 FROM unnest($3::text[]) m WHERE b.mime_type = m OR (right(m, 1) = '/' AND left(b.mime_type, length(m)) = m))
+		   AND EXISTS (SELECT 1 FROM file_paths fp JOIN sources s ON s.id = fp.source_id WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND s.strategy = 2)
+		 ORDER BY b.id LIMIT $2`, after, limit, mimes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PreviewCandidate
+	for rows.Next() {
+		var c PreviewCandidate
+		if err := rows.Scan(&c.ID, &c.Blake3, &c.Mime); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // BlobRef is what the enqueuer needs to decide about a blob.
@@ -359,10 +408,10 @@ func (d *DB) blobRefs(ctx context.Context, cond string, after, limit int) ([]Blo
 }
 
 // Requeue changes a row skipped for lack of a processor: it now has one.
-func (d *DB) Requeue(ctx context.Context, blobID, priority int) error {
+func (d *DB) Requeue(ctx context.Context, blobID, priority int, previewOnly bool) error {
 	_, err := d.Pool.Exec(ctx, `
-		UPDATE index_queue SET status = 'pending', reason = NULL, priority = $2, attempts = 0, available_after = now(), updated_at = now()
-		 WHERE blob_id = $1 AND status = 'skipped' AND reason = 'no_processor'`, blobID, priority)
+		UPDATE index_queue SET status = 'pending', reason = NULL, priority = $2, preview_only = $3, attempts = 0, available_after = now(), updated_at = now()
+		 WHERE blob_id = $1 AND status = 'skipped' AND reason = 'no_processor'`, blobID, priority, previewOnly)
 	return err
 }
 

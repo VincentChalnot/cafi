@@ -41,7 +41,7 @@ func (s *Service) run(ctx context.Context, p *processors.Processor, in processor
 }
 
 // renderPDF renders the first page of a PDF with pdftoppm. An encrypted document is not rendered.
-func (s *Service) renderPDF(ctx context.Context, path, b3 string, bi *blobInfo, kind Kind) ([]byte, error) {
+func (s *Service) renderPDF(ctx context.Context, path, b3 string, size int64, kind Kind) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -51,7 +51,7 @@ func (s *Service) renderPDF(ctx context.Context, path, b3 string, bi *blobInfo, 
 	}
 	edge := kind.edge()
 	p := s.proc(s.cfg.Timeout, s.tool("pdftoppm"), "-f", "1", "-l", "1", "-scale-to", strconv.Itoa(edge), "-jpeg", "-singlefile", "{input}", "{output_dir}/page")
-	out, err := s.run(ctx, p, processors.Input{Path: path, MIME: "application/pdf", Blake3: b3, Size: bi.size, Filename: "document.pdf"}, "page.jpg")
+	out, err := s.run(ctx, p, processors.Input{Path: path, MIME: "application/pdf", Blake3: b3, Size: size, Filename: "document.pdf"}, "page.jpg")
 	if err != nil {
 		return nil, err
 	}
@@ -59,8 +59,8 @@ func (s *Service) renderPDF(ctx context.Context, path, b3 string, bi *blobInfo, 
 }
 
 // renderVideo takes a frame at about a tenth of the duration with ffmpeg; the file must be local and seekable.
-func (s *Service) renderVideo(ctx context.Context, path, b3 string, bi *blobInfo, kind Kind) ([]byte, error) {
-	in := processors.Input{Path: path, MIME: "video/mp4", Blake3: b3, Size: bi.size, Filename: "video.mp4"}
+func (s *Service) renderVideo(ctx context.Context, path, b3 string, size int64, kind Kind) ([]byte, error) {
+	in := processors.Input{Path: path, MIME: "video/mp4", Blake3: b3, Size: size, Filename: "video.mp4"}
 	at := 1.0
 	if probe, err := s.run(ctx, s.proc(s.cfg.Timeout, s.tool("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "{input}"), in, ""); err == nil {
 		if d, err := strconv.ParseFloat(strings.TrimSpace(string(probe)), 64); err == nil && d > 0 {

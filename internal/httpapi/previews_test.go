@@ -41,7 +41,7 @@ func newPreviewEnv(t *testing.T) *previewEnv {
 			t.Fatal(err)
 		}
 		svc, err := previews.New(c.DB.Pool, previews.Config{CacheDir: t.TempDir(), Key: []byte("0123456789abcdef0123456789abcdef"), Now: func() time.Time { return *pe.clock },
-			Runner: &processors.Runner{Config: pc, WorkDir: t.TempDir()}, MaxInput: 100_000})
+			Runner: &processors.Runner{Config: pc, WorkDir: t.TempDir()}, MaxInput: 100_000, RequestPull: c.DB.EnqueuePreview})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -232,5 +232,30 @@ func TestPreviewsArePerUserRateLimited(t *testing.T) {
 	}
 	if limited == 0 {
 		t.Fatal("no limit on previews")
+	}
+}
+
+func TestAPreviewOfAFileOfARemoteSourceIsAskedForAndAnswersPending(t *testing.T) {
+	pe := newPreviewEnv(t)
+	ctx := context.Background()
+	data := []byte("\xFF\xD8\xFF\xE0 a picture the server has never seen the bytes of")
+	h := blake3.Sum256(data)
+	b3 := fmt.Sprintf("%x", h[:])
+	id, err := pe.d.UpsertBlob(ctx, b3, "image/jpeg", int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pe.d.UpsertFilePath(ctx, pe.nas, "Docs", "remote.jpg", id, 1700000000); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // asking twice is asking once
+		r := pe.raw("GET", "/api/v1/blobs/"+b3+"/preview?kind=thumb", pe.token, nil)
+		pe.expect(r, 404, CodePreviewUnavailable)
+		if r.header.Get("Retry-After") != "300" || r.body["error"].(map[string]any)["details"].(map[string]any)["reason"] != "pending" {
+			t.Fatalf("%v %s", r.header, r.raw)
+		}
+	}
+	if n := pe.count(fmt.Sprintf(`SELECT count(*) FROM index_queue WHERE blob_id = %d AND status = 'pending' AND preview_only`, id)); n != 1 {
+		t.Fatalf("%d queue rows", n)
 	}
 }

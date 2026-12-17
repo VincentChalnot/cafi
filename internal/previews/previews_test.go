@@ -605,3 +605,146 @@ func TestPicturesImmichManagesComeFromImmichAndNothingIsReadFromTheDisk(t *testi
 		t.Fatalf("%v", err)
 	}
 }
+
+// ---- previews made while the bytes were at hand ------------------------------------------------
+
+func TestPregeneratedPreviewsServeAFileTheServerCannotRead(t *testing.T) {
+	var asked []int
+	w := newWorld(t, opts{noRoot: true, mutate: func(c *Config) {
+		c.RequestPull = func(_ context.Context, id int) error { asked = append(asked, id); return nil }
+	}})
+	ctx := context.Background()
+	// A remote source: the server knows the file by its index entry only, and saw its bytes once, in staging.
+	data := withEXIF(jpegBytes(t, 900, 600), 1)
+	staged := filepath.Join(t.TempDir(), "staged")
+	if err := os.WriteFile(staged, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b3 := w.index("Docs", "a.jpg", data, "image/jpeg")
+	if w.svc.Has(b3, "image/jpeg") {
+		t.Fatal("made before it was asked")
+	}
+	if _, err := w.serve(b3, Thumb); !isUnavailable(err, "pending") || len(asked) != 1 {
+		t.Fatalf("a preview that does not exist yet is asked for: %v %v", err, asked)
+	}
+	if err := w.svc.Pregenerate(ctx, b3, staged, "image/jpeg", int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	if !w.svc.Has(b3, "image/jpeg") {
+		t.Fatal("not kept")
+	}
+	thumb, big := w.must(b3, Thumb), w.must(b3, Preview)
+	if ww, _ := dims(t, thumb.Data); ww != 256 {
+		t.Fatalf("%d", ww)
+	}
+	if ww, _ := dims(t, big.Data); ww != 900 || bytes.Contains(big.Data, []byte("GPS_SECRET")) {
+		t.Fatalf("%d", ww)
+	}
+	if len(asked) != 1 {
+		t.Fatalf("served from the artifacts, nothing asked again: %v", asked)
+	}
+	// Kept, not cached: the least-recently-used cache holds none of it and a flood of other previews cannot push it out.
+	if _, ok := w.svc.cache.get(artifactKey(b3, Thumb)); ok {
+		t.Fatal("an artifact is in the evictable cache")
+	}
+	// What the access check forbids stays forbidden.
+	partner, _ := w.d.LoadScope(ctx, w.other, nil, false)
+	if _, err := w.svc.Serve(ctx, partner, w.other, b3, Thumb); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("%v", err)
+	}
+	// A second call changes nothing.
+	if err := w.svc.Pregenerate(ctx, b3, staged, "image/jpeg", int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPregenerationByType(t *testing.T) {
+	w := newWorld(t, opts{noRoot: true})
+	ctx := context.Background()
+	stage := func(data []byte) string {
+		p := filepath.Join(t.TempDir(), "f")
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	pdf := []byte("%PDF-1.7\n%%EOF\n")
+	b3 := w.index("Docs", "a.pdf", pdf, "application/pdf")
+	if err := w.svc.Pregenerate(ctx, b3, stage(pdf), "application/pdf", int64(len(pdf))); err != nil {
+		t.Fatal(err)
+	}
+	if ww, _ := dims(t, w.must(b3, Page).Data); ww != 768 || !w.svc.Has(b3, "application/pdf") {
+		t.Fatalf("%d", ww)
+	}
+	video := append([]byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"), make([]byte, 100)...)
+	b4 := w.index("V", "a.mp4", video, "video/mp4")
+	if err := w.svc.Pregenerate(ctx, b4, stage(video), "video/mp4", int64(len(video))); err != nil {
+		t.Fatal(err)
+	}
+	if ww, _ := dims(t, w.must(b4, Poster).Data); ww != 512 {
+		t.Fatalf("%d", ww)
+	}
+	// What is not a preview type is left alone, with no error and nothing stored.
+	text := []byte("hello")
+	b5 := w.index("T", "a.txt", text, "text/plain")
+	if err := w.svc.Pregenerate(ctx, b5, stage(text), "text/plain", 5); err != nil || w.svc.Has(b5, "text/plain") {
+		t.Fatalf("%v", err)
+	}
+	if w.svc.Previewable("text/plain") || !w.svc.Previewable("Image/JPEG; charset=x") || !w.svc.Previewable("video/x-matroska") || !w.svc.Previewable("application/pdf") {
+		t.Fatal("previewable types")
+	}
+	// A bomb and an input over the limit make nothing and are not errors of the blob.
+	bomb := pngBytes(10, 10, false)
+	copy(bomb[16:], []byte{0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30})
+	binary.BigEndian.PutUint32(bomb[29:], crc32.ChecksumIEEE(bomb[12:29]))
+	b6 := w.index("X", "bomb.png", bomb, "image/png")
+	if err := w.svc.Pregenerate(ctx, b6, stage(bomb), "image/png", int64(len(bomb))); err != nil || w.svc.Has(b6, "image/png") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestTheArtifactQuotaIsHonouredAndFilesOfVanishedBlobsGoWithThem(t *testing.T) {
+	w := newWorld(t, opts{noRoot: true, mutate: func(c *Config) { c.ArtifactSize = 120 << 10 }})
+	ctx := context.Background()
+	var kept, hashes []string
+	var refused int
+	for i := 0; i < 12; i++ {
+		data := jpegBytes(t, 700+i, 500)
+		p := filepath.Join(t.TempDir(), "f")
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		b3 := w.index("F", fmt.Sprintf("%d.jpg", i), data, "image/jpeg")
+		hashes = append(hashes, b3)
+		switch err := w.svc.Pregenerate(ctx, b3, p, "image/jpeg", int64(len(data))); {
+		case err == nil:
+			kept = append(kept, b3)
+		case errors.Is(err, ErrQuota):
+			refused++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if len(kept) < 2 || refused == 0 {
+		t.Fatalf("kept %d, refused %d: the quota did not bind", len(kept), refused)
+	}
+	var total int64
+	w.svc.artifacts.each(func(_ string, size int64) { total += size })
+	if total > 120<<10 {
+		t.Fatalf("%d bytes of artifacts, quota 120 KB", total)
+	}
+	// Nothing already kept was evicted to make room.
+	for _, b := range kept {
+		if !w.svc.artifacts.has(artifactKey(b, Thumb)) {
+			t.Fatal("an artifact was evicted")
+		}
+	}
+	// The last path of a blob disappears: its previews are deleted, the others stay.
+	if _, err := w.d.Pool.Exec(ctx, `UPDATE file_paths SET deleted_at = now() WHERE filename = '0.jpg'`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := w.svc.PruneArtifacts(ctx)
+	if err != nil || n == 0 || w.svc.artifacts.has(artifactKey(hashes[0], Thumb)) || !w.svc.artifacts.has(artifactKey(kept[len(kept)-1], Thumb)) {
+		t.Fatalf("pruned %d: %v", n, err)
+	}
+}

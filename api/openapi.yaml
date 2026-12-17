@@ -884,7 +884,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
-        "404": { description: "No readable bytes, or a format previews are not made of: details.reason is not_local, changed, unsupported or disabled", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: "No readable bytes, or a format previews are not made of: details.reason is pending (asked for: pulled at the next session of the file's client, Retry-After), not_local, changed, unsupported or disabled", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
@@ -35,7 +38,9 @@ func newPreviews(cfg *config.Config, database *db.DB, skipPaths []string) (*prev
 	exe, _ := os.Executable()
 	pcfg := previews.Config{
 		CacheDir: filepath.Join(cfg.PreviewsDir, "cache"), CacheSize: cfg.PreviewsCacheSize, SkipPaths: skipPaths,
-		Runner: &processors.Runner{Config: pc, WorkDir: work, SandboxExe: exe},
+		ArtifactDir: filepath.Join(cfg.PreviewsDir, "artifacts"), ArtifactSize: cfg.PreviewsArtifactSize,
+		RequestPull: database.EnqueuePreview,
+		Runner:      &processors.Runner{Config: pc, WorkDir: work, SandboxExe: exe},
 	}
 	// The links handed out with a card are signed with a key derived from the server's secret.
 	m := hmac.New(sha256.New, []byte(cfg.JWTSecret))
@@ -55,4 +60,22 @@ func previewsOptions(svc *previews.Service) []func(*httpapi.Config) {
 		return nil
 	}
 	return []func(*httpapi.Config){func(c *httpapi.Config) { c.Previews = svc }}
+}
+
+// prunePreviews deletes the previews of files that have no live path any more.
+func prunePreviews(ctx context.Context, svc *previews.Service, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := svc.PruneArtifacts(ctx); err != nil {
+				log.Printf("previews: pruning: %v", err)
+			} else if n > 0 {
+				log.Printf("previews: %d preview file(s) of vanished files deleted", n)
+			}
+		}
+	}
 }

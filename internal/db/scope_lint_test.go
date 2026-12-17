@@ -200,6 +200,8 @@ var unscopedMethods = map[string]string{
 	"SetLLMState":                  "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SetMember":                    "administration: sources, machine tokens, groups, grants (operator or administrator, no archive rows)",
 	"SetWebTokenNarrow":            "accounts, identities, sessions and web tokens (who a caller is, not what they see)",
+	"EnqueuePreview":               "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+	"PreviewCandidates":            "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SkippedNoProcessor":           "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SnapshotFolder":               "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SourceIDByCode":               "administration: sources, machine tokens, groups, grants (operator or administrator, no archive rows)",
