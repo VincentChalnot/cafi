@@ -409,8 +409,8 @@ func hydrateHits(ctx context.Context, tx pgx.Tx, blobIDs, bestPathIDs []int64, s
 	pBlobs, pBest := pa.add(blobIDs), pa.add(bestPathIDs)
 	pCond := ss.cond(authz.Browse, &pa, "fp.source_id", "fp.folder")
 	prows, err := tx.Query(ctx,
-		`SELECT blob_id, code, folder, filename, mtime, cnt FROM (
-		   SELECT fp.blob_id, s.code, fp.folder, fp.filename, fp.mtime,
+		`SELECT blob_id, code, folder, filename, mtime, cnt, version_id, source_id, owner FROM (
+		   SELECT fp.blob_id, s.code, fp.folder, fp.filename, fp.mtime, fp.version_id::text AS version_id, s.id AS source_id, (SELECT username FROM users WHERE id = s.user_id) AS owner,
 		          row_number() OVER (PARTITION BY fp.blob_id ORDER BY (fp.id = ANY(`+pBest+`)) DESC, fp.mtime DESC, fp.id) AS rn,
 		          count(*) OVER (PARTITION BY fp.blob_id) AS cnt
 		     FROM file_paths fp JOIN sources s ON s.id = fp.source_id
@@ -423,10 +423,11 @@ func hydrateHits(ctx context.Context, tx pgx.Tx, blobIDs, bestPathIDs []int64, s
 		var blobID int64
 		var bp BlobPath
 		var cnt int
-		if err := prows.Scan(&blobID, &bp.Source, &bp.Folder, &bp.Filename, &bp.Mtime, &cnt); err != nil {
+		if err := prows.Scan(&blobID, &bp.Source, &bp.Folder, &bp.Filename, &bp.Mtime, &cnt, &bp.FileID, &bp.SourceID, &bp.Owner); err != nil {
 			prows.Close()
 			return nil, err
 		}
+		bp.Access = "owner"
 		h := hits[blobID]
 		h.Paths = append(h.Paths, bp)
 		h.PathCount = cnt

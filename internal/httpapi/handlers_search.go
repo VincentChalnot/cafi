@@ -32,10 +32,14 @@ func (s *Server) advertisedModes() []string {
 var knownFacets = []string{"mime_type", "source", "mtime_year"}
 
 type searchRequest struct {
-	Q       string `json:"q"`
-	Mode    string `json:"mode"`
+	Q    string `json:"q"`
+	Mode string `json:"mode"`
+	// Scope is all (default), personal, received or the id of one space. Source, path and has_content
+	// filters speak of the caller's own inventory: with one of them, only personal files are searched.
+	Scope   string `json:"scope"`
 	Filters struct {
 		Sources      []string `json:"sources"`
+		SourceIDs    []int    `json:"source_ids"`
 		MimePrefixes []string `json:"mime_prefixes"`
 		PathPrefix   string   `json:"path_prefix"`
 		Size         struct {
@@ -157,9 +161,136 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *authn.Princip
 	}
 
 	start := s.now()
-	if fused {
-		return s.searchFused(w, r, p, req, mode, text, prefix, from, to, limit, offset, start)
+	scope := req.Scope
+	if scope == "" {
+		scope = "all"
 	}
+	if scope != "all" && scope != "personal" && scope != "received" && !db.IsUUID(scope) {
+		return invalid("scope must be all, personal, received or the id of a space", "scope")
+	}
+	if len(req.Filters.SourceIDs) > 0 {
+		codes, missing, err := s.cfg.DB.SourceCodesByID(r.Context(), p.Access, req.Filters.SourceIDs)
+		if err != nil {
+			return internalErr(err)
+		}
+		if len(missing) > 0 {
+			return errf(http.StatusUnprocessableEntity, CodeUnknownSource, "filters.source_ids names an unknown source").with("source_ids", missing)
+		}
+		req.Filters.Sources = append(req.Filters.Sources, codes...)
+	}
+	ownOnly := len(req.Filters.Sources) > 0 || prefix != "" || req.Filters.HasContent != nil
+	wantOwn := scope == "all" || scope == "personal"
+	wantShared := (scope == "all" && !ownOnly) || scope == "received" || db.IsUUID(scope)
+	if wantShared && !p.Access.Unrestricted() {
+		if scope == "all" {
+			wantShared = false
+		} else {
+			return errf(http.StatusForbidden, CodeForbidden, "spaces need a credential that is not narrowed to some of your sources")
+		}
+	}
+	if (scope == "received" || db.IsUUID(scope)) && ownOnly {
+		return invalid("source, path and has_content filters apply to your own files only", "scope")
+	}
+
+	own := &searchOut{degraded: []string{}, facets: map[string][]countDTO{}}
+	if wantOwn {
+		var e *apiError
+		if fused {
+			own, e = s.searchFused(r, p, req, mode, text, prefix, from, to, limit, offset)
+		} else {
+			own, e = s.searchFilename(r, p, req, text, prefix, from, to, limit, offset)
+		}
+		if e != nil {
+			return e
+		}
+	}
+	var shared []db.SharedHit
+	var sharedTotal int64
+	var sharedEstimate, sharedFuzzy bool
+	if wantShared {
+		arms := map[string][]string{"filename": {db.ArmFilename}, "content": {db.ArmContent}, "hybrid": {db.ArmFilename, db.ArmContent}}[mode]
+		if len(arms) > 0 {
+			sp := db.SharedSearchParams{
+				Q: text, Arms: arms, MimePrefixes: req.Filters.MimePrefixes,
+				SizeMin: req.Filters.Size.Min, SizeMax: req.Filters.Size.Max, MtimeFrom: from, MtimeTo: to,
+				Limit: max(0, limit-len(own.hits)), Offset: max(0, offset-int(own.total)), Timeout: s.cfg.SearchTimeout,
+			}
+			if db.IsUUID(scope) {
+				sp.SpaceID = scope
+			}
+			f := s.cfg.Fusion.withDefaults()
+			sp.K, sp.Weights = f.K, db.Weights{Filename: f.Filename, Content: f.Content, Semantic: f.Semantic, RRFK: f.RRFK}
+			if !wantOwn {
+				sp.Limit, sp.Offset = limit, offset
+			}
+			res, err := s.cfg.DB.SearchShared(r.Context(), p.UserID, sp)
+			if err != nil {
+				return internalErr(err)
+			}
+			shared, sharedTotal, sharedEstimate, sharedFuzzy = res.Hits, res.Total, res.TotalIsEstimate, res.Fuzzy
+		}
+	}
+	hits := own.hits
+	for _, h := range shared {
+		hits = append(hits, sharedHitDTO(h))
+	}
+	if hits == nil {
+		hits = []hitDTO{}
+	}
+	modeUsed := own.modeUsed
+	if !wantOwn {
+		modeUsed = mode
+		if text == "" {
+			modeUsed = "browse"
+		}
+	}
+	if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
+		info.results = len(hits)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total":              own.total + sharedTotal,
+		"total_is_estimate":  own.estimate || sharedEstimate,
+		"took_ms":            s.now().Sub(start).Milliseconds(),
+		"mode_used":          modeUsed,
+		"fuzzy":              own.fuzzy || sharedFuzzy,
+		"degraded":           own.degraded,
+		"results":            hits,
+		"facets":             own.facets,
+		"facets_approximate": own.facetsApprox,
+	})
+	return nil
+}
+
+// searchOut is the answer of one search over the caller's own files, before the files shared with them are added.
+type searchOut struct {
+	total        int64
+	estimate     bool
+	fuzzy        bool
+	degraded     []string
+	hits         []hitDTO
+	facets       map[string][]countDTO
+	facetsApprox bool
+	modeUsed     string
+}
+
+// sharedHitDTO is a received file as search shows it: its name, size, type and date, with the
+// identifiers of the file and its space. Never a hash, a private path or (without content access) a snippet.
+func sharedHitDTO(h db.SharedHit) hitDTO {
+	f := h.SpaceFile
+	hls := make([]highlightDTO, 0, len(h.Highlights))
+	for _, hl := range h.Highlights {
+		hls = append(hls, highlightDTO{ProcessorCode: hl.Processor, BlockKind: hl.Kind, BlockIndex: hl.Index, CharStart: hl.Start, CharEnd: hl.End, Snippet: hl.Snippet, Arm: hl.Arm})
+	}
+	return hitDTO{
+		Size: f.Size, MimeType: f.MimeType, Score: h.Score, MatchedOn: h.MatchedOn,
+		Paths: []blobPathDTO{{FileID: f.FileID, SpaceID: f.SpaceID, Owner: f.Owner, Access: f.Access,
+			Folder: f.Folder, Filename: f.Filename, Path: joinPath(f.Folder, f.Filename), Mtime: rfc3339(f.Mtime)}},
+		PathCount: 1, Highlights: hls, Artifacts: []string{}, HasContent: f.Access == "content" || f.Access == "owner",
+	}
+}
+
+// searchFilename answers the filename and browse mode over the caller's own files.
+func (s *Server) searchFilename(r *http.Request, p *authn.Principal, req searchRequest, text, prefix string, from, to *int64, limit, offset int) (*searchOut, *apiError) {
 	res, err := s.cfg.DB.Search(r.Context(), p.Access, db.SearchParams{
 		Q: text, Sources: req.Filters.Sources, MimePrefixes: req.Filters.MimePrefixes, PathPrefix: prefix,
 		SizeMin: req.Filters.Size.Min, SizeMax: req.Filters.Size.Max, MtimeFrom: from, MtimeTo: to,
@@ -169,11 +300,10 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *authn.Princip
 	var unknown *db.UnknownSourcesError
 	switch {
 	case errors.As(err, &unknown):
-		return errf(http.StatusUnprocessableEntity, CodeUnknownSource, "filters.sources names an unknown source").with("sources", unknown.Codes)
+		return nil, errf(http.StatusUnprocessableEntity, CodeUnknownSource, "filters.sources names an unknown source").with("sources", unknown.Codes)
 	case err != nil:
-		return internalErr(err)
+		return nil, internalErr(err)
 	}
-
 	hits := make([]hitDTO, 0, len(res.Hits))
 	matched := []string{}
 	modeUsed := "browse"
@@ -197,21 +327,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *authn.Princip
 			facets[f] = append(facets[f], countDTO{Value: v.Value, Count: v.Count})
 		}
 	}
-	if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
-		info.results = len(hits)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"total":              res.Total,
-		"total_is_estimate":  res.TotalIsEstimate,
-		"took_ms":            s.now().Sub(start).Milliseconds(),
-		"mode_used":          modeUsed,
-		"fuzzy":              res.Fuzzy,
-		"degraded":           []string{},
-		"results":            hits,
-		"facets":             facets,
-		"facets_approximate": res.FacetsApproximate,
-	})
-	return nil
+	return &searchOut{total: res.Total, estimate: res.TotalIsEstimate, fuzzy: res.Fuzzy, degraded: []string{}, hits: hits, facets: facets, facetsApprox: res.FacetsApproximate, modeUsed: modeUsed}, nil
 }
 
 type highlightDTO struct {
@@ -226,7 +342,7 @@ type highlightDTO struct {
 }
 
 type hitDTO struct {
-	Blake3     string         `json:"blake3"`
+	Blake3     string         `json:"blake3,omitempty"`
 	Size       int64          `json:"size"`
 	MimeType   *string        `json:"mime_type"`
 	Score      float64        `json:"score"`
@@ -239,7 +355,7 @@ type hitDTO struct {
 }
 
 // searchFused answers the content, semantic and hybrid modes (spec 06).
-func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *authn.Principal, req searchRequest, mode, text, prefix string, from, to *int64, limit, offset int, start time.Time) *apiError {
+func (s *Server) searchFused(r *http.Request, p *authn.Principal, req searchRequest, mode, text, prefix string, from, to *int64, limit, offset int) (*searchOut, *apiError) {
 	fp := db.FusedParams{
 		SearchParams: db.SearchParams{
 			Q: text, Sources: req.Filters.Sources, MimePrefixes: req.Filters.MimePrefixes, PathPrefix: prefix,
@@ -267,7 +383,7 @@ func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *authn.Pr
 		vec, err := s.cfg.Embedder.QueryVector(r.Context(), text)
 		switch {
 		case err != nil && mode == "semantic":
-			return errf(http.StatusServiceUnavailable, CodeEmbedderDown, "the embedding service is not reachable")
+			return nil, errf(http.StatusServiceUnavailable, CodeEmbedderDown, "the embedding service is not reachable")
 		case err != nil:
 			// Hybrid degrades: the other arms still answer, and the response says so.
 			s.log.Warn("semantic arm unavailable", "request_id", requestID(r))
@@ -281,9 +397,9 @@ func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *authn.Pr
 	var unknown *db.UnknownSourcesError
 	switch {
 	case errors.As(err, &unknown):
-		return errf(http.StatusUnprocessableEntity, CodeUnknownSource, "filters.sources names an unknown source").with("sources", unknown.Codes)
+		return nil, errf(http.StatusUnprocessableEntity, CodeUnknownSource, "filters.sources names an unknown source").with("sources", unknown.Codes)
 	case err != nil:
-		return internalErr(err)
+		return nil, internalErr(err)
 	}
 	hits := make([]hitDTO, 0, len(res.Hits))
 	for _, h := range res.Hits {
@@ -305,19 +421,11 @@ func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *authn.Pr
 			facets[name] = append(facets[name], countDTO{Value: v.Value, Count: v.Count})
 		}
 	}
-	if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
-		info.results = len(hits)
-	}
 	if degraded == nil {
 		degraded = []string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"total": res.Total, "total_is_estimate": res.TotalIsEstimate, "took_ms": s.now().Sub(start).Milliseconds(),
-		"mode_used": mode, "fuzzy": false, "degraded": degraded, "results": hits, "facets": facets,
-		// Facets of a fused search are computed over the fused candidates only.
-		"facets_approximate": len(req.Facets) > 0,
-	})
-	return nil
+	// Facets of a fused search are computed over the fused candidates only.
+	return &searchOut{total: res.Total, estimate: res.TotalIsEstimate, degraded: degraded, hits: hits, facets: facets, facetsApprox: len(req.Facets) > 0, modeUsed: mode}, nil
 }
 
 func contains(list []string, v string) bool {
