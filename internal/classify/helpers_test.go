@@ -185,6 +185,16 @@ func (s *stack) current(folder string) *db.Decision {
 	return d
 }
 
+// owner is the owner of the stack's source.
+func (s *stack) owner() int {
+	s.t.Helper()
+	id, err := s.d.SourceOwner(context.Background(), s.src)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return id
+}
+
 func (s *stack) chatCount() int { return len(s.fake.ChatRequests()) }
 
 func (s *stack) decisionRows() int {

@@ -9,7 +9,7 @@ import (
 
 // scoreCoherence computes and stores the coherence of a folder next to its
 // effective decision.
-func (s *Service) scoreCoherence(ctx context.Context, f *db.Folder, cur *db.Decision) error {
+func (s *Service) scoreCoherence(ctx context.Context, ownerID int, f *db.Folder, cur *db.Decision) error {
 	co := s.Cfg.Coherence
 	kids, err := s.builder.Children(ctx, f, 500)
 	if err != nil {
@@ -26,7 +26,7 @@ func (s *Service) scoreCoherence(ctx context.Context, f *db.Folder, cur *db.Deci
 	var theme *float64
 	var res ThemeResult
 	if len(children) > 0 {
-		res = GroupThemes(children, s.similarity(ctx, children), co.ThemeSimilarity)
+		res = GroupThemes(children, s.similarity(ctx, ownerID, children), co.ThemeSimilarity)
 		theme = &res.Share
 	}
 	files, err := s.DB.FolderFileList(ctx, f, 5000)
@@ -57,7 +57,7 @@ func (s *Service) scoreCoherence(ctx context.Context, f *db.Folder, cur *db.Deci
 // similarity returns the cosine similarity of two theme labels by the
 // embeddings of the labels, or 0 when there is no embedder (labels are then
 // grouped by exact equality only).
-func (s *Service) similarity(ctx context.Context, children []ChildTheme) func(a, b string) float64 {
+func (s *Service) similarity(ctx context.Context, ownerID int, children []ChildTheme) func(a, b string) float64 {
 	if s.Embed == nil || s.Embed.ActiveModel() == nil {
 		return func(a, b string) float64 { return 0 }
 	}
@@ -69,7 +69,7 @@ func (s *Service) similarity(ctx context.Context, children []ChildTheme) func(a,
 			labels = append(labels, c.Theme)
 		}
 	}
-	vecs, err := s.Embed.LabelVectors(ctx, labels)
+	vecs, err := s.Embed.LabelVectors(ctx, ownerID, labels)
 	if err != nil {
 		s.Log.Warn("classification: themes grouped by exact label (embedder unavailable)", "error", err)
 		return func(a, b string) float64 { return 0 }

@@ -7,14 +7,13 @@ import (
 	"strings"
 
 	"github.com/VincentChalnot/cafi/internal/aiconfig"
-	"github.com/VincentChalnot/cafi/internal/classify"
 	"github.com/VincentChalnot/cafi/internal/pdfeval"
 	"github.com/VincentChalnot/cafi/internal/processors"
 	"github.com/spf13/cobra"
 )
 
 func pdfEvalCmd() *cobra.Command {
-	var source, only string
+	var source, owner, only string
 	var roots []string
 	var sample, excerpt int
 	var seed int64
@@ -41,6 +40,12 @@ Needs [llm] in CAFI_AI_FILE, and the folders of the source computed.`,
 				return err
 			}
 			defer pool.Close()
+			if source != "" {
+				// Name the ambiguity here, not as an empty sample.
+				if _, err := sourceID(ctx, database, source, owner); err != nil {
+					return err
+				}
+			}
 			svc, ai, err := newClassifier(ctx, cfg, database, "")
 			if err != nil {
 				return err
@@ -69,10 +74,6 @@ Needs [llm] in CAFI_AI_FILE, and the folders of the source computed.`,
 			defer func() { _ = os.RemoveAll(work) }()
 			exe, _ := os.Executable()
 			runner := &processors.Runner{Config: pc, WorkDir: work, SandboxExe: exe}
-			res, err := classify.LoadResolver(ctx, database)
-			if err != nil {
-				return err
-			}
 			rootMap := map[string]string{}
 			for _, r := range roots {
 				code, dir, ok := strings.Cut(r, "=")
@@ -83,8 +84,8 @@ Needs [llm] in CAFI_AI_FILE, and the folders of the source computed.`,
 			}
 			errOut := cmd.ErrOrStderr()
 			rep, err := pdfeval.Run(ctx, pdfeval.Options{
-				DB: database, Judge: svc, Methods: pdfeval.Methods(pe, runner, nil), Resolver: res,
-				Source: source, Roots: rootMap, Seed: seed, Sample: pe.Sample, ExcerptChars: excerpt, MinTextChars: pe.MinTextChars,
+				DB: database, Judge: svc, Methods: pdfeval.Methods(pe, runner, nil),
+				Source: source, Owner: owner, Roots: rootMap, Seed: seed, Sample: pe.Sample, ExcerptChars: excerpt, MinTextChars: pe.MinTextChars,
 				BlindNames: blind, Wait: !noWait, PromptVersion: svc.Prompts.Files.Version,
 				Progress: func(s string) { _, _ = fmt.Fprintln(errOut, s) },
 			})
@@ -99,6 +100,7 @@ Needs [llm] in CAFI_AI_FILE, and the folders of the source computed.`,
 		},
 	}
 	cmd.Flags().StringVar(&source, "source", "", "Only the PDFs of this source (default: every local source)")
+	cmd.Flags().StringVar(&owner, "owner", "", "Username of the owner: needed when several users have a source with the --source code (without --source: only this user's PDFs)")
 	cmd.Flags().IntVar(&sample, "sample", 30, "Number of PDFs (default: [pdf_eval] sample)")
 	cmd.Flags().Int64Var(&seed, "seed", 1, "Seed of the sample: the same seed on the same data draws the same PDFs")
 	cmd.Flags().IntVar(&excerpt, "excerpt-chars", 0, "Characters of each extract the classifier gets (default [pdf_eval] excerpt_chars, then [classify.summary] excerpt_chars)")

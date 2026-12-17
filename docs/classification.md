@@ -191,6 +191,45 @@ the effective decisions by the meaning of their embeddings into **categories**
 `rename`, `merge`, `reject`: only validated categories are offered to the model
 as the vocabulary to reuse. A merge pins its labels.
 
+### Whose themes (D245, D246)
+
+**D245. The taxonomy belongs to one owner.** A source belongs to one user and
+each user organises their own archive: categories, labels and label embeddings
+carry `owner_id` (migration 00083) and are unique per owner, so two owners can
+both have a "Factures". Everything that reads the taxonomy is keyed by the owner
+of the source it works on, and filtered in SQL before any aggregate:
+
+- the classification worker takes the owner with the folder it claims
+  (`ClassifyClaim.OwnerID`): the vocabulary offered to the model, the label
+  embeddings behind the coherence score, and the few-shot examples (human
+  decisions of the *same owner's* sources only) never cross owners;
+- consolidation, `taxonomy list/validate/reject/rename/merge`, label moves and
+  the label counts of the taxonomy view act on the caller's taxonomy; an id from
+  another owner is "not found", also at the SQL level (`WHERE owner_id = …`);
+- the tidy proposer reads folders and taxonomy for the plan's owner
+  (`TidyNodes`, `TidyTaxonomy`); the review lists, counts and dashboard are
+  compiled from the caller's scope, which since owner-only authority holds the
+  caller's own sources (and the theme counts add the owner filter anyway);
+- spaces shared with a user are search-read-only: they add nothing to their
+  taxonomy and are never classified for them;
+- consolidation reports counts over the whole taxonomy, so a credential narrowed
+  to part of the archive cannot run it; it can still read and edit what it sees.
+
+Operator commands take `taxonomy --owner USERNAME`; with one source owner it is
+inferred. `classify eval` and `pdfeval` use the taxonomy of each source's owner.
+
+**D246. The state of the model endpoint is kept per owner.** `llm_state` has one
+row per owner (migration 00084), written by the worker while it works on that
+owner's folders, so a dashboard shows what was seen for the caller's own queue.
+
+*Upgrade.* On an installation with a single owner of sources (additional login
+accounts do not count) the existing categories, labels, embeddings and endpoint
+state become that owner's. With several owners the legacy taxonomy cannot be
+attributed: its rows stay without owner (invisible to everyone, kept for an
+operator), the label embeddings (a cache) are dropped, and the endpoint state is
+dropped; owners rebuild theirs with `taxonomy consolidate`. Down refuses to merge
+several owners' taxonomies.
+
 ## Evaluating
 
 `cafi-server classify eval --source S --manifest manifest.json` scores the

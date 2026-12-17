@@ -39,11 +39,11 @@ type taxCategory struct {
 
 // Consolidate groups the themes of the current decisions. It needs the
 // embedder.
-func (s *Curator) Consolidate(ctx context.Context) (*ConsolidateReport, error) {
+func (s *Curator) Consolidate(ctx context.Context, ownerID int) (*ConsolidateReport, error) {
 	if s.Embed == nil || s.Embed.ActiveModel() == nil {
 		return nil, fmt.Errorf("theme consolidation needs the embedder: configure [embedder]")
 	}
-	uses, err := s.DB.ThemeUses(ctx)
+	uses, err := s.DB.ThemeUses(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +79,7 @@ func (s *Curator) Consolidate(ctx context.Context) (*ConsolidateReport, error) {
 		return labels[i].key < labels[j].key
 	})
 
-	cats, _, err := s.DB.Taxonomy(ctx)
+	cats, _, err := s.DB.Taxonomy(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +109,7 @@ func (s *Curator) Consolidate(ctx context.Context) (*ConsolidateReport, error) {
 			add(l.Display)
 		}
 	}
-	vecs, err := s.Embed.LabelVectors(ctx, texts)
+	vecs, err := s.Embed.LabelVectors(ctx, ownerID, texts)
 	if err != nil {
 		return nil, err
 	}
@@ -159,19 +159,19 @@ func (s *Curator) Consolidate(ctx context.Context) (*ConsolidateReport, error) {
 		}
 		if best != nil && bestSim >= thr {
 			sim := bestSim
-			if err := s.DB.AssignLabel(ctx, l.key, l.display, &best.id, &sim, false); err != nil {
+			if err := s.DB.AssignLabel(ctx, ownerID, l.key, l.display, &best.id, &sim, false); err != nil {
 				return nil, err
 			}
 			best.vecs = append(best.vecs, l.vec)
 			rep.Attached++
 			continue
 		}
-		id, err := s.DB.CreateCategory(ctx, l.display)
+		id, err := s.DB.CreateCategory(ctx, ownerID, l.display)
 		if err != nil {
 			return nil, err
 		}
 		one := 1.0
-		if err := s.DB.AssignLabel(ctx, l.key, l.display, &id, &one, false); err != nil {
+		if err := s.DB.AssignLabel(ctx, ownerID, l.key, l.display, &id, &one, false); err != nil {
 			return nil, err
 		}
 		tcs = append(tcs, &taxCategory{id: id, canonical: l.display, status: db.CategoryPending, vecs: [][]float32{l.vec}})
@@ -187,8 +187,8 @@ type ThemeResolver struct {
 
 // LoadResolver reads the taxonomy: labels of pending and validated categories
 // resolve to the canonical name.
-func LoadResolver(ctx context.Context, d *db.DB) (*ThemeResolver, error) {
-	cats, _, err := d.Taxonomy(ctx)
+func LoadResolver(ctx context.Context, d *db.DB, ownerID int) (*ThemeResolver, error) {
+	cats, _, err := d.Taxonomy(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}

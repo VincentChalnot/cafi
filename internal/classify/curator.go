@@ -94,12 +94,12 @@ type LabelView struct {
 	Uses int64
 }
 
-// TaxonomyView returns the categories with their labels and the number of
+// TaxonomyView returns the scope user's categories with their labels and the number of
 // folders using each, and the labels in use that belong to no category yet, as the
 // scope sees them: counts are those of visible folders, and a label used only
 // below hidden folders is not shown, nor a category whose labels all are.
 func (c *Curator) TaxonomyView(ctx context.Context, sc authz.Scope) ([]CategoryView, []LabelView, error) {
-	cats, _, err := c.DB.Taxonomy(ctx)
+	cats, _, err := c.DB.Taxonomy(ctx, sc.UserID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -107,7 +107,7 @@ func (c *Curator) TaxonomyView(ctx context.Context, sc authz.Scope) ([]CategoryV
 	if err != nil {
 		return nil, nil, err
 	}
-	all, err := c.DB.ThemeUses(ctx)
+	all, err := c.DB.ThemeUses(ctx, sc.UserID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -159,15 +159,16 @@ func (c *Curator) TaxonomyView(ctx context.Context, sc authz.Scope) ([]CategoryV
 	return cvs, loose, nil
 }
 
-// MoveLabel puts a theme label (normalised or as written) in a category, or in
-// none (categoryID 0). The label is pinned there: consolidation leaves it alone.
-func (c *Curator) MoveLabel(ctx context.Context, label string, categoryID int) error {
+// MoveLabel puts a theme label (normalised or as written) of an owner's taxonomy
+// in one of their categories, or in none (categoryID 0). The label is pinned
+// there: consolidation leaves it alone.
+func (c *Curator) MoveLabel(ctx context.Context, ownerID int, label string, categoryID int) error {
 	key := Normalize(label)
 	if key == "" {
 		return fmt.Errorf("empty label")
 	}
 	display := label
-	cats, _, err := c.DB.Taxonomy(ctx)
+	cats, _, err := c.DB.Taxonomy(ctx, ownerID)
 	if err != nil {
 		return err
 	}
@@ -186,12 +187,12 @@ func (c *Curator) MoveLabel(ctx context.Context, label string, categoryID int) e
 		return db.ErrNotFound
 	}
 	if categoryID == 0 {
-		return c.DB.AssignLabel(ctx, key, display, nil, nil, true)
+		return c.DB.AssignLabel(ctx, ownerID, key, display, nil, nil, true)
 	}
-	return c.DB.AssignLabel(ctx, key, display, &categoryID, nil, true)
+	return c.DB.AssignLabel(ctx, ownerID, key, display, &categoryID, nil, true)
 }
-func (s *Curator) vocabulary(ctx context.Context) ([]string, error) {
-	v, err := s.DB.Vocabulary(ctx)
+func (s *Curator) vocabulary(ctx context.Context, ownerID int) ([]string, error) {
+	v, err := s.DB.Vocabulary(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}

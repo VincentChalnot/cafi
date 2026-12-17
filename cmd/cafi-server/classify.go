@@ -121,21 +121,11 @@ func rescanHook(cur *classify.Curator, workers *classify.Service, plans *tidy.St
 	}
 }
 
-func sourceID(ctx context.Context, database *db.DB, code string) (int, error) {
+func sourceID(ctx context.Context, database *db.DB, code, owner string) (int, error) {
 	if code == "" {
 		return 0, fmt.Errorf("--source is required")
 	}
-	ids, err := database.SourceIDByCode(ctx, code)
-	if err != nil {
-		return 0, err
-	}
-	switch len(ids) {
-	case 0:
-		return 0, fmt.Errorf("no source %q", code)
-	case 1:
-		return ids[0], nil
-	}
-	return 0, fmt.Errorf("source code %q exists for several users", code)
+	return database.ResolveSource(ctx, code, owner)
 }
 
 func classifyCmd() *cobra.Command {
@@ -143,8 +133,9 @@ func classifyCmd() *cobra.Command {
 		Use:   "classify",
 		Short: "Classify folders (project, thematic block, mixed) with the LLM: queue, corrections, prompts, evaluation, themes",
 	}
-	var source, prefix, promptsDir string
+	var source, owner, prefix, promptsDir string
 	var noWait bool
+	root.PersistentFlags().StringVar(&owner, "owner", "", "Username of the owner of the source or taxonomy: needed when several users have a source with this code (default: the only owner)")
 
 	// run opens the database and the service, then calls f.
 	with := func(f func(ctx context.Context, out io.Writer, database *db.DB, svc *classify.Service, ai *aiconfig.Config) error) func(*cobra.Command, []string) error {
@@ -181,7 +172,7 @@ func classifyCmd() *cobra.Command {
 	}
 	var force bool
 	enqueue.RunE = plain(func(ctx context.Context, out io.Writer, database *db.DB) error {
-		ids, err := sourceIDs(ctx, database, source)
+		ids, err := sourceIDs(ctx, database, source, owner)
 		if err != nil {
 			return err
 		}
@@ -250,7 +241,7 @@ func classifyCmd() *cobra.Command {
 	prio := &cobra.Command{Use: "prioritize", Short: "Classify a subtree first (the folders below it, then it, ahead of the rest)"}
 	var priority int
 	prio.RunE = plain(func(ctx context.Context, out io.Writer, database *db.DB) error {
-		id, err := sourceID(ctx, database, source)
+		id, err := sourceID(ctx, database, source, owner)
 		if err != nil {
 			return err
 		}
@@ -265,7 +256,7 @@ func classifyCmd() *cobra.Command {
 	correct := &cobra.Command{Use: "correct", Short: "Record a human decision on a folder: it wins over every other and becomes a few-shot example"}
 	var kind, theme, note string
 	correct.RunE = with(func(ctx context.Context, out io.Writer, database *db.DB, svc *classify.Service, ai *aiconfig.Config) error {
-		id, err := sourceID(ctx, database, source)
+		id, err := sourceID(ctx, database, source, owner)
 		if err != nil {
 			return err
 		}
@@ -290,7 +281,7 @@ func classifyCmd() *cobra.Command {
 		Short: "Classify a subtree again, e.g. with another prompt; the earlier decisions stay on record (see compare)",
 	}
 	reclass.RunE = with(func(ctx context.Context, out io.Writer, database *db.DB, svc *classify.Service, ai *aiconfig.Config) error {
-		id, err := sourceID(ctx, database, source)
+		id, err := sourceID(ctx, database, source, owner)
 		if err != nil {
 			return err
 		}
@@ -314,7 +305,7 @@ func classifyCmd() *cobra.Command {
 	compare := &cobra.Command{Use: "compare", Short: "Compare the verdicts of two prompt versions on the same subtree"}
 	var va, vb string
 	compare.RunE = with(func(ctx context.Context, out io.Writer, database *db.DB, svc *classify.Service, ai *aiconfig.Config) error {
-		id, err := sourceID(ctx, database, source)
+		id, err := sourceID(ctx, database, source, owner)
 		if err != nil {
 			return err
 		}
@@ -374,7 +365,7 @@ func classifyCmd() *cobra.Command {
 
 	summary := &cobra.Command{Use: "summary", Short: "Print what the model would see for a folder (no request is made)"}
 	summary.RunE = with(func(ctx context.Context, out io.Writer, database *db.DB, svc *classify.Service, ai *aiconfig.Config) error {
-		id, err := sourceID(ctx, database, source)
+		id, err := sourceID(ctx, database, source, owner)
 		if err != nil {
 			return err
 		}
@@ -394,7 +385,7 @@ func classifyCmd() *cobra.Command {
 		Short: "Score the decisions of a source against the manifest of the fixtures tree (confusion matrix on kind, theme agreement)",
 	}
 	eval.RunE = plain(func(ctx context.Context, out io.Writer, database *db.DB) error {
-		id, err := sourceID(ctx, database, source)
+		id, err := sourceID(ctx, database, source, owner)
 		if err != nil {
 			return err
 		}
@@ -402,7 +393,11 @@ func classifyCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		res, err := classify.LoadResolver(ctx, database)
+		ownerID, err := database.SourceOwner(ctx, id)
+		if err != nil {
+			return err
+		}
+		res, err := classify.LoadResolver(ctx, database, ownerID)
 		if err != nil {
 			return err
 		}
@@ -436,7 +431,7 @@ func classifyCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		ids, err := sourceIDs(ctx, database, source)
+		ids, err := sourceIDs(ctx, database, source, owner)
 		if err != nil {
 			return err
 		}
@@ -463,26 +458,33 @@ func classifyCmd() *cobra.Command {
 	}
 	rescan.Flags().StringVar(&source, "source", "", "Source code (default: every source)")
 
-	root.AddCommand(enqueue, run, rescan, status, prio, correct, reclass, compare, prompts, summary, eval, taxonomyCmd(with, plain))
+	root.AddCommand(enqueue, run, rescan, status, prio, correct, reclass, compare, prompts, summary, eval, taxonomyCmd(with, plain, &owner))
 	return root
 }
 
-func sourceIDs(ctx context.Context, database *db.DB, code string) ([]int, error) {
+// sourceIDs is the source with this code, or with no code every source (of the
+// owner, when one is given).
+func sourceIDs(ctx context.Context, database *db.DB, code, owner string) ([]int, error) {
 	if code == "" {
-		return database.AllSourceIDs(ctx)
+		return database.OwnerSourceIDs(ctx, owner)
 	}
-	id, err := sourceID(ctx, database, code)
+	id, err := sourceID(ctx, database, code, owner)
 	return []int{id}, err
 }
 
 func taxonomyCmd(
 	with func(func(context.Context, io.Writer, *db.DB, *classify.Service, *aiconfig.Config) error) func(*cobra.Command, []string) error,
 	plain func(func(context.Context, io.Writer, *db.DB) error) func(*cobra.Command, []string) error,
+	ownerFlag *string,
 ) *cobra.Command {
-	tax := &cobra.Command{Use: "taxonomy", Short: "Theme categories: consolidate the labels by meaning, then validate, rename, merge or reject"}
+	tax := &cobra.Command{Use: "taxonomy", Short: "A user's theme categories: consolidate the labels by meaning, then validate, rename, merge or reject"}
 	list := &cobra.Command{Use: "list", Short: "Categories with their synonyms"}
 	list.RunE = plain(func(ctx context.Context, out io.Writer, database *db.DB) error {
-		cats, loose, err := database.Taxonomy(ctx)
+		ownerID, err := database.TaxonomyOwner(ctx, *ownerFlag)
+		if err != nil {
+			return err
+		}
+		cats, loose, err := database.Taxonomy(ctx, ownerID)
 		if err != nil {
 			return err
 		}
@@ -503,14 +505,18 @@ func taxonomyCmd(
 	})
 	cons := &cobra.Command{Use: "consolidate", Short: "Group the theme labels of the decisions into pending categories (needs the embedder)"}
 	cons.RunE = with(func(ctx context.Context, out io.Writer, database *db.DB, svc *classify.Service, ai *aiconfig.Config) error {
-		r, err := svc.Consolidate(ctx)
+		ownerID, err := database.TaxonomyOwner(ctx, *ownerFlag)
+		if err != nil {
+			return err
+		}
+		r, err := svc.Consolidate(ctx, ownerID)
 		if err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(out, "%d label(s): %d attached to a category, %d new pending categor(ies), %d unchanged\n", r.Labels, r.Attached, r.NewCategories, r.Unchanged)
 		return nil
 	})
-	byID := func(use, short string, args cobra.PositionalArgs, f func(ctx context.Context, d *db.DB, args []string) error) *cobra.Command {
+	byID := func(use, short string, args cobra.PositionalArgs, f func(ctx context.Context, d *db.DB, ownerID int, args []string) error) *cobra.Command {
 		c := &cobra.Command{Use: use, Short: short, Args: args}
 		c.RunE = func(cmd *cobra.Command, a []string) error {
 			ctx := cmd.Context()
@@ -519,7 +525,11 @@ func taxonomyCmd(
 				return err
 			}
 			defer pool.Close()
-			return f(ctx, database, a)
+			ownerID, err := database.TaxonomyOwner(ctx, *ownerFlag)
+			if err != nil {
+				return err
+			}
+			return f(ctx, database, ownerID, a)
 		}
 		return c
 	}
@@ -530,28 +540,28 @@ func taxonomyCmd(
 		}
 		return n, nil
 	}
-	validate := byID("validate ID", "Validate a category: its name joins the vocabulary offered to the model", cobra.ExactArgs(1), func(ctx context.Context, d *db.DB, a []string) error {
+	validate := byID("validate ID", "Validate a category: its name joins the vocabulary offered to the model", cobra.ExactArgs(1), func(ctx context.Context, d *db.DB, ownerID int, a []string) error {
 		id, err := atoi(a[0])
 		if err != nil {
 			return err
 		}
-		return d.SetCategoryStatus(ctx, id, db.CategoryValidated)
+		return d.SetCategoryStatus(ctx, ownerID, id, db.CategoryValidated)
 	})
-	reject := byID("reject ID", "Reject a proposed category: its labels stay as they are and are not proposed again", cobra.ExactArgs(1), func(ctx context.Context, d *db.DB, a []string) error {
+	reject := byID("reject ID", "Reject a proposed category: its labels stay as they are and are not proposed again", cobra.ExactArgs(1), func(ctx context.Context, d *db.DB, ownerID int, a []string) error {
 		id, err := atoi(a[0])
 		if err != nil {
 			return err
 		}
-		return d.SetCategoryStatus(ctx, id, db.CategoryRejected)
+		return d.SetCategoryStatus(ctx, ownerID, id, db.CategoryRejected)
 	})
-	rename := byID("rename ID NAME", "Change the canonical name of a category", cobra.ExactArgs(2), func(ctx context.Context, d *db.DB, a []string) error {
+	rename := byID("rename ID NAME", "Change the canonical name of a category", cobra.ExactArgs(2), func(ctx context.Context, d *db.DB, ownerID int, a []string) error {
 		id, err := atoi(a[0])
 		if err != nil {
 			return err
 		}
-		return d.RenameCategory(ctx, id, a[1])
+		return d.RenameCategory(ctx, ownerID, id, a[1])
 	})
-	merge := byID("merge FROM INTO", "Merge category FROM into INTO", cobra.ExactArgs(2), func(ctx context.Context, d *db.DB, a []string) error {
+	merge := byID("merge FROM INTO", "Merge category FROM into INTO", cobra.ExactArgs(2), func(ctx context.Context, d *db.DB, ownerID int, a []string) error {
 		from, err := atoi(a[0])
 		if err != nil {
 			return err
@@ -560,7 +570,7 @@ func taxonomyCmd(
 		if err != nil {
 			return err
 		}
-		return d.MergeCategories(ctx, from, into)
+		return d.MergeCategories(ctx, ownerID, from, into)
 	})
 	tax.AddCommand(list, cons, validate, reject, rename, merge)
 	return tax

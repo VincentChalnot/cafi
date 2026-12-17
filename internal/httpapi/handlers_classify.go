@@ -37,7 +37,7 @@ func requirePerm(p *authn.Principal, perm authz.Perm, f *db.Folder) *apiError {
 }
 
 // requireSomewhere checks a permission held on at least one source: for the
-// instance-wide taxonomy, which has no folder to hold it on.
+// caller's own taxonomy, which has no folder to hold it on.
 func requireSomewhere(p *authn.Principal, perm authz.Perm) *apiError {
 	if !p.Access.CanSomewhere(perm) {
 		return errf(http.StatusForbidden, CodeForbidden, "you do not have the "+string(perm)+" permission on any source").with("permission", string(perm))
@@ -405,12 +405,10 @@ type labelDTO struct {
 }
 
 type categoryDTO struct {
-	ID        int    `json:"id"`
-	Canonical string `json:"canonical"`
-	Status    string `json:"status"`
-	Uses      int64  `json:"uses"`
-	// Paperless: the files of folders whose verdict falls in this category are candidates for Paperless.
-	Paperless bool       `json:"paperless"`
+	ID        int        `json:"id"`
+	Canonical string     `json:"canonical"`
+	Status    string     `json:"status"`
+	Uses      int64      `json:"uses"`
 	Labels    []labelDTO `json:"labels"`
 }
 
@@ -432,7 +430,7 @@ func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *authn.Princ
 	}
 	out := make([]categoryDTO, 0, len(cats))
 	for _, c := range cats {
-		dto := categoryDTO{ID: c.ID, Canonical: c.Canonical, Status: c.Status, Uses: c.Uses, Paperless: c.Paperless, Labels: []labelDTO{}}
+		dto := categoryDTO{ID: c.ID, Canonical: c.Canonical, Status: c.Status, Uses: c.Uses, Labels: []labelDTO{}}
 		for _, l := range c.Labels {
 			dto.Labels = append(dto.Labels, labelDTO{Label: l.Label, Display: l.Display, Uses: use[l.Label], Pinned: l.Pinned, Similarity: l.Similarity})
 		}
@@ -459,14 +457,18 @@ func (s *Server) taxonomyConsolidate(w http.ResponseWriter, r *http.Request, p *
 	if e := requireAdmin(p); e != nil {
 		return e
 	}
-	// Consolidation reads every label of the instance and reports counts over all of them.
-	if e := requireSomewhere(p, authz.Admin); e != nil {
+	// Consolidation reads every label of the caller's archive and reports counts
+	// over all of them: a credential narrowed to part of it cannot run it.
+	if e := requireSomewhere(p, authz.Decide); e != nil {
 		return e
+	}
+	if !p.Access.Unrestricted() {
+		return errf(http.StatusForbidden, CodeForbidden, "consolidation covers the whole taxonomy: this credential is restricted to part of the archive")
 	}
 	if s.curator.Embed == nil {
 		return errf(http.StatusUnprocessableEntity, CodeModeUnavailable, "theme consolidation needs the embedding service")
 	}
-	rep, err := s.curator.Consolidate(r.Context())
+	rep, err := s.curator.Consolidate(r.Context(), p.UserID)
 	if err != nil {
 		return errf(http.StatusServiceUnavailable, CodeEmbedderDown, "the embedding service is not reachable")
 	}
@@ -535,13 +537,12 @@ func (s *Server) patchCategory(w http.ResponseWriter, r *http.Request, p *authn.
 	var body struct {
 		Canonical *string `json:"canonical"`
 		Status    *string `json:"status"`
-		Paperless *bool   `json:"paperless"`
 	}
 	if e := decodeBody(w, r, &body); e != nil {
 		return e
 	}
-	if body.Canonical == nil && body.Status == nil && body.Paperless == nil {
-		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "give canonical, status and/or paperless")
+	if body.Canonical == nil && body.Status == nil {
+		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "give canonical and/or status")
 	}
 	if body.Status != nil {
 		switch *body.Status {
@@ -555,17 +556,12 @@ func (s *Server) patchCategory(w http.ResponseWriter, r *http.Request, p *authn.
 		if name == "" || len(name) > 80 {
 			return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "canonical must be 1 to 80 characters")
 		}
-		if err := s.cfg.DB.RenameCategory(r.Context(), id, name); err != nil {
+		if err := s.cfg.DB.RenameCategory(r.Context(), p.UserID, id, name); err != nil {
 			return taxonomyError(err)
 		}
 	}
 	if body.Status != nil {
-		if err := s.cfg.DB.SetCategoryStatus(r.Context(), id, *body.Status); err != nil {
-			return taxonomyError(err)
-		}
-	}
-	if body.Paperless != nil {
-		if err := s.cfg.DB.SetCategoryPaperless(r.Context(), id, *body.Paperless); err != nil {
+		if err := s.cfg.DB.SetCategoryStatus(r.Context(), p.UserID, id, *body.Status); err != nil {
 			return taxonomyError(err)
 		}
 	}
@@ -598,7 +594,7 @@ func (s *Server) mergeCategory(w http.ResponseWriter, r *http.Request, p *authn.
 	if !visible[id] || !visible[body.Into] {
 		return taxonomyError(db.ErrNotFound)
 	}
-	if err := s.cfg.DB.MergeCategories(r.Context(), id, body.Into); err != nil {
+	if err := s.cfg.DB.MergeCategories(r.Context(), p.UserID, id, body.Into); err != nil {
 		return taxonomyError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -631,7 +627,7 @@ func (s *Server) moveLabel(w http.ResponseWriter, r *http.Request, p *authn.Prin
 	if !visibleLabels[classify.Normalize(body.Label)] || (cat > 0 && !visibleCats[cat]) {
 		return taxonomyError(db.ErrNotFound)
 	}
-	if err := s.curator.MoveLabel(r.Context(), body.Label, cat); err != nil {
+	if err := s.curator.MoveLabel(r.Context(), p.UserID, body.Label, cat); err != nil {
 		return taxonomyError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)

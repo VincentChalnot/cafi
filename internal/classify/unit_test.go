@@ -350,6 +350,10 @@ func TestConsolidationGroupsThemesByMeaningAndWaitsForValidation(t *testing.T) {
 		[]string{"voyages", "voyage", "vacances", "trip"},
 	))
 	ctx := context.Background()
+	owner, err := s.d.SourceOwner(ctx, s.src)
+	if err != nil {
+		t.Fatal(err)
+	}
 	themes := map[string][]string{
 		"Factures": {"a1", "a2", "a3"}, "Facture EDF": {"b1"}, "Billing invoices": {"c1"}, "Voyages": {"d1", "d2"}, "Vacances": {"e1"}, "Musique": {"f1"},
 	}
@@ -361,14 +365,14 @@ func TestConsolidationGroupsThemesByMeaningAndWaitsForValidation(t *testing.T) {
 			}
 		}
 	}
-	rep, err := s.svc.Consolidate(ctx)
+	rep, err := s.svc.Consolidate(ctx, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Labels != 6 || rep.NewCategories != 3 || rep.Attached != 3 {
 		t.Errorf("report: %+v", rep)
 	}
-	cats, _, _ := s.d.Taxonomy(ctx)
+	cats, _, _ := s.d.Taxonomy(ctx, owner)
 	got := map[string][]string{}
 	for _, c := range cats {
 		if c.Status != db.CategoryPending {
@@ -382,43 +386,43 @@ func TestConsolidationGroupsThemesByMeaningAndWaitsForValidation(t *testing.T) {
 		t.Errorf("categories: %v", got)
 	}
 	// Pending categories are not offered to the model; validated ones are.
-	if v, _ := s.d.Vocabulary(ctx); len(v) != 0 {
+	if v, _ := s.d.Vocabulary(ctx, owner); len(v) != 0 {
 		t.Errorf("vocabulary before validation: %v", v)
 	}
-	id, _ := s.d.CategoryByName(ctx, "Factures")
-	if err := s.d.SetCategoryStatus(ctx, id, db.CategoryValidated); err != nil {
+	id, _ := s.d.CategoryByName(ctx, owner, "Factures")
+	if err := s.d.SetCategoryStatus(ctx, owner, id, db.CategoryValidated); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := s.d.Vocabulary(ctx); len(v) != 1 || v[0] != "Factures" {
+	if v, _ := s.d.Vocabulary(ctx, owner); len(v) != 1 || v[0] != "Factures" {
 		t.Errorf("vocabulary: %v", v)
 	}
 	// Running again changes nothing, and a new label joins the right category.
 	s.add(seed{"T/g1", "f.txt", 1, 10, ""})
 	_, _, _ = s.d.InsertDecision(ctx, db.Decision{SourceID: s.src, NodeType: db.NodeFolder, Path: "T/g1", Kind: db.KindBlock, Theme: "Invoices", Confidence: 0.9, Source: db.SrcLLM, InputHash: "g"})
-	rep, _ = s.svc.Consolidate(ctx)
+	rep, _ = s.svc.Consolidate(ctx, owner)
 	if rep.NewCategories != 0 || rep.Attached != 1 || rep.Unchanged != 6 {
 		t.Errorf("second report: %+v", rep)
 	}
-	res, _ := LoadResolver(ctx, s.d)
+	res, _ := LoadResolver(ctx, s.d, owner)
 	if res.Canonical("billing INVOICES") != res.Canonical("Factures") || res.Canonical("Musique") == res.Canonical("Factures") {
 		t.Error("resolver")
 	}
 	// Merge and rename by a human.
-	mus, _ := s.d.CategoryByName(ctx, "Musique")
-	voy, _ := s.d.CategoryByName(ctx, "Voyages")
-	if err := s.d.MergeCategories(ctx, mus, voy); err != nil {
+	mus, _ := s.d.CategoryByName(ctx, owner, "Musique")
+	voy, _ := s.d.CategoryByName(ctx, owner, "Voyages")
+	if err := s.d.MergeCategories(ctx, owner, mus, voy); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.d.RenameCategory(ctx, voy, "Loisirs"); err != nil {
+	if err := s.d.RenameCategory(ctx, owner, voy, "Loisirs"); err != nil {
 		t.Fatal(err)
 	}
-	cats, _, _ = s.d.Taxonomy(ctx)
+	cats, _, _ = s.d.Taxonomy(ctx, owner)
 	for _, c := range cats {
 		if c.Canonical == "Loisirs" && (len(c.Labels) != 3 || !c.Labels[0].Pinned && !c.Labels[1].Pinned) {
 			t.Errorf("merged: %+v", c)
 		}
 	}
-	if _, err := (&Curator{}).Consolidate(ctx); err == nil {
+	if _, err := (&Curator{}).Consolidate(ctx, owner); err == nil {
 		t.Error("consolidation without an embedder must say so")
 	}
 }

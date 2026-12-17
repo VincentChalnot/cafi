@@ -10,8 +10,7 @@ import (
 )
 
 // This file is what the tidy proposer reads (internal/tidy): the folders of some sources with their
-// effective verdict, and the validated theme taxonomy. They are the system's reads, not a user's:
-// who may see an operation is decided when plans are read (internal/tidy, with the caller's Scope).
+// effective verdict, and the validated theme taxonomy, always for the plan's owner.
 
 // TidyNode is a folder as the proposer sees it.
 type TidyNode struct {
@@ -39,7 +38,7 @@ type TidyNode struct {
 }
 
 // TidyNodes lists the folders of the given sources at or under prefix, by source then path.
-func (d *DB) TidyNodes(ctx context.Context, sourceIDs []int, prefix string) ([]TidyNode, error) {
+func (d *DB) TidyNodes(ctx context.Context, ownerID int, sourceIDs []int, prefix string) ([]TidyNode, error) {
 	var a sqlArgs
 	rows, err := d.Pool.Query(ctx, `
 		SELECT f.id, f.source_id, s.code, f.path, f.name, f.depth, f.file_count, f.total_size, f.max_mtime, coalesce(f.direct_sig, ''),
@@ -47,7 +46,8 @@ func (d *DB) TidyNodes(ctx context.Context, sourceIDs []int, prefix string) ([]T
 		       coalesce(cd.id, 0), coalesce(cd.kind, ''), coalesce(cd.theme, ''), coalesce(cd.confidence, 0), coalesce(cd.source, ''), coalesce(cd.needs_review, false),
 		       EXISTS (SELECT 1 FROM decision_conflicts dc WHERE dc.source_id = f.source_id AND dc.node_type = 'folder' AND dc.path = f.path)
 		  `+folderFrom+`
-		 WHERE f.source_id = ANY(`+a.add(sourceIDs)+`) AND (`+a.add(prefix)+` = '' OR f.path = `+a.add(prefix)+` OR left(f.path, length(`+a.add(prefix)+`) + 1) = `+a.add(prefix)+` || '/')
+		 WHERE s.user_id = `+a.add(ownerID)+` AND s.retired_at IS NULL AND f.source_id = ANY(`+a.add(sourceIDs)+`)
+		   AND (`+a.add(prefix)+` = '' OR f.path = `+a.add(prefix)+` OR left(f.path, length(`+a.add(prefix)+`) + 1) = `+a.add(prefix)+` || '/')
 		 ORDER BY s.code, f.depth, f.path COLLATE "C"`, a.vals...)
 	if err != nil {
 		return nil, err
@@ -70,18 +70,16 @@ func (d *DB) TidyNodes(ctx context.Context, sourceIDs []int, prefix string) ([]T
 type TidyCategory struct {
 	Canonical string
 	Validated bool
-	// Paperless: the files of the folders in this category are candidates for Paperless.
-	Paperless bool
 }
 
 // TidyTaxonomy maps every normalised theme label that belongs to a category to that category,
 // and returns a version of the validated part (it changes when a category is validated, renamed
 // or loses or gains a label). The canonical names are also keys of themselves.
-func (d Queries) TidyTaxonomy(ctx context.Context) (map[string]TidyCategory, string, error) {
+func (d Queries) TidyTaxonomy(ctx context.Context, ownerID int) (map[string]TidyCategory, string, error) {
 	rows, err := d.Conn.Query(ctx, `
-		SELECT l.label, c.canonical, c.status = 'validated', c.paperless
-		  FROM theme_labels l JOIN theme_categories c ON c.id = l.category_id
-		 ORDER BY c.canonical, l.label`)
+		SELECT l.label, c.canonical, c.status = 'validated'
+		  FROM theme_labels l JOIN theme_categories c ON c.owner_id = l.owner_id AND c.id = l.category_id
+		 WHERE l.owner_id = $1 ORDER BY c.canonical, l.label`, ownerID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -91,7 +89,7 @@ func (d Queries) TidyTaxonomy(ctx context.Context) (map[string]TidyCategory, str
 	for rows.Next() {
 		var label string
 		var c TidyCategory
-		if err := rows.Scan(&label, &c.Canonical, &c.Validated, &c.Paperless); err != nil {
+		if err := rows.Scan(&label, &c.Canonical, &c.Validated); err != nil {
 			return nil, "", err
 		}
 		out[label] = c
@@ -102,7 +100,7 @@ func (d Queries) TidyTaxonomy(ctx context.Context) (map[string]TidyCategory, str
 	if err := rows.Err(); err != nil {
 		return nil, "", err
 	}
-	cats, err := d.Conn.Query(ctx, `SELECT canonical FROM theme_categories WHERE status = 'validated' ORDER BY canonical`)
+	cats, err := d.Conn.Query(ctx, `SELECT canonical FROM theme_categories WHERE owner_id = $1 AND status = 'validated' ORDER BY canonical`, ownerID)
 	if err != nil {
 		return nil, "", err
 	}

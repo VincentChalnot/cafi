@@ -421,7 +421,11 @@ func TestAChangedTableCorrectsTheVerdictsWithoutARescan(t *testing.T) {
 		t.Fatalf("before: the folder above was not a project")
 	}
 	uses := func() int64 {
-		out, err := s.d.ThemeUses(ctx)
+		owner, err := s.d.SourceOwner(ctx, s.src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := s.d.ThemeUses(ctx, owner)
 		if err != nil {
 			t.Fatal(err)
 		}

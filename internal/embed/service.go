@@ -297,8 +297,8 @@ func (s *Service) QueryVector(ctx context.Context, q string) ([]float32, error) 
 
 // LabelVectors returns the vectors of theme labels, embedding (and storing)
 // the ones not seen before: C7 groups labels by meaning with them.
-func (s *Service) LabelVectors(ctx context.Context, labels []string) (map[string][]float32, error) {
-	have, err := s.DB.LabelEmbeddings(ctx, s.Model.ID, labels)
+func (s *Service) LabelVectors(ctx context.Context, ownerID int, labels []string) (map[string][]float32, error) {
+	have, err := s.DB.LabelEmbeddings(ctx, ownerID, s.Model.ID, labels)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +315,7 @@ func (s *Service) LabelVectors(ctx context.Context, labels []string) (map[string
 		if err != nil {
 			return nil, err
 		}
-		if err := s.DB.UpsertLabelEmbeddings(ctx, s.Model.ID, part, vecs); err != nil {
+		if err := s.DB.UpsertLabelEmbeddings(ctx, ownerID, s.Model.ID, part, vecs); err != nil {
 			return nil, err
 		}
 		for i, l := range part {

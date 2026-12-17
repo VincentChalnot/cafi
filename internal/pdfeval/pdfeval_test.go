@@ -157,11 +157,7 @@ func (f *fake) Extract(_ context.Context, path string) (string, error) {
 
 func (s *stack) run(t *testing.T, sample int, seed int64, methods []Extractor, mutate ...func(*Options)) *Report {
 	t.Helper()
-	res, err := classify.LoadResolver(context.Background(), s.d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opt := Options{DB: s.d, Judge: s.svc, Methods: methods, Resolver: res, Seed: seed, Sample: sample, ExcerptChars: 300, MinTextChars: 20, PromptVersion: s.svc.Prompts.Files.Version}
+	opt := Options{DB: s.d, Judge: s.svc, Methods: methods, Seed: seed, Sample: sample, ExcerptChars: 300, MinTextChars: 20, PromptVersion: s.svc.Prompts.Files.Version}
 	for _, m := range mutate {
 		m(&opt)
 	}
@@ -193,12 +189,12 @@ func (r *Report) pair(a, b string) PairReport {
 func TestTheSampleIsSeededAndReproducible(t *testing.T) {
 	s := newStack(t)
 	ctx := context.Background()
-	a, pop, remote, err := s.d.PDFSample(ctx, "", "7", 8, nil)
+	a, pop, remote, err := s.d.PDFSample(ctx, "", "", "7", 8, nil)
 	if err != nil || len(a) != 8 || pop != s.pdfs || remote != 0 {
 		t.Fatalf("sample: %d refs, population %d (want %d), remote %d, %v", len(a), pop, s.pdfs, remote, err)
 	}
-	b, _, _, _ := s.d.PDFSample(ctx, "", "7", 8, nil)
-	c, _, _, _ := s.d.PDFSample(ctx, "", "8", 8, nil)
+	b, _, _, _ := s.d.PDFSample(ctx, "", "", "7", 8, nil)
+	c, _, _, _ := s.d.PDFSample(ctx, "", "", "8", 8, nil)
 	same := func(x, y []db.PDFRef) bool {
 		for i := range x {
 			if x[i].BlobID != y[i].BlobID {
@@ -211,11 +207,11 @@ func TestTheSampleIsSeededAndReproducible(t *testing.T) {
 		t.Errorf("the same seed must draw the same PDFs and another seed others")
 	}
 	// A bigger sample starts with the smaller one: sampling is an order, not a shuffle per call.
-	big, _, _, _ := s.d.PDFSample(ctx, "", "7", 12, nil)
+	big, _, _, _ := s.d.PDFSample(ctx, "", "", "7", 12, nil)
 	if !same(a, big[:8]) {
 		t.Error("a bigger sample must contain the smaller one")
 	}
-	if other, pop, _, _ := s.d.PDFSample(ctx, "nope", "7", 8, nil); len(other) != 0 || pop != 0 {
+	if other, pop, _, _ := s.d.PDFSample(ctx, "", "nope", "7", 8, nil); len(other) != 0 || pop != 0 {
 		t.Errorf("another source: %d", len(other))
 	}
 }
@@ -359,7 +355,7 @@ func TestWhatTheClassifierSeesIsBoundedAndCanHideNames(t *testing.T) {
 
 func TestAPDFThatCannotBeReadIsUnavailableNotAFailure(t *testing.T) {
 	s := newStack(t)
-	refs, _, _, _ := s.d.PDFSample(context.Background(), "", "1", 5, nil)
+	refs, _, _, _ := s.d.PDFSample(context.Background(), "", "", "1", 5, nil)
 	if err := os.Remove(filepath.Join(s.root, refs[0].Folder, refs[0].Filename)); err != nil {
 		t.Fatal(err)
 	}
@@ -611,14 +607,14 @@ func TestRealToolsAndModel(t *testing.T) {
 func TestARemoteSourceCanBeReadFromAMountedDirectory(t *testing.T) {
 	s := newStackOn(t, false)
 	ctx := context.Background()
-	if refs, pop, remote, err := s.d.PDFSample(ctx, "", "1", 10, nil); err != nil || len(refs) != 0 || pop != 0 || remote != s.pdfs {
+	if refs, pop, remote, err := s.d.PDFSample(ctx, "", "", "1", 10, nil); err != nil || len(refs) != 0 || pop != 0 || remote != s.pdfs {
 		t.Fatalf("without a root: %d refs, population %d, remote-only %d (want %d), %v", len(refs), pop, remote, s.pdfs, err)
 	}
-	if refs, pop, remote, _ := s.d.PDFSample(ctx, "", "1", 10, []string{"home"}); len(refs) != 10 || pop != s.pdfs || remote != 0 {
+	if refs, pop, remote, _ := s.d.PDFSample(ctx, "", "", "1", 10, []string{"home"}); len(refs) != 10 || pop != s.pdfs || remote != 0 {
 		t.Fatalf("with the source rooted: %d refs, population %d, remote-only %d", len(refs), pop, remote)
 	}
 	// Another code in the list changes nothing for this source.
-	if _, pop, remote, _ := s.d.PDFSample(ctx, "", "1", 10, []string{"elsewhere"}); pop != 0 || remote != s.pdfs {
+	if _, pop, remote, _ := s.d.PDFSample(ctx, "", "", "1", 10, []string{"elsewhere"}); pop != 0 || remote != s.pdfs {
 		t.Errorf("an unrelated root: population %d, remote-only %d", pop, remote)
 	}
 
@@ -641,7 +637,7 @@ func TestARemoteSourceCanBeReadFromAMountedDirectory(t *testing.T) {
 
 	// A file that is not the indexed one is never used, even with the same size and mtime
 	// (a mount can show other mtimes, and a copy can be corrupt).
-	refs, _, _, _ := s.d.PDFSample(ctx, "", "1", 10, []string{"home"})
+	refs, _, _, _ := s.d.PDFSample(ctx, "", "", "1", 10, []string{"home"})
 	victim := filepath.Join(mount, refs[0].Folder, refs[0].Filename)
 	info, err := os.Stat(victim)
 	if err != nil {

@@ -373,23 +373,35 @@ func TestStartBackfillsContentThatHasNoVectorsAndRestartsInFlightRows(t *testing
 func TestLabelVectorsAreCached(t *testing.T) {
 	s := newStack(t)
 	ctx := context.Background()
-	v, err := s.svc.LabelVectors(ctx, []string{"Factures", "Impôts", "Factures"})
+	owner, err := s.d.SourceOwner(ctx, s.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.svc.LabelVectors(ctx, owner, []string{"Factures", "Impôts", "Factures"})
 	if err != nil || len(v) != 2 || len(v["Factures"]) != dim {
 		t.Fatalf("%d %v", len(v), err)
 	}
 	s.fake.Reset()
-	again, err := s.svc.LabelVectors(ctx, []string{"Impôts", "Factures"})
+	again, err := s.svc.LabelVectors(ctx, owner, []string{"Impôts", "Factures"})
 	if err != nil || len(s.fake.Requests()) != 0 {
 		t.Fatalf("a stored label was embedded again: %d requests, %v", len(s.fake.Requests()), err)
 	}
 	if again["Impôts"][3] != v["Impôts"][3] {
 		t.Error("another vector for the same label")
 	}
-	mixed, _ := s.svc.LabelVectors(ctx, []string{"Impôts", "Santé"})
+	mixed, _ := s.svc.LabelVectors(ctx, owner, []string{"Impôts", "Santé"})
 	if len(mixed) != 2 || len(s.fake.Requests()) != 1 {
 		t.Errorf("only the new label should be embedded: %d requests", len(s.fake.Requests()))
 	}
 	if body := string(s.fake.Requests()[0].Body); !strings.Contains(body, "query: Santé") || strings.Contains(body, "Impôts") {
 		t.Errorf("label request: %s", body)
+	}
+	other, err := s.d.CreateUser(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.fake.Reset()
+	if _, err := s.svc.LabelVectors(ctx, other, []string{"Factures"}); err != nil || len(s.fake.Requests()) != 1 {
+		t.Fatalf("the other user's label must not reuse this cache: %v", err)
 	}
 }
