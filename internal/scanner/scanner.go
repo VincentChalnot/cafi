@@ -287,7 +287,9 @@ func DetectChanges(currentFiles map[string]FileStat, stateEntries map[string]*St
 			})
 			continue
 		}
-		if entry.Mtime != stat.Mtime || entry.Size != stat.Size {
+		// A file restored while a deletion was awaiting ACK is a fresh upsert,
+		// even when the size and timestamp match the old file exactly.
+		if entry.Blake3 == nil || entry.Mtime != stat.Mtime || entry.Size != stat.Size {
 			// Modified file
 			candidates = append(candidates, Candidate{
 				Type:  CandidateModified,
@@ -303,16 +305,12 @@ func DetectChanges(currentFiles map[string]FileStat, stateEntries map[string]*St
 			continue
 		}
 		// Pending retry: blake3 already computed but never ACKed
-		blake3Val := ""
-		if entry.Blake3 != nil {
-			blake3Val = *entry.Blake3
-		}
 		candidates = append(candidates, Candidate{
 			Type:   CandidatePendingRetry,
 			Path:   path,
 			Mtime:  stat.Mtime,
 			Size:   stat.Size,
-			Blake3: blake3Val,
+			Blake3: *entry.Blake3,
 		})
 	}
 

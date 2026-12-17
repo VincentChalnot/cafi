@@ -349,7 +349,16 @@ func TestResetStateIsScoped(t *testing.T) {
 	e.mustScan()
 	before := dumpState(t, e.state, "home")
 
-	if err := runScan(context.Background(), scanOptions{Parallelism: 1, Source: "home", Only: []string{"A"}, ResetState: true}); err != nil {
+	if err := runScan(t.Context(), scanOptions{Parallelism: 1, DryRun: true, ResetState: true}); err == nil {
+		t.Fatal("dry reset accepted")
+	}
+	if got := dumpState(t, e.state, "home"); !reflect.DeepEqual(got, before) {
+		t.Fatal("dry run modified state")
+	}
+	if err := os.Remove(filepath.Join(e.root, "B/b1.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runScan(t.Context(), scanOptions{Parallelism: 1, Only: []string{"A"}, ResetState: true}); err != nil {
 		t.Fatal(err)
 	}
 	// Everything in A is read and sent again; nothing else is.
@@ -358,6 +367,90 @@ func TestResetStateIsScoped(t *testing.T) {
 	}
 	if got := dumpState(t, e.state, "home"); !reflect.DeepEqual(got, before) {
 		t.Errorf("the state after a scoped reset and rescan differs from before")
+	}
+	if got := e.mustScan(); !reflect.DeepEqual(got, []string{"DELETED B/b1.txt"}) {
+		t.Fatalf("lost deletion outside scope: %v", got)
+	}
+}
+
+func TestDeleteNeedsMatchingACK(t *testing.T) {
+	for _, failure := range []string{"reject", "disconnect", "deficit", "wrong kind", "restored"} {
+		t.Run(failure, func(t *testing.T) {
+			e := newScopedEnv(t, "keep", "gone")
+			e.mustScan()
+			if err := os.Remove(filepath.Join(e.root, "gone")); err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range []int{0, -1} {
+				if err := runScan(t.Context(), scanOptions{Parallelism: n}); err == nil || !strings.Contains(err.Error(), "parallelism") {
+					t.Fatalf("parallelism %d: %v", n, err)
+				}
+			}
+			e.rec.mu.Lock()
+			e.rec.onDelete = func(s cafiv1.Indexer_SyncServer) error {
+				switch failure {
+				case "reject":
+					return s.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_SyncError{SyncError: &cafiv1.SyncError{Message: "refused"}}})
+				case "deficit":
+					if _, err := s.Recv(); err != nil {
+						return err
+					}
+					return s.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Stop{Stop: &cafiv1.Stop{}}})
+				case "wrong kind":
+					return s.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_EventAck{EventAck: &cafiv1.EventAck{SourceCode: "home", Path: "gone", Blake3: b3("old")}}})
+				}
+				return nil
+			}
+			e.rec.mu.Unlock()
+			if ev, err := e.scan(false); err == nil || !reflect.DeepEqual(ev, []string{"DELETED gone"}) {
+				t.Fatalf("expected failed deletion: %v, %v", ev, err)
+			}
+			e.rec.mu.Lock()
+			e.rec.onDelete = nil
+			e.rec.mu.Unlock()
+			want := "DELETED gone"
+			if failure == "restored" {
+				writeTree(t, e.root, "gone")
+				want = "UPSERT gone"
+			}
+			if ev := e.mustScan(); !reflect.DeepEqual(ev, []string{want}) {
+				t.Fatalf("retry: %v", ev)
+			}
+			if ev := e.mustScan(); len(ev) != 0 {
+				t.Fatalf("not converged: %v", ev)
+			}
+		})
+	}
+}
+
+func TestLateACKAfterInterruptedScan(t *testing.T) {
+	e := newScopedEnv(t, "keep", "gone")
+	e.mustScan()
+	if err := os.Remove(filepath.Join(e.root, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release, done := make(chan struct{}), make(chan struct{})
+	e.rec.mu.Lock()
+	e.rec.onDelete = func(s cafiv1.Indexer_SyncServer) error {
+		defer close(done)
+		cancel()
+		<-release
+		return s.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_EventAck{EventAck: &cafiv1.EventAck{SourceCode: "home", Path: "gone"}}})
+	}
+	e.rec.mu.Unlock()
+	old := ackDrainTimeout
+	ackDrainTimeout = time.Millisecond
+	defer func() { ackDrainTimeout = old }()
+	err := runScan(ctx, scanOptions{Parallelism: 1})
+	close(release)
+	<-done
+	if !errors.Is(err, errInterrupted) {
+		t.Fatalf("late ACK after cancellation: %v", err)
+	}
+	if _, ok := dumpState(t, e.state, "home")["gone"]; !ok {
+		t.Fatal("unacknowledged deletion lost")
 	}
 }
 

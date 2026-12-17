@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	upsertSQL = `INSERT INTO scan_state (source_id, path, blake3, mtime, size, sent_at)
-		 VALUES (?, ?, ?, ?, ?, NULL)
-		 ON CONFLICT(source_id, path) DO UPDATE SET blake3 = ?, mtime = ?, size = ?, sent_at = NULL`
+	upsertSQL = `INSERT INTO scan_state (source_id, path, blake3, mtime, size, sent_at, generation)
+		 VALUES (?, ?, ?, ?, ?, NULL, ?)
+		 ON CONFLICT(source_id, path) DO UPDATE SET blake3 = excluded.blake3, mtime = excluded.mtime,
+		 size = excluded.size, sent_at = NULL, generation = excluded.generation`
 	markSentSQL = `UPDATE scan_state SET sent_at = ? WHERE source_id = ? AND path = ?`
 	deleteSQL   = `DELETE FROM scan_state WHERE source_id = ? AND path = ?`
 )
@@ -104,6 +105,18 @@ func OpenStateDB(path string) (*StateDB, error) {
 			_, _ = db.Exec("ALTER TABLE scan_state_old RENAME TO scan_state")
 		}
 	}
+	// An ACK from another scan must not settle a later generation of a path.
+	var generations int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('scan_state') WHERE name = 'generation'`).Scan(&generations); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("reading scan state schema: %w", err)
+	}
+	if generations == 0 {
+		if _, err := db.Exec(`ALTER TABLE scan_state ADD COLUMN generation BLOB`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("adding scan state generation: %w", err)
+		}
+	}
 	return &StateDB{db: db}, nil
 }
 
@@ -147,7 +160,7 @@ func (s *StateDB) GetAll(sourceID string) (map[string]*StateEntry, error) {
 
 // Upsert inserts or updates a state entry (for new/modified candidates after BLAKE3 computation).
 func (s *StateDB) Upsert(sourceID, path, blake3 string, mtime, size int64) error {
-	_, err := s.db.Exec(upsertSQL, sourceID, path, blake3, mtime, size, blake3, mtime, size)
+	_, err := s.db.Exec(upsertSQL, sourceID, path, blake3, mtime, size, nil)
 	return err
 }
 
