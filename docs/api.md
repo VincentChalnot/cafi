@@ -79,9 +79,12 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
   are bytes.
 - **Unknown query parameters and unknown JSON fields are rejected** (`400`).
 - Every list documents its order. There is no incidental ordering.
-- Errors: `{"error": {"code": "...", "message": "...", "details": {...}}}`.
+- Errors: `{"error": {"code": "...", "message": "...", "request_id": "...", "details": {...}}}`.
   `code` is stable, `message` is for humans. Clients must tolerate codes they do
-  not know.
+  not know. Report the `request_id` when asking for help: the server generates
+  it for every request and returns it in `X-Request-ID`, ignoring any supplied
+  value. Access logs record the route template, status, duration and ID, not
+  the URL, credentials, query or request body, even for slow searches.
 
 ### Error codes
 
@@ -108,7 +111,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | 413 | `preview_too_large` | The file is over the preview limits |
 | 422 | `preview_failed` | The tool refused or timed out (`Retry-After`) |
 | 429 | `rate_limited` | `Retry-After` in seconds |
-| 500 | `internal` | |
+| 500 | `internal` | Unexpected server failure; database and provider diagnostics are not exposed |
 | 503 | `not_ready` | `/readyz`: the database does not answer |
 | 503 | `auth_unavailable` | The identity provider cannot be reached (login only: web tokens and live sessions keep working) |
 | 503 | `embedder_unavailable` | `mode: semantic` and the embedding service does not answer (`hybrid` degrades instead) |

@@ -86,14 +86,16 @@ func (s *Server) Handler() http.Handler {
 
 type errorBody struct {
 	Error struct {
-		Code    string         `json:"code"`
-		Message string         `json:"message"`
-		Details map[string]any `json:"details,omitempty"`
+		RequestID string         `json:"request_id"`
+		Code      string         `json:"code"`
+		Message   string         `json:"message"`
+		Details   map[string]any `json:"details,omitempty"`
 	} `json:"error"`
 }
 
 func writeErr(w http.ResponseWriter, status int, code, msg string) {
 	var b errorBody
+	b.Error.RequestID = w.Header().Get("X-Request-ID")
 	b.Error.Code, b.Error.Message = code, msg
 	writeJSON(w, status, b)
 }

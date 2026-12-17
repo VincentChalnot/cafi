@@ -962,17 +962,20 @@ components:
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   schemas:
     Status: { type: object, required: [status], properties: { status: { type: string } } }
+      headers:
+        X-Request-ID: { schema: { type: string }, description: Server-generated correlation ID also returned in error.request_id }
     Error:
       type: object
       required: [error]
       properties:
         error:
           type: object
-          required: [code, message]
+          required: [code, message, request_id]
           properties:
             code: { type: string }
             message: { type: string }
             details: { type: object, additionalProperties: true }
+            request_id: { type: string }
     Session:
       type: object
       required: [user, scope, expires_at, auth, server]

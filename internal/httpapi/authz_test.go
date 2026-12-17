@@ -165,7 +165,8 @@ func buildWorld(t *testing.T, hidden bool) *world {
 
 // volatile keys: identifiers and timestamps differ between two databases that hold the same thing.
 var volatile = map[string]bool{
-	"id": true, "folder_id": true, "parent_id": true, "root_id": true, "score": true, "built_at": true,
+	"request_id": true,
+	"id":         true, "folder_id": true, "parent_id": true, "root_id": true, "score": true, "built_at": true,
 	"updated_at": true, "computed_at": true, "last_seen_at": true, "folders_built_at": true, "at": true, "since": true,
 	"seen_at": true, "last_ok_at": true, "decided_at": true, "available_after": true, "took_ms": true, "created_at": true, "first_seen_at": true,
 }

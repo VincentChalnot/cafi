@@ -502,7 +502,9 @@ implementation made a choice the spec left open (full rationale in
   lower bound beyond (`total_is_estimate`). `content`, `semantic` and `hybrid`
   answer `422 mode_unavailable`.
 - **Rate limit** 20 req/s, burst 50, per token; **logging** with `log/slog` for the
-  HTTP side (level `CAFI_LOG_LEVEL`), slow searches (> 500 ms) logged with their
-  request body.
+  HTTP side (level `CAFI_LOG_LEVEL`). Slow searches (≥ 500 ms) log the result
+  count and timing, never the request body. Use the server-generated
+  `X-Request-ID` (also `error.request_id` on errors) to correlate a failure
+  with its registered route and status; never log raw URLs or credentials.
 - **JWT** is implemented with the standard library (HS256 only; the header never
   chooses the algorithm).

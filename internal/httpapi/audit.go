@@ -35,16 +35,15 @@ func (s *Server) audit(r *http.Request, p *authn.Principal, action string, sourc
 		e.SourceID = &sourceID
 	}
 	if err := s.cfg.DB.Audit(r.Context(), e); err != nil {
-		s.log.Error("writing the audit log", "action", action, "err", err)
+		s.log.Error("writing the audit log", "action", action, "request_id", e.RequestID)
 	}
 }
 
 func requestID(r *http.Request) string {
-	id := r.Header.Get("X-Request-Id")
-	if len(id) > 64 {
-		id = id[:64]
+	if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
+		return info.id
 	}
-	return id
+	return ""
 }
 
 // hashOf is a short digest of a value that must not be logged (a search text).

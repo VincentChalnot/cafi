@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -254,6 +255,74 @@ func TestRequestStrictness(t *testing.T) {
 	body := r.body["error"].(map[string]any)
 	if body["message"] == "" || !strings.HasPrefix(r.header.Get("Content-Type"), "application/json") {
 		t.Errorf("error envelope: %s", r.raw)
+	}
+}
+
+func TestPrivateHTTPDiagnostics(t *testing.T) {
+	var logs bytes.Buffer
+	e := newEnv(t, func(c *Config) {
+		c.Logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		var now time.Time
+		c.Now = func() time.Time {
+			now = now.Add(time.Second) // every search crosses the slow threshold
+			return now
+		}
+	})
+	const secret = "private-sentinel"     // sent in the URL and the body: may be echoed to its sender, never logged
+	const supplied = "caller-supplied-id" // a request ID from the caller is ignored everywhere
+	seen := map[string]bool{}
+	check := func(method, path, body string, status int, code string) {
+		t.Helper()
+		logs.Reset()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+e.token)
+		req.Header.Set("X-Request-ID", supplied)
+		rec := httptest.NewRecorder()
+		e.ts.Config.Handler.ServeHTTP(rec, req)
+		id := rec.Header().Get("X-Request-ID")
+		if rec.Code != status || id == "" || seen[id] || !strings.Contains(logs.String(), id) {
+			t.Fatalf("status=%d, request ID %q not unique or not logged: %s", rec.Code, id, logs.String())
+		}
+		seen[id] = true
+		if code != "" {
+			var out errorBody
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Error.Code != code || out.Error.RequestID != id {
+				t.Fatalf("uncorrelated error: %s", rec.Body.String())
+			}
+		}
+		if method == "POST" && !strings.Contains(logs.String(), "slow search") {
+			t.Fatal("missing slow-search metrics")
+		}
+		for _, leak := range []string{secret, supplied, e.token, `"jti"`, "blob_content", "SQLSTATE"} {
+			if strings.Contains(logs.String(), leak) {
+				t.Errorf("%q in the logs of %s", leak, path)
+			}
+			if leak != secret && strings.Contains(rec.Body.String(), leak) {
+				t.Errorf("%q in the answer of %s", leak, path)
+			}
+		}
+	}
+	check("GET", "/api/v1/blobs/"+secret, "", 404, CodeBlobNotFound)
+	check("GET", "/api/v1/duplicates?unexpected=true", "", 400, CodeBadRequest)
+	check("POST", "/api/v1/search", `{"q":"private-sentinel","filters":{"path_prefix":"private-sentinel"}}`, 200, "")
+	if _, err := e.d.Pool.Exec(t.Context(), `ALTER TABLE blob_content RENAME TO missing_content`); err != nil {
+		t.Fatal(err)
+	}
+	check("POST", "/api/v1/search", `{"filters":{"has_content":true}}`, 500, CodeInternal)
+}
+
+func TestPanicDiagnosticsArePrivate(t *testing.T) {
+	var logs bytes.Buffer
+	s := New(Config{Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	h := s.accessLog(s.recoverer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("private-sentinel")
+	})))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/private-sentinel", nil))
+	id := rec.Header().Get("X-Request-ID")
+	if rec.Code != 500 || id == "" || !strings.Contains(rec.Body.String(), id) || !strings.Contains(logs.String(), id) ||
+		strings.Contains(logs.String()+rec.Body.String(), "private-sentinel") {
+		t.Fatalf("panic diagnostics: %s %s", logs.String(), rec.Body.String())
 	}
 }
 

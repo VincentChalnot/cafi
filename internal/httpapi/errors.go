@@ -58,14 +58,19 @@ func (e *apiError) with(k string, v any) *apiError {
 
 type errorBody struct {
 	Error struct {
-		Code    string         `json:"code"`
-		Message string         `json:"message"`
-		Details map[string]any `json:"details,omitempty"`
+		RequestID string         `json:"request_id"`
+		Code      string         `json:"code"`
+		Message   string         `json:"message"`
+		Details   map[string]any `json:"details,omitempty"`
 	} `json:"error"`
 }
 
 func writeAPIError(w http.ResponseWriter, e *apiError) {
 	var b errorBody
+	if sw, ok := w.(*statusWriter); ok {
+		sw.code = e.Code
+	}
+	b.Error.RequestID = w.Header().Get("X-Request-ID")
 	b.Error.Code, b.Error.Message, b.Error.Details = e.Code, e.Message, e.Details
 	writeJSON(w, e.Status, b)
 }
