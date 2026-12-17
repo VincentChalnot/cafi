@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { unwrap } from './api';
+  import { unwrap, type Source } from './api';
+  import { buildHash } from './query';
   import { app, messageOf } from './state.svelte';
   import { TreeNode } from './tree.svelte';
   import TreeRow from './TreeRow.svelte';
@@ -9,7 +10,8 @@
   import { KIND_LABEL } from './classification';
   import { formatCount, formatDate, formatSize } from './format';
 
-  let { source, path }: { source: string; path: string } = $props();
+  let { source, path }: { source: Source; path: string } = $props();
+  const personal = $derived(source.owner === app.session?.user.username);
 
   let root = $state<TreeNode | null>(null);
   let selected = $state<TreeNode | null>(null);
@@ -22,26 +24,36 @@
     const src = source;
     const target = path;
     error = '';
+    selected = null;
     (async () => {
       try {
         // The effect must only depend on source and path, not on the tree it fills.
         const current = untrack(() => root);
         // A caller who sees part of a source gets that part as the whole tree.
-        const roots = app.sources.find((s) => s.code === src)?.roots ?? [];
-        const rootPath = roots.find((r) => target === r || target.startsWith(r + '/')) ?? roots[0] ?? '';
-        if (!current || current.folder.source !== src || current.folder.path !== rootPath) {
+        const roots = src.roots ?? [''];
+        const rootPath = target ? roots.find((r) => !r || target === r || target.startsWith(r + '/')) : roots[0];
+        if (rootPath === undefined) {
+          root = null;
+          throw new Error('This folder is unavailable.');
+        }
+        if (!current || current.folder.path !== rootPath) {
+          root = null;
           const f = unwrap(
             await app.api.GET('/api/v1/sources/{code}/folder', {
-              params: { path: { code: src }, query: { path: rootPath } },
+              params: { path: { code: src.code }, query: { path: rootPath, source_id: src.id } },
               signal: ctrl.signal,
             }),
           );
+          if (ctrl.signal.aborted) return;
           root = new TreeNode(f);
           root.expanded = true;
           await root.loadChildren(app.api, ctrl.signal);
         }
+        if (ctrl.signal.aborted) return;
         const top = untrack(() => root)!;
-        selected = target ? await top.reveal(app.api, target) : top;
+        const node = target ? await top.reveal(app.api, target, ctrl.signal) : top;
+        if (target && node.folder.path !== target) throw new Error('This folder is unavailable.');
+        if (!ctrl.signal.aborted) selected = node;
       } catch (e) {
         if (!ctrl.signal.aborted) error = messageOf(e);
       }
@@ -50,7 +62,7 @@
   });
 
   function select(n: TreeNode) {
-    app.navigate('tree', { source, path: n.folder.path });
+    app.navigate('tree', { source_id: source.id, path: n.folder.path });
   }
 
   const f = $derived(selected?.folder ?? null);
@@ -58,6 +70,13 @@
 
 <div class="split">
   <section class="tree" aria-label="Folders">
+    {#if source.roots && source.roots.length > 1}
+      <nav class="tabs" aria-label="Visible folders">
+        {#each source.roots as folder (folder)}
+          <a href={buildHash('tree', { source_id: source.id, path: folder })}>{folder.split('/').at(-1)}</a>
+        {/each}
+      </nav>
+    {/if}
     {#if app.has('classification')}
       <p class="legend" aria-label="Legend">
         {#each ['project', 'thematic_block', 'mixed', 'unknown'] as k (k)}
@@ -111,8 +130,10 @@
           {/each}
         </ul>
       {/if}
-      {#if selected && app.has('classification')}<ClassificationPanel node={selected} />{/if}
-      <p><a href="#/review?source={encodeURIComponent(f.source)}&path={encodeURIComponent(f.path)}&filter=all">Review this subtree</a></p>
+      {#if personal && selected && app.has('classification')}
+        <ClassificationPanel node={selected} />
+        <p><a href={buildHash('review', { source_id: source.id, path: f.path, filter: 'all' })}>Review this subtree</a></p>
+      {/if}
       {#if f.stale}<p class="note">The source changed since these statistics were computed.</p>{/if}
     {:else}
       <p>Select a folder.</p>

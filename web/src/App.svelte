@@ -12,7 +12,8 @@
 
   onMount(() => app.init());
 
-  const source = $derived(app.route.params.get('source') ?? app.sources[0]?.code ?? '');
+  const sourceID = $derived(app.route.params.get('source_id'));
+  const source = $derived(sourceID === null ? app.sources[0] : app.sources.find((s) => String(s.id) === sourceID));
   const path = $derived(app.route.params.get('path') ?? '');
   const projectsEnabled = $derived(app.has('projects'));
   const classification = $derived(app.has('classification'));
@@ -38,7 +39,9 @@
   <header>
     <strong>Cafi</strong>
     <nav>
-      <a href="#/tree?source={encodeURIComponent(source)}" class:active={app.route.view === 'tree'}>Tree</a>
+      {#if app.sources.length}
+        <a href={source ? `#/tree?source_id=${source.id}` : '#/tree'} class:active={app.route.view === 'tree'}>Tree</a>
+      {/if}
       {#if projectsEnabled}
         <a href="#/projects" class:active={app.route.view === 'projects'}>Projects</a>
       {/if}
@@ -54,11 +57,12 @@
         <a href="#/duplicates" class:active={app.route.view === 'duplicates'}>Duplicates</a>
       {/if}
     </nav>
-    {#if app.route.view === 'tree'}
+    {#if app.route.view === 'tree' && app.sources.length}
       <label>Source
-        <select value={source} onchange={(e) => app.navigate('tree', { source: e.currentTarget.value })}>
-          {#each app.sources as s (s.code)}
-            <option value={s.code}>{s.code}{s.online ? '' : ' (offline)'}</option>
+        <select value={String(source?.id ?? '')} onchange={(e) => app.navigate('tree', { source_id: e.currentTarget.value })}>
+          {#if !source}<option value="" disabled>Choose a source</option>{/if}
+          {#each app.sources as s (s.id)}
+            <option value={String(s.id)}>{s.owner} / {s.code}{s.online ? '' : ' (offline)'}</option>
           {/each}
         </select>
       </label>
@@ -82,8 +86,12 @@
       <Duplicates />
     {:else if app.route.view === 'triage' && triage}
       <Triage />
+    {:else if source}
+      {#key source.id}
+        <Tree {source} {path} />
+      {/key}
     {:else}
-      <Tree {source} {path} />
+      <p class="error" role="alert">This source is unavailable. Choose a different source.</p>
     {/if}
   </main>
 {/if}

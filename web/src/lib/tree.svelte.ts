@@ -47,16 +47,18 @@ export class TreeNode {
   }
 
   /** Expands the chain of folders down to path (a/b/c) as far as it is found. */
-  async reveal(api: Api, path: string): Promise<TreeNode> {
+  async reveal(api: Api, path: string, signal: AbortSignal): Promise<TreeNode> {
     let node: TreeNode = this;
     const prefix = this.folder.path;
     const rel = prefix === '' ? path : path.slice(prefix.length + 1);
     for (const seg of rel.split('/').filter(Boolean)) {
-      if (node.children.length === 0) await node.loadChildren(api);
+      signal.throwIfAborted();
+      if (node.children.length === 0) await node.loadChildren(api, signal);
       node.expanded = true;
       let next = node.children.find((c) => c.folder.name === seg);
-      while (!next && node.children.length < node.total) {
-        await node.loadChildren(api, undefined, true);
+      while (!next && !node.loading && !node.error && node.children.length < node.total) {
+        signal.throwIfAborted();
+        await node.loadChildren(api, signal, true);
         next = node.children.find((c) => c.folder.name === seg);
       }
       if (!next) break;

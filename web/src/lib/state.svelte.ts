@@ -15,6 +15,7 @@ class AppState {
   token = $state<string | null>(null);
   session = $state<Session | null>(null);
   sources = $state<Source[]>([]);
+  personalSources = $derived(this.sources.filter((s) => s.owner === this.session?.user.username));
   route = $state<Route>(parseHash(typeof location === 'undefined' ? '' : location.hash));
   /** How this server lets users in; null until /api/v1/auth/config answered. */
   authConfig = $state<AuthConfig | null>(null);
@@ -135,6 +136,12 @@ class AppState {
 
   has(capability: string): boolean {
     return this.session?.server.capabilities.includes(capability) ?? false;
+  }
+
+  /** The organization APIs return codes in the current owner's namespace only. */
+  folderHref(code: string, path: string) {
+    const source = this.personalSources.find((s) => s.code === code);
+    return source && buildHash('tree', { source_id: source.id, path });
   }
 
   navigate(view: Route['view'], params: Record<string, string | number | boolean | null | undefined>) {

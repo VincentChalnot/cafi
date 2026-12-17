@@ -16,6 +16,7 @@ it('locks the view across rejected and interrupted sign-out until the server con
   });
   const session = {
     user: { id: 1, username: 'test', display_name: 'Test' }, scope: 'admin', expires_at: '',
+    can_manage_spaces: true,
     auth: { via: 'session' as const, methods: [], csrf_token: 'fresh' }, server: { version: '', capabilities: [] },
   };
   app.session = { ...session, auth: { ...session.auth, csrf_token: 'stale' } };
