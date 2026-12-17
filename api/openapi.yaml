@@ -873,9 +873,11 @@ paths:
       tags: [triage]
       summary: Record human decisions as one batch
       description: |
-        Validated as a whole before anything is written. `accept` records the verdict as shown, `correct` changes the kind and/or the theme
-        (what is not given is kept). `apply_to` gives the verdict of the card `apply_to_similar_of` to folders that appear in its similar list.
-        Needs `decide` on each folder.
+        Atomic and serialized: the whole batch is validated and recorded in one transaction, after locking its folders in a fixed order, so a refused
+        or failed request records nothing (there is no partial batch to recover) and overlapping submissions of a card never record twice.
+        `accept` records the verdict the person reviewed (`expected_decision_id`); `correct` changes the kind and/or the theme (what is not given is
+        kept from the reviewed verdict, which then needs `expected_decision_id` too). `apply_to` gives the verdict of the card `apply_to_similar_of`
+        to folders that appear in its similar list. Needs `decide` on each folder.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/TriageDecisions" } } }
@@ -883,7 +885,7 @@ paths:
         "200": { description: The batch, content: { application/json: { schema: { $ref: "#/components/schemas/TriageDecided" } } } }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
+        "409": { description: "`stale_card` (details `folder_id`, `recorded: 0`): the verdict shown is no longer the one in force, reload the card; or `nothing_to_validate`: no verdict, an unusable one, or already a human decision", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { $ref: "#/components/responses/Error" }
   /api/v1/triage/batches/{id}/undo:
     post:
@@ -1893,8 +1895,9 @@ components:
         verdict:
           type: object
           nullable: true
-          required: [kind, theme, confidence, source, reasons, prompt_version, model, note, decided_at, disagreement, needs_review, review_reason]
+          required: [decision_id, kind, theme, confidence, source, reasons, prompt_version, model, note, decided_at, disagreement, needs_review, review_reason]
           properties:
+            decision_id: { type: integer, format: int64, description: "The decision this card shows; send it back as `expected_decision_id` to accept or to correct part of it" }
             kind: { type: string }
             theme: { type: string }
             confidence: { type: number }
@@ -1947,6 +1950,7 @@ components:
             required: [folder_id, action]
             properties:
               folder_id: { type: integer, format: int64 }
+              expected_decision_id: { type: integer, format: int64, description: "`verdict.decision_id` of the card as shown. Required for `accept` and for a `correct` that omits the kind or the theme (it keeps the shown verdict's value); the request is refused with `stale_card` when it is no longer the decision in force" }
               action: { type: string, enum: [accept, correct] }
               kind: { type: string, enum: [project, thematic_block, mixed] }
               theme: { type: string }
