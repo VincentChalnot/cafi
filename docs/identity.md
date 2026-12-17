@@ -43,7 +43,7 @@ cafi-server auth adopt --user vincent --email vincent@example.net
 The next login with that subject, or that e-mail **if the provider says it is verified** (or if
 `trust_email = true`), *is* that user, once: the link is consumed. Other first logins create
 a user (`provisioning = "jit"`) or are refused (`pre_provisioned_only`); `login_groups` decides
-who may sign in at all. A new user owns nothing and sees nothing until they are granted something (below).
+who may sign in at all. A new user owns nothing and sees nothing until they add a source or receive a space (below).
 
 ## What the server guarantees
 
@@ -70,78 +70,76 @@ who may sign in at all. A new user owns nothing and sees nothing until they are 
 
 ## Who may see what
 
-The owner of a source is its administrator, with no grant. Everyone else gets **grants**
-on a source or on a subtree of it, for themselves or for a group.
+**Each source has exactly one owner, and each person's sources are their own private organization.** The taxonomy,
+vocabulary and corrections, projects, duplicate clusters and reviews, tidy plans, rules, decisions, triage figures, audit
+trail, derived data (extracted text, embeddings, previews) and jobs of a person concern their sources only. Nobody
+administers, reads, decides on or undoes anything on another person's sources: there are no grants, no groups and no
+delegation (migration 00080 deletes the old access list and the group synchronisation is gone; `[[auth.group_map]]`
+is no longer read). A new user owns nothing and sees nothing. Anything outside what a credential reaches is
+**not found**, never "forbidden": folders, blobs, clusters, categories, decisions.
 
-```
-cafi-server group add household
-cafi-server group join household partner
-cafi-server grant add  --group household --source home --role curator
-cafi-server grant add  --user partner --source home --path Perso --deny --all      # a hidden subtree
-cafi-server grant list --source home
-cafi-server grant list --effective --user partner      # what she can do, per source, and why
-cafi-server grant rm 7
-```
+What a person gives others is a **space** ([docs/spaces.md](spaces.md)): a named selection of their own files, shared
+read-only to individual members as *metadata* (names, sizes, types, dates) or *content* (also search inside the files,
+previews and the original). Only the owner writes; members cannot re-share. Received spaces are kept apart from the
+member's own organization and are never merged into it.
 
-| permission | allows |
+| permission | allows (on the owner's own sources) |
 |---|---|
 | `browse` | folder tree, file names and paths, statistics, verdicts, projects, duplicate clusters, search over names |
-| `content` | extracted text and metadata, search inside content (implies `browse` on the same subtree) |
+| `content` | extracted text and metadata, search inside content, previews and the original (implies `browse`) |
 | `decide` | human decisions on folders, validations, priorities, taxonomy edits |
-| `plan`, `approve` | tidy plans and their approval (spec 09; nothing implies `approve`) |
-| `admin` | sources, grants, groups, tokens; the server-side path of a source; theme consolidation |
+| `plan`, `approve` | tidy plans and their approval (spec 09) |
+| `admin` | sources, machine tokens, theme consolidation, spaces |
 
-Roles are presets: `viewer` = browse; `reader` = browse+content; `curator` = reader+decide+plan;
-`approver` = curator+approve; `admin` = all.
+The owner holds all of them on their sources. They only matter for a **narrowed credential**:
 
-- **Deny always wins.** A deny on `Perso` hides `Perso/**` from that user whatever they are granted,
-  directly or through a group (so deny the *user*, not the group both people belong to). A deny of
-  `content` alone hides what is inside files and keeps their names; a deny of `browse` hides both.
-- **A hidden subtree is not shown at all**: it is "not found" like a folder that does not exist, it is
-  missing from every list, search and facet, and the figures of the folders above it (file and folder
-  counts, sizes, file types, modification dates, project counts), the dashboard, the review counts
-  and the duplicate figures leave it out. Nothing tells the viewer that something is hidden.
-  (Provisional: D150.)
-- **A grant on a subtree shows that subtree as the whole tree** (`roots` in `GET /api/v1/sources`),
-  with no parent above it and totals of its own.
 - A web token can be narrowed, and can only reduce what its user has:
-  `cafi-server webtoken create partner --narrow home:Documents:browse,content`. A `read` token never
-  exceeds browse and content. Disabling a user stops their tokens within a minute.
-- **Groups** come from the provider: `[[auth.group_map]]` maps provider groups to Cafi groups, kept
-  exactly in step at every login and revalidation; groups and members an administrator made by hand are
-  never touched.
+  `cafi-server webtoken create partner --narrow home:Documents:browse,content`. A narrowing that names a source the user does
+  not own, or an empty one, gives nothing: it never adds and never widens. A `read` token never exceeds browse and content
+  and cannot change anything. Disabling a user stops their tokens within a minute.
+- A narrowed credential reaches **no space** (neither the ones it owns nor the ones it received) and cannot create
+  one: spaces speak of all of a person's sources. `can_manage_spaces` in `GET /api/v1/session` says whether the
+  credential may manage them.
+- A machine token (the client's) reaches the sources it is bound to, which must be its user's; no binding means no source.
+- A hidden subtree of a narrowed credential is not shown at all: "not found", missing from every list, search and facet,
+  and the figures of the folders above it leave it out.
 
 Known limits: a subtree's visibility is decided by its folder path, so a file is hidden with its folder;
-search scores (BM25) are computed over the whole index, so two copies of the same corpus with and without
-the hidden files can rank differently; the classification pipeline works on every source as the system, and
-the model's few-shot examples may come from decisions on other sources (D152).
+search scores (BM25) are computed over the whole index; the classification pipeline works on every source as the
+system but writes only to its source's owner.
+
+### Upgrading a shared installation (migration 00080)
+
+An installation made with the shared-inventory release (00060–00067) upgrades in place. The owner keeps everything:
+the inventory, what was derived from it (extracted text, embeddings, verdicts), the OIDC identity and session, the
+machine token and its binding. Nothing is re-hashed. If two users held the same digest, each gets their own blob row
+and the old derivatives of that digest stay on a pathless row nobody reads, rather than going to whichever user came
+first. A machine token bound to somebody else's source loses that binding, and the old grants are deleted for good
+(downgrading does not bring them back).
 
 ## Who decided, disagreements, undo and the audit log
 
 - Every **human** decision records its author (`decided_by`, shown as `decided_by` in the API; markers and
   models have none) and, for a bulk action, its `batch_id`. Decisions made before there were several users
   are the source owner's.
-- **Two people deciding the same folder.** The latest human decision is the effective one (`last_writer`, the
-  default) and the disagreement is shown: `GET /api/v1/classification/conflicts` lists the folders where the
-  latest decision of each author differs in kind or theme (case, accents and a plural *s* do not count), and the
-  folder's classification detail carries the same under `conflict`. A new decision by either side closes it;
-  both stay in the history. `cafi-server policy owner_priority --source home` makes a decision of the owner (or of
-  an administrator of the source) outrank the others until they change it; theirs are then shown as the other
-  side of a conflict. (`quorum` is v2.) Tidy operations built on a disputed decision will be blocked (spec 09).
+- **One person decides a source's folders**: its owner. Every decision is attributed to them (the authority is the
+  credential's own user and cannot be exercised in another user's name), the latest is effective and the earlier ones
+  stay in the history. `GET /api/v1/classification/conflicts` is kept for decisions made before the ownership change
+  by several people on one source (it is empty afterwards).
 - **Undo** never rewrites history: `POST /api/v1/decisions/{id}/undo` appends an undo, the decision stops being the
-  effective one and the previous verdict, human or not, is effective again. Only its author or an administrator of
-  the source can undo it, only while it is still the folder's effective decision (`409` otherwise), and a model's decision
+  effective one and the previous verdict, human or not, is effective again. Only its author, the owner,
+  can undo it, only while it is still the folder's effective decision (`409` otherwise), and a model's decision
   cannot be undone. `POST /api/v1/decision-batches/{id}/undo` undoes a bulk action node by node and reports the
   ones it left alone because someone decided them since.
 - **Audit log.** The server records, in an append-only table (`UPDATE` and `DELETE` are refused by a trigger), the
   security-relevant actions: `login`, `login_denied`, `logout`, `session_revoked`, `bearer_rejected` (a failure class),
-  `user_provisioned`, `identity_linked`, `group_synced`, `grant_added`, `grant_removed`, `user_disabled`,
+  `user_provisioned`, `identity_linked`, `user_disabled`,
   `user_enabled`, `source_added`, `policy_changed`, `token_created`, `token_revoked`, `decision`, `undo`,
-  `conflict_resolved`, `content_read` (a search that reads content: its mode and a digest of the query).
+  `conflict_resolved`, `space_created`, `space_renamed`, `space_deleted`, `space_member_set`, `space_member_removed`, `space_item_added`, `space_item_removed`, `file_downloaded` (on the owner's source, with who), `download_denied`, `preview_denied`, `content_read` (a search that reads content: its mode and a digest of the query).
   Each row says when, who, how (`session:<id prefix>`, `idp_token`, `web_token:<name>`, `cli`, `system`), the source and
   the path prefix concerned, the address of the connection, and a small subject of identifiers and counts. **Never file
-  content, an excerpt, a query text, a theme or a token.** Read it with `GET /api/v1/audit` (as an administrator: rows
-  about the sources one administers entirely, and the rows that concern no source) or `?format=jsonl` for a collector;
+  content, an excerpt, a query text, a theme or a token.** Read it with `GET /api/v1/audit` (rows about the sources you own, whoever acted
+  on them, and your own rows that concern no source) or `?format=jsonl` for a collector;
   everyone reads their own with `GET /api/v1/audit/mine`. Rows leave only through `cafi-server audit purge --older-than
   400d`, which refuses a shorter retention unless told (`--allow-short`) and records itself. The address is the
   connection's; a proxy header is not trusted yet. A flood of invalid tokens writes one `bearer_rejected` row each:

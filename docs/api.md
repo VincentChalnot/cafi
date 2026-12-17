@@ -52,13 +52,21 @@ returns in `auth.csrf_token`) and an `Origin` equal to the public URL, otherwise
 Bearer credentials need neither. Without `[auth.oidc]` a cookie is ignored and everything works
 as described above.
 
-**What a caller may see** is decided by grants (`cafi-server grant`, [docs/identity.md](identity.md)),
-for every credential: the sources they own, plus what they and their groups are granted, less
-the subtrees denied, intersected with the narrowing of a web token. Everything outside is
-**not found**, never "forbidden": folders, blobs, clusters, categories. Lists, counts, totals, facets
-and the dashboard are computed over what is visible. Acting needs the permission on the folder
-(`decide` for decisions, priorities and taxonomy edits; `admin` for theme consolidation; `content` for
-the content and semantic search modes): otherwise `403 forbidden` with `details.permission`.
+**What a caller may see** is decided by ownership ([docs/identity.md](identity.md), [docs/spaces.md](spaces.md)): the sources the
+user owns, intersected with the narrowing of a web token, plus, for an unrestricted credential, the files of the spaces
+shared with them. Everything outside is **not found**, never "forbidden": folders, blobs, clusters, categories. Lists, counts,
+totals, facets and the dashboard are computed over what is visible. Acting needs the permission on the folder (`decide` for
+decisions, priorities and taxonomy edits; `admin` for theme consolidation; `content` for the content and semantic search
+modes): otherwise `403 forbidden` with `details.permission`.
+
+**Spaces and files.** `GET|POST /spaces`, `GET|PATCH|DELETE /spaces/{id}`, `GET /spaces/{id}/files`, `PUT /spaces/{id}/members`,
+`DELETE /spaces/{id}/members/{user_id}`, `POST /spaces/{id}/items`, `DELETE /spaces/{id}/items/{item_id}`; a file is addressed by the
+opaque `file_id` of its live version (`GET /files/{file_id}/availability|download|previews/{variant}`), re-authorized on every
+request. `POST /search` takes `scope` (`all`, `personal`, `received` or a space id) and `filters.source_ids`. A received hit has
+no `blake3`, its path is the space's (`folder` rooted at the selected folder, `source` empty) and it carries `file_id`, `space_id`,
+`owner` and `access`. Codes: `space_not_found` 404, `file_not_found` 404, `not_owner` 403 (a received space is read-only),
+`invalid_user` 422, `content_forbidden` 403 (shared as metadata only), `source_offline` 503, `download_disabled` 503,
+`original_changed` 409, `download_busy` 429, `download_timeout` 504. Capabilities `spaces` and `download` (originals can be relayed).
 
 **Attribution and audit.** Human decisions carry their author (`decided_by`); folders two people decided differently are
 listed by `GET /api/v1/classification/conflicts` (and in the folder's classification detail, `conflict`); a decision is undone with
@@ -151,12 +159,12 @@ after a rescan; it stands, but is to confirm again) and the coherence `score`, `
 | `POST /api/v1/folders/{id}/classification/prioritize` | Queue the subtree and put it ahead `{priority 0–99 (default 10), force}` |
 | `GET /api/v1/classification/review` | Folders to review: `filter` = `unclassified`, `low_confidence` (`max_confidence`, default 0.6), `disagreement`, `needs_review`, `candidates`, `all`; `source`, `path` (and below), `kind`, `limit`, `offset`. `counts` gives every filter's size in the same scope |
 | `GET /api/v1/folders/{id}/export?depth=&reasons=` | Markdown of the structure under a folder: statistics, decisions, reasons. No file names, no content. At most 3 000 folders |
-| `GET /api/v1/taxonomy` | Theme categories with their synonyms and use counts, labels in no category, the vocabulary offered to the model |
-| `POST /api/v1/taxonomy/consolidate` | Group the labels in use into pending categories by meaning (needs the embedder: `422 mode_unavailable`, `503 embedder_unavailable`) |
+| `GET /api/v1/taxonomy` | The caller's own theme categories with their synonyms and use counts, labels in no category, the vocabulary offered to the model (another user's categories are never listed; their ids are `404`) |
+| `POST /api/v1/taxonomy/consolidate` | Group the caller's labels in use into pending categories by meaning (needs the embedder: `422 mode_unavailable`, `503 embedder_unavailable`; `403` for a credential narrowed to part of the archive) |
 | `PATCH /api/v1/taxonomy/categories/{id}` | `{canonical?, status?}`: rename; `validated` offers it to the model, `rejected` hides it |
 | `POST /api/v1/taxonomy/categories/{id}/merge` | `{into}`: move its labels to another category (pinned) |
 | `POST /api/v1/taxonomy/labels/move` | `{label, category_id \| null}`: put a label in a category (pinned) or in none |
-| `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it, and the latest rescan (what changed, what was queued, which human decisions were flagged) |
+| `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it for the caller's folders, and the latest rescan (what changed, what was queued, which human decisions were flagged) |
 
 All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
 `classification.edit`, `taxonomy`, `dashboard`, `export`.
@@ -208,16 +216,6 @@ Capability `triage`; [docs/triage.md](triage.md). Reads need `browse`, decisions
 | `POST /api/v1/triage/batches/{id}/undo` | Undoes what is still effective, reports the rest |
 | `GET /api/v1/triage/stats?source=&since=` | Decisions per minute, coverage, correction and undo rates (your own counts) |
 | `POST /api/v1/triage/skips` `{folder_id}`, `DELETE /api/v1/triage/skips/{folder_id}` | Your own skip list |
-
-### Paperless candidates (V5)
-
-Capability `paperless`; [docs/paperless.md](paperless.md). Reading needs `content`, sending also `plan` on the path; the `POST` needs the `admin` scope.
-
-| Method and path | What |
-|---|---|
-| `GET /api/v1/paperless/candidates?source=&path=&limit=&cursor=` | Documents of the folders whose verdict falls in a category flagged `paperless`, one per content, by path; `total`, `next_cursor`, `settled` |
-| `POST /api/v1/paperless/decisions` | `{action: send\|not_admin, blake3s}` or `{action, folder_id, expected}`: `send` makes accepted `copy_to_paperless` operations in your "Paperless" plan; `not_admin` is remembered per content. `409 conflict` when the folder's count is not `expected` |
-| `PATCH /api/v1/taxonomy/categories/{id}` `{paperless: bool}` | Flags a category: its documents become candidates |
 
 ### Folders and their statistics
 

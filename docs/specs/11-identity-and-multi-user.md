@@ -1,5 +1,10 @@
 # Identity and multi-user — OIDC first
 
+> **Superseded in part (D240–D245).** Grants, groups, group synchronisation (`[[auth.group_map]]`), the decision policy
+> and administrator undo of §§1.2–1.4, 2.4 and 3 are **not implemented and no longer planned**: a source has one owner,
+> each person's sources are a private organization, and people share through read-only spaces
+> ([docs/spaces.md](../spaces.md)). Identity (§2), sessions, web-token narrowing, token ceilings and the audit log stand.
+
 Status: specification, nothing here is implemented. Milestones `I1`…`I6`; `I1`–`I5` are **v1**
 (household), `I6` and the items marked **v2** come later (company). Decisions D139–D144 in
 `docs/decisions.md`. Spec 09 (tidy plan) and spec 10 (triage) use the permissions defined here.
