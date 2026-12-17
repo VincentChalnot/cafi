@@ -205,6 +205,16 @@ Capability `triage`; [docs/triage.md](triage.md). Reads need `browse`, decisions
 | `GET /api/v1/triage/stats?source=&since=` | Decisions per minute, coverage, correction and undo rates (your own counts) |
 | `POST /api/v1/triage/skips` `{folder_id}`, `DELETE /api/v1/triage/skips/{folder_id}` | Your own skip list |
 
+### Paperless candidates (V5)
+
+Capability `paperless`; [docs/paperless.md](paperless.md). Reading needs `content`, sending also `plan` on the path; the `POST` needs the `admin` scope.
+
+| Method and path | What |
+|---|---|
+| `GET /api/v1/paperless/candidates?source=&path=&limit=&cursor=` | Documents of the folders whose verdict falls in a category flagged `paperless`, one per content, by path; `total`, `next_cursor`, `settled` |
+| `POST /api/v1/paperless/decisions` | `{action: send\|not_admin, blake3s}` or `{action, folder_id, expected}`: `send` makes accepted `copy_to_paperless` operations in your "Paperless" plan; `not_admin` is remembered per content. `409 conflict` when the folder's count is not `expected` |
+| `PATCH /api/v1/taxonomy/categories/{id}` `{paperless: bool}` | Flags a category: its documents become candidates |
+
 ### Folders and their statistics
 
 A **folder** exists for every directory that has at least one non-deleted file

@@ -458,6 +458,10 @@ needs no Authentik.
   changing one's mind withdraws it and archiving again proposes it again, refusals, the success figures in the stats) and
   `internal/tidy/catalogue_test.go` (a later plan follows the catalogue and a regeneration does not bring a withdrawn operation back; why a folder
   cannot be proposed; state without the plan permission; the append-only history).
+- Paperless: `internal/httpapi/paperless_test.go` (candidates once a category is flagged: one per content, only the right types and folders, none in a
+  project or under Photos; pages; send, again, `not_admin`, changing one's mind, a folder with its confirmed count, a file added by hand, refusals) and
+  `internal/tidy/paperless_test.go` (what a person without `plan` or without `content` on a path can and cannot do; the operations are approved like
+  any other; a quarantined copy is not offered).
 - `internal/httpapi/previews_test.go`: the route over HTTP (headers, ETag, a reading token, every error code, no name or path in the
   log), signed links used with no credential (and refused when forged, for another user, expired, or when the user is disabled),
   previews off by default, the per-user rate limit.

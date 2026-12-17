@@ -31,7 +31,7 @@ var Version = "dev"
 
 // Capabilities advertised by this server. The UI branches on this list, never
 // on the version. It grows as phases land (spec 02 §4.1).
-var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates", "duplicates.decide", "tidy", "triage"}
+var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates", "duplicates.decide", "tidy", "triage", "paperless"}
 
 // capabilities are those of this server: the semantic ones need an embedding
 // service.
@@ -235,6 +235,7 @@ func (s *Server) routes() []route {
 	routes = append(routes, s.authRoutes()...)
 	routes = append(routes, s.tidyRoutes()...)
 	routes = append(routes, s.catalogueRoutes()...)
+	routes = append(routes, s.paperlessRoutes()...)
 	routes = append(routes, s.triageRoutes()...)
 	routes = append(routes, s.previewRoute())
 	return append(routes, s.duplicateRoutes()...)

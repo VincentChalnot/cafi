@@ -523,6 +523,115 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/paperless/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The administrative documents to look at (capability `paperless`)
+         * @description Files (PDF, pictures, word-processor documents) of the folders whose verdict falls in a validated category flagged `paperless`,
+         *     **one per content** (a cluster of identical invoices is one card, `copies` says how many paths), ordered by path, that nobody has settled.
+         *     Never inside a project, under Photos or Immich's subtrees, nor a copy a plan quarantines. Needs the `content` permission. `settled` counts
+         *     what was sent or declared not administrative in the caller's view, `share` the settled part of all.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    source?: string;
+                    /** @description Only candidates in this folder or below */
+                    path?: string;
+                    limit?: number;
+                    cursor?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Candidates */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PaperlessCandidates"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/paperless/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send documents to Paperless, or say they are not administrative documents
+         * @description Name the documents by content (`blake3s`, at most 200; any visible document, whatever its folder's verdict, except protected subtrees) or give
+         *     a `folder_id` with `expected`, the number of candidates the person confirmed (409 `conflict` when it changed). `send` makes an accepted `copy_to_paperless`
+         *     operation in the caller's manual "Paperless" plan (nothing is copied: execution is a later milestone) and needs the `plan` permission on the path;
+         *     `not_admin` is remembered per content and withdraws such an operation. Saying it again changes nothing, the latest word wins.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        action: "send" | "not_admin";
+                        blake3s?: string[];
+                        /** Format: int64 */
+                        folder_id?: number;
+                        expected?: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description What was decided */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PaperlessResult"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/folders": {
         parameters: {
             query?: never;
@@ -1326,8 +1435,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Rename a category and/or validate or reject it
-         * @description Only validated categories are offered to the model as the vocabulary to reuse.
+         * Rename a category, validate or reject it, and/or flag it for Paperless
+         * @description Only validated categories are offered to the model as the vocabulary to reuse. `paperless` makes the documents of the folders in a validated category candidates (`/paperless/candidates`).
          */
         patch: {
             parameters: {
@@ -1344,6 +1453,7 @@ export interface paths {
                         canonical?: string;
                         /** @enum {string} */
                         status?: "pending" | "validated" | "rejected";
+                        paperless?: boolean;
                     };
                 };
             };
@@ -3391,6 +3501,8 @@ export interface components {
             status: "pending" | "validated" | "rejected";
             /** Format: int64 */
             uses: number;
+            /** @description The files of the folders whose verdict falls in this (validated) category are candidates for Paperless */
+            paperless: boolean;
             labels: components["schemas"]["TaxonomyLabel"][];
         };
         Taxonomy: {
@@ -3489,6 +3601,50 @@ export interface components {
                 last_error?: string | null;
                 model?: string | null;
                 endpoint?: string | null;
+            };
+        };
+        PaperlessCandidates: {
+            total: number;
+            next_cursor: string;
+            settled: {
+                sent: number;
+                not_admin: number;
+                share: number;
+            };
+            items: {
+                blake3: string;
+                mime: string;
+                /** Format: int64 */
+                size: number;
+                source: string;
+                folder: string;
+                /** Format: int64 */
+                folder_id: number;
+                filename: string;
+                path: string;
+                category: string;
+                theme: string;
+                confidence: number;
+                copies: number;
+                excerpt: string;
+                /** @description A signed link to the first page or the picture (see previews) */
+                preview_url: string | null;
+                /** @description Informational */
+                suggested_title: string;
+                suggested_tags: string[];
+                /** Format: date-time */
+                modified: string;
+            }[];
+        };
+        PaperlessResult: {
+            action: string;
+            decided: number;
+            operations_created: number;
+            /** Format: int64 */
+            plan_id?: number;
+            /** @description By reason: `already_send`, `already_not_admin`, `not_found`, `protected`, `no_plan_permission` */
+            skipped: {
+                [key: string]: number;
             };
         };
         /** @description A project folder with its catalogue entry */
