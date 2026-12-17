@@ -172,6 +172,13 @@
           {#if card.verdict && card.verdict.reasons.length}<p class="why">{card.verdict.reasons[0]}</p>{/if}
           <p class="types">{card.types.map((t) => `${t.type} ${Math.round(t.share * 100)} %`).join(' · ')}</p>
           <p class="samples">{card.samples.join('  ')}</p>
+          {#if card.previews.some((x) => x.preview_url)}
+            <p class="previews">
+              {#each card.previews as pv (pv.blake3)}
+                {#if pv.preview_url}<img src={pv.preview_url} alt="" loading="lazy" />{/if}
+              {/each}
+            </p>
+          {/if}
           {#if card.proposed}<p>Proposed → {card.proposed.dst_path}</p>{/if}
           {#if card.alternatives.length}
             <p>Alternatives: {#each card.alternatives as a, i (a.theme)}<kbd>{i + 1}</kbd> {a.theme} ({a.cosine}) {/each}</p>
@@ -211,4 +218,5 @@
   .error { color: #b00020; }
   .note { opacity: 0.8; }
   .next { opacity: 0.7; }
+  .previews img { height: 96px; margin-right: 0.3rem; border-radius: 3px; }
 </style>
