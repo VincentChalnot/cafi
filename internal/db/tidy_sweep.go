@@ -31,7 +31,7 @@ func (d *DB) MarkTidyStale(ctx context.Context, planID int64, layoutHash, taxono
 		      JOIN tidy_plans p ON p.id = o.plan_id AND p.status <> 'archived'
 		      JOIN sources s ON s.id = o.src_source_id
 		      LEFT JOIN folders f ON o.node_type = 'folder' AND f.source_id = o.src_source_id AND f.path = o.src_path
-		      `+folderDecisionLateral+`
+		      `+FolderDecisionLateral+`
 		     WHERE o.state IN ('proposed', 'accepted', 'edited') AND o.stale_at IS NULL AND ($1 = 0 OR o.plan_id = $1)
 		), marked AS (
 		    UPDATE tidy_ops o SET stale_at = now(), stale_reason = c.reason

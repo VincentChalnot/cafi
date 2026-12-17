@@ -2,7 +2,7 @@
  * The state of a screen lives in the URL hash (`#/projects?type=go&order=-size`)
  * so views are linkable and the back button works.
  */
-export const VIEWS = ['tree', 'projects', 'review', 'taxonomy', 'dashboard', 'duplicates'] as const;
+export const VIEWS = ['tree', 'projects', 'review', 'taxonomy', 'dashboard', 'duplicates', 'triage'] as const;
 export type View = (typeof VIEWS)[number];
 
 export interface Route {

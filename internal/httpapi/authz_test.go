@@ -251,6 +251,14 @@ func probes() []probe {
 	get("exact clusters", fixed("/api/v1/duplicates/clusters?kind=exact&order=members"))
 	get("duplicates of a blob", fixed("/api/v1/blobs/"+hexD+"/duplicates"))
 	get("duplicates of a document", fixed("/api/v1/blobs/"+hexA+"/duplicates"))
+	for _, q := range []string{"", "?who=all", "?min_bytes=5000", "?recheck=true", "?kind=thematic_block", "?path=docs", "?limit=2"} {
+		get("triage queue"+q, fixed("/api/v1/triage/queue"+q))
+	}
+	for _, p := range []string{"docs", "docs/2024", "code", "Photos/2020"} {
+		get("triage card of "+p, func(w *world) string { return fmt.Sprintf("/api/v1/triage/cards/%d", w.folderID("home", p)) })
+		get("similar siblings of "+p, func(w *world) string { return fmt.Sprintf("/api/v1/triage/cards/%d/similar", w.folderID("home", p)) })
+	}
+	get("triage stats", fixed("/api/v1/triage/stats"))
 	get("blob detail", fixed("/api/v1/blobs/"+hexD))
 	get("blob detail with content", fixed("/api/v1/blobs/"+hexA))
 	for _, q := range []string{`{}`, `{"q":"divorce"}`, `{"q":"lettre"}`, `{"q":"avocat"}`, `{"q":"projet"}`, `{"q":"pdf"}`, `{"q":"IMG_2041"}`, `{"q":"copie"}`,

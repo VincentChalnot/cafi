@@ -1,0 +1,96 @@
+/** The keyboard map of the triage queue (docs/specs/10-triage-workflows.md §A.3): what a key does, as data. */
+
+export type TriageAction =
+  | { type: 'next' }
+  | { type: 'previous' }
+  | { type: 'accept' }
+  | { type: 'correct' }
+  | { type: 'kind'; kind: 'project' | 'thematic_block' | 'mixed' }
+  | { type: 'alternative'; index: number }
+  | { type: 'skip' }
+  | { type: 'undo' }
+  | { type: 'similar' }
+  | { type: 'help' };
+
+export interface KeyEvent {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  /** The target is a text field: typing there is not a command. */
+  typing?: boolean;
+}
+
+/** One line per key, for the help overlay. */
+export const KEY_HELP: ReadonlyArray<readonly [string, string]> = [
+  ['j / k', 'next / previous card (does not decide)'],
+  ['a', 'accept the suggested verdict'],
+  ['c', 'correct: type a theme'],
+  ['1 … 9', 'pick the n-th suggested alternative'],
+  ['p / b / m', 'set the kind: project / thematic block / mixed'],
+  ['A', 'apply this verdict to the similar siblings'],
+  ['s', 'skip: the card goes behind the others'],
+  ['z', 'undo the last batch'],
+  ['?', 'this help'],
+];
+
+/** keyAction maps a key press to an action, or null when the key is not ours. */
+export function keyAction(e: KeyEvent): TriageAction | null {
+  if (e.typing || e.metaKey || e.altKey) return null;
+  if (e.ctrlKey) return e.key === 'z' ? { type: 'undo' } : null;
+  switch (e.key) {
+    case 'j':
+      return { type: 'next' };
+    case 'k':
+      return { type: 'previous' };
+    case 'a':
+      return { type: 'accept' };
+    case 'A':
+      return { type: 'similar' };
+    case 'c':
+      return { type: 'correct' };
+    case 'p':
+      return { type: 'kind', kind: 'project' };
+    case 'b':
+      return { type: 'kind', kind: 'thematic_block' };
+    case 'm':
+      return { type: 'kind', kind: 'mixed' };
+    case 's':
+      return { type: 'skip' };
+    case 'z':
+      return { type: 'undo' };
+    case '?':
+      return { type: 'help' };
+  }
+  if (/^[1-9]$/.test(e.key)) return { type: 'alternative', index: Number(e.key) - 1 };
+  return null;
+}
+
+/** What a decision on the focused card sends: the body of POST /triage/decisions. */
+export function decisionBody(
+  folderId: number,
+  a: TriageAction,
+  alternatives: ReadonlyArray<{ theme: string }>,
+  theme = '',
+  similar: number[] = [],
+): { actions: Array<{ folder_id: number; action: 'accept' | 'correct'; kind?: string; theme?: string }>; apply_to_similar_of?: number; apply_to?: number[] } | null {
+  let action: { folder_id: number; action: 'accept' | 'correct'; kind?: string; theme?: string } | null = null;
+  switch (a.type) {
+    case 'accept':
+      action = { folder_id: folderId, action: 'accept' };
+      break;
+    case 'kind':
+      action = { folder_id: folderId, action: 'correct', kind: a.kind };
+      break;
+    case 'correct':
+      if (theme.trim()) action = { folder_id: folderId, action: 'correct', theme: theme.trim() };
+      break;
+    case 'alternative': {
+      const alt = alternatives[a.index];
+      if (alt) action = { folder_id: folderId, action: 'correct', theme: alt.theme };
+      break;
+    }
+  }
+  if (!action) return null;
+  return similar.length > 0 ? { actions: [action], apply_to_similar_of: folderId, apply_to: similar } : { actions: [action] };
+}

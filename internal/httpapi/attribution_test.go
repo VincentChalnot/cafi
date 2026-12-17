@@ -239,9 +239,16 @@ func TestOwnerPriorityPolicy(t *testing.T) {
 func TestMigrationAttributesExistingHumanDecisionsToTheOwner(t *testing.T) {
 	w := buildWorld(t, false)
 	ctx := context.Background()
-	// Take the schema back to before 00062 (past 00063, the tidy plans, which came after), write what the old
-	// code wrote, and come forward.
-	for range 2 {
+	// Take the schema back to before 00062 (past the migrations that came after it), write what the old code
+	// wrote, and come forward.
+	for {
+		var n int
+		if err := w.d.Pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'decision_undos'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
 		if err := w.d.Down(ctx); err != nil {
 			t.Fatal(err)
 		}

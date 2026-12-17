@@ -100,6 +100,12 @@ func (s *Curator) examples(ctx context.Context, f *db.Folder, sum *Summary) ([]E
 // now on and, for a folder, feeds the few-shot examples of similar folders. An
 // empty kind for a file node defaults to "file".
 func (s *Curator) Correct(ctx context.Context, by int, sourceID int, nodeType, p, kind, theme, note string) (int64, error) {
+	return s.CorrectBatch(ctx, by, nil, sourceID, nodeType, p, kind, theme, note)
+}
+
+// CorrectBatch is Correct as part of a bulk action: the decision carries the batch id, so the
+// whole action can be undone at once.
+func (s *Curator) CorrectBatch(ctx context.Context, by int, batch *int64, sourceID int, nodeType, p, kind, theme, note string) (int64, error) {
 	if nodeType == db.NodeFileNode {
 		kind = db.KindFile
 	}
@@ -117,7 +123,7 @@ func (s *Curator) Correct(ctx context.Context, by int, sourceID int, nodeType, p
 	}
 	id, _, err := s.DB.InsertDecision(ctx, db.Decision{
 		SourceID: sourceID, NodeType: nodeType, Path: p, Kind: kind, Theme: theme, Confidence: 1, Source: db.SrcHuman, Note: note,
-		Reasons: nonEmpty(note), DecidedBy: authorOf(by),
+		Reasons: nonEmpty(note), DecidedBy: authorOf(by), BatchID: batch,
 	})
 	if err != nil || nodeType != db.NodeFolder {
 		return id, err
@@ -181,4 +187,27 @@ func (s *Service) Preview(ctx context.Context, sourceID int, folder string) (str
 	}
 	sum.Fit(s.Cfg.Summary.MaxChars)
 	return fmt.Sprintf("prompt %s\nsummary %s (hash %s, %d chars)\n%s", s.Prompts.Folder.Version, "v"+fmt.Sprint(SummaryVersion), sum.Hash(), len(sum.Render()), sum.Render()), nil
+}
+
+// Summarize is the summary the model would see for a folder: names, types, dates and the rest, as the
+// card of the triage queue shows them.
+func (s *Curator) Summarize(ctx context.Context, f *db.Folder) (*Summary, error) {
+	return s.builder.Build(ctx, f)
+}
+
+// SignatureVector embeds the signature of a folder. It returns nil, nil when no embedding service
+// is configured: callers then do without similarity by meaning.
+func (s *Curator) SignatureVector(ctx context.Context, f *db.Folder) ([]float32, *db.EmbedModel, error) {
+	if s.Embed == nil || s.Embed.ActiveModel() == nil {
+		return nil, nil, nil
+	}
+	sum, err := s.builder.Build(ctx, f)
+	if err != nil {
+		return nil, nil, err
+	}
+	vec, err := s.Embed.QueryVector(ctx, Signature(sum))
+	if err != nil {
+		return nil, nil, err
+	}
+	return vec, s.Embed.ActiveModel(), nil
 }

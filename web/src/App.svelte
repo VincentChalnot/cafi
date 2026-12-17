@@ -8,6 +8,7 @@
   import Taxonomy from './lib/Taxonomy.svelte';
   import Dashboard from './lib/Dashboard.svelte';
   import Duplicates from './lib/Duplicates.svelte';
+  import Triage from './lib/Triage.svelte';
 
   onMount(() => app.init());
 
@@ -16,6 +17,7 @@
   const projectsEnabled = $derived(app.has('projects'));
   const classification = $derived(app.has('classification'));
   const duplicates = $derived(app.has('duplicates'));
+  const triage = $derived(app.has('triage'));
 </script>
 
 {#if !app.ready}
@@ -34,6 +36,9 @@
         <a href="#/review" class:active={app.route.view === 'review'}>Review</a>
         <a href="#/taxonomy" class:active={app.route.view === 'taxonomy'}>Themes</a>
         <a href="#/dashboard" class:active={app.route.view === 'dashboard'}>Progress</a>
+      {/if}
+      {#if triage}
+        <a href="#/triage" class:active={app.route.view === 'triage'}>Triage</a>
       {/if}
       {#if duplicates}
         <a href="#/duplicates" class:active={app.route.view === 'duplicates'}>Duplicates</a>
@@ -65,6 +70,8 @@
       <Dashboard />
     {:else if app.route.view === 'duplicates' && duplicates}
       <Duplicates />
+    {:else if app.route.view === 'triage' && triage}
+      <Triage />
     {:else}
       <Tree {source} {path} />
     {/if}

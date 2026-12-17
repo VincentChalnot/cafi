@@ -412,6 +412,24 @@ needs no Authentik.
   scope refused, bad edits and unknown parameters, the 409 of a blocked accept, the duplicate decision and the reviews.
 - `cmd/cafi-server`: `tidy plan create|list|show|regenerate|export` print counts, never paths; `export` writes the revision.
 
+## Triage queue (V2)
+
+- `internal/triage` against the database: the order (bytes × uncertainty, exact figures, parents without a verdict as
+  full-uncertainty questions), what is never a card (inside a project, dependency directories, `skip_paths`, Immich-imported
+  folders, a decided folder), bytes that leave out dependency directories and decided subtrees, a decided parent covering its
+  children and a mixed one covering nothing, a person's verdict asked again only when flagged `content_changed`, the filters,
+  the cursor (stable while deciding, nothing shown twice), skips going to the end and back, and **hidden subtrees changing
+  neither a visible card's bytes, nor its file count, nor its rank**; the card's evidence (verdict, types, samples, previews only
+  with `content`, siblings, parent, tidy destination, dependency weight, previous author) and alternatives and
+  signature-similar siblings with a fake embedder; decisions (accept, correct keeping what is not given, a refused batch
+  writing nothing, `decide` on each folder, hidden folders as not found, covered count), similar siblings (same verdict,
+  name pattern, never a project or a decided folder, never a folder outside the list), bulk batches and their undo, stats;
+  `TestStoreMethodsTakeAScope`.
+- `internal/httpapi/triage_test.go`: the flow over HTTP with every answer validated against `api/openapi.yaml`; the leak
+  matrix (`authz_test.go`) now probes the queue, its variants, cards, similar lists and stats: the partner's view is the
+  owner's view of a world without the hidden subtrees.
+- `web`: the key map and the decision it sends (`triage.test.ts`).
+
 ## Incremental rescan (C9)
 
 - `internal/classify/rescan_test.go`, on PostgreSQL with the fake model: a source
