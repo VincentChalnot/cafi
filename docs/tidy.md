@@ -16,7 +16,9 @@ approval and the dry-run listing.
   **Stale** is a flag next to the state, not a state: the person's yes survives until the facts it
   was given for change.
 - A **revision** is the accepted, current, unblocked operations of a subtree frozen under a
-  SHA-256. It cannot be changed; approving again makes revision 2.
+  SHA-256. It cannot be changed; approving again makes revision 2. Since format 2 the hashed payload holds
+  the verification **basis** of each operation (D223); a revision approved before is `review_only`: readable, verifiable,
+  not exportable. Edits, their conflict recomputation and approval all run under the plan's lock (D222).
 
 ## How it is proposed
 

@@ -2272,6 +2272,44 @@ record the design of the three specs; nothing is implemented by them.
 - **A newer attachment of a source replaces the older** (which is told to stop and does not retry quickly); the registry is in memory, one server instance.
 - **Not done.** `Range` requests, and a pre-verification pass on the client (the relay already refuses wrong bytes, a pass would only save the transfer).
 
+### D220. A triage verdict is accepted by identity, not by folder
+
+- A card shows `verdict.decision_id`; `accept`, and a `correct` that leaves out the kind or the theme (it keeps the shown verdict's value), send it back as
+  `expected_decision_id`. A request without it is refused (422). One that no longer names the decision in force is refused with 409 `stale_card`
+  (details `folder_id`, `recorded: 0`): the person reloads the card and decides what they now see. A `correct` that says everything depends on no verdict.
+- A model that changes its mind while a card is open therefore never becomes a human acceptance of a verdict nobody reviewed.
+
+### D221. A triage batch is atomic and serialized
+
+- All the decisions of a request, their examples and their `triage_actions` rows are written in one transaction, after the folders are locked in id order.
+  The expected decisions are checked again once the locks are held, so overlapping submissions of one card (a key held down, two tabs) record one decision;
+  the later ones get `stale_card`.
+- A failed request records nothing: there is no partial batch to undo, and the API no longer returns `batch_id`/`recorded` on errors. The slow part (the
+  embedding of the folder signature) is prepared before the transaction; the baseline and the signature are written inside it.
+
+### D222. Plan mutations lock the plan, validate, then publish
+
+- `PatchOp`, `Bulk`, `UndoBatch`, `SyncArchive`, the archive withdrawal and `ResolveCluster` take the plan's row lock first and run the conflict recomputation in
+  the same transaction as the edit. `Approve` takes the same lock, so it only ever sees an operation with the validation of its current target.
+  A recomputation error rolls the edit back instead of leaving an accepted edit without its conflicts.
+- A duplicate decision records its quarantine operations, their validation, the last-live-copy check and its `dedup_reviews` row in one transaction: a refused
+  `keep` leaves no accepted row, no review and no history.
+- The queries those paths need run through `db.Queries`, which holds either the pool or the caller's transaction: code inside a transaction cannot reach the pool by mistake.
+
+### D223. Revision format 2 hashes the verification basis
+
+- Each operation of a revision carries its `basis` (folder signature, file count, size, newest mtime, decision, layout, taxonomy, rule, target, BLAKE3, kept
+  paths) inside the hashed payload, and the scope carries `format: 2`. Two folders with equal counts and sizes but different signatures give different digests;
+  an executor verifies the live folder against the revision alone.
+- Revisions approved before have no format and no basis: they still verify against their hash, are marked `review_only` and cannot be exported
+  (409 on `/export`, an error from `cafi-server tidy export` without `--md`). Approving the plan again produces a format 2 revision. No migration: the format lives in the hashed scope.
+
+### D224. Concurrent imports of one logical import publish one generation
+
+- Before the replacement, a run takes a transaction advisory lock on `(source, kind, label)`, then deletes the other generations in a separate statement, so the run
+  that waited sees the one that has just published. Two first imports no longer both survive; other labels are independent. A failed run still changes nothing.
+- The tests hold writers at a precise point with `testdb.Hold` (a trigger blocked on an advisory lock) and wait on the real lock chain, never on a delay.
+
 ### D230. `${NAME}` references in the auth file
 
 - **One generic mechanism, not per-field `*_env` settings.** Any string in `CAFI_AUTH_FILE` (`public_url`, `issuer`, `client_id`, `login_groups`, `audiences`, group-map entries...) may contain `${NAME}`;
