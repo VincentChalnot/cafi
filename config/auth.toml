@@ -43,8 +43,3 @@ provisioning = "jit"
 absolute_ttl = "168h"     # a session never lives longer than this
 idle_ttl = "24h"          # nor without activity for this long
 revalidate_after = "15m"  # how often the provider is asked whether the user is still allowed
-
-# Provider groups mapped to Cafi groups (applied with the grants, spec 11 §5).
-# [[auth.group_map]]
-# claim_group = "cafi-admins"
-# group = "admins"

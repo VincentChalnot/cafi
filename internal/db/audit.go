@@ -78,27 +78,21 @@ type AuditFilter struct {
 	Offset int
 }
 
-// ListAudit returns the audit rows the scope may read, newest first. Everyone reads
-// their own rows; rows about a source are read by those who administer the whole of
-// it, rows about no source (sign-ins, accounts) by those who administer a source.
+// ListAudit includes personal actions and, for the owner, source history including retired identities.
 func (d *DB) ListAudit(ctx context.Context, sc authz.Scope, f AuditFilter) ([]AuditRow, int, error) {
 	var a sqlArgs
-	visible := "a.actor_user_id = " + a.add(sc.UserID)
-	if !f.Mine {
-		parts := []string{visible}
-		if sc.CanSomewhere(authz.Admin) {
-			parts = append(parts, "a.source_id IS NULL")
+	uid := a.add(sc.UserID)
+	where := "a.actor_user_id = " + uid
+	if !sc.Unrestricted() {
+		where += " AND " + sc.Cond(authz.Browse, a.add, "a.source_id", "coalesce(a.path_prefix,'')")
+	} else {
+		ownSource := "EXISTS (SELECT 1 FROM sources s WHERE s.id=a.source_id AND s.user_id="+uid+")"
+		if f.Mine {
+			where += " AND (a.source_id IS NULL OR "+ownSource+")"
+		} else {
+			where = "((a.source_id IS NULL AND "+where+") OR "+ownSource+")"
 		}
-		if full := sc.FullSources(authz.Admin); len(full) > 0 {
-			ids := make([]int32, len(full))
-			for i, id := range full {
-				ids[i] = int32(id)
-			}
-			parts = append(parts, "a.source_id = ANY("+a.add(ids)+")")
-		}
-		visible = "(" + join(parts, " OR ") + ")"
 	}
-	where := visible
 	if f.Action != "" {
 		where += " AND a.action = " + a.add(f.Action)
 	}

@@ -213,31 +213,20 @@ func LockSession(ctx context.Context, tx pgx.Tx, idHash []byte) (*Session, error
 	return s, err
 }
 
-// CommitSessionRefresh saves any rotated credentials even if the group update
-// fails. Authorization freshness and membership change together in a savepoint.
-// A zero timestamp means the provider could not supply the required claims.
-func CommitSessionRefresh(ctx context.Context, tx pgx.Tx, s *Session, at time.Time, groups map[string]bool) ([]string, error) {
+// CommitSessionRefresh saves the rotated credentials and, when the provider
+// supplied the claims the session needs, the time authorization was last
+// confirmed. A zero timestamp means the provider could not supply them.
+func CommitSessionRefresh(ctx context.Context, tx pgx.Tx, s *Session, at time.Time) error {
 	if _, err := tx.Exec(ctx, `UPDATE sessions SET refresh_token_enc = $2, id_token_enc = $3 WHERE id_hash = $1`,
 		s.IDHash, s.RefreshTokenEnc, s.IDTokenEnc); err != nil {
-		return nil, err
+		return err
 	}
-	if at.IsZero() {
-		return nil, tx.Commit(ctx)
-	}
-	var changes []string
-	syncErr := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
-		var err error
-		changes, err = syncProviderGroups(ctx, sp, s.UserID, groups)
-		if err != nil {
+	if !at.IsZero() {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET revalidated_at = $2 WHERE id_hash = $1`, s.IDHash, at); err != nil {
 			return err
 		}
-		_, err = sp.Exec(ctx, `UPDATE sessions SET revalidated_at = $2 WHERE id_hash = $1`, s.IDHash, at)
-		return err
-	})
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
 	}
-	return changes, syncErr
+	return tx.Commit(ctx)
 }
 
 // DeleteSession ends a session.

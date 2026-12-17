@@ -53,49 +53,6 @@ func accountToggles() []*cobra.Command {
 	return []*cobra.Command{toggle("disable", true, "Disable an account: sessions end and tokens stop working"), toggle("enable", false, "Enable an account again")}
 }
 
-func policyCmd() *cobra.Command {
-	var source, owner string
-	c := &cobra.Command{
-		Use:   "policy <last_writer|owner_priority|quorum> --source CODE",
-		Short: "What happens when two people decide the same folder of a source",
-		Long: `last_writer (default): the latest human decision wins, disagreements are listed as conflicts.
-owner_priority: a decision of the owner (or an administrator) of the source outranks the others until
-they change it. quorum is not implemented yet.`,
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			switch args[0] {
-			case "last_writer", "owner_priority":
-			case "quorum":
-				return fmt.Errorf("the quorum policy is not implemented yet")
-			default:
-				return fmt.Errorf("policy must be last_writer or owner_priority")
-			}
-			if source == "" {
-				return fmt.Errorf("--source is required")
-			}
-			ctx := context.Background()
-			database, pool, _, err := initDB(ctx)
-			if err != nil {
-				return err
-			}
-			defer pool.Close()
-			id, err := database.ResolveSource(ctx, source, owner)
-			if err != nil {
-				return err
-			}
-			if err := database.SetDecisionPolicy(ctx, id, args[0]); err != nil {
-				return err
-			}
-			cliAudit(ctx, database, "policy_changed", id, map[string]any{"policy": args[0]})
-			fmt.Printf("%s: %s\n", source, args[0])
-			return nil
-		},
-	}
-	c.Flags().StringVar(&source, "source", "", "Source code")
-	c.Flags().StringVar(&owner, "owner", "", "Owner of the source, when two users have a source of that code")
-	return c
-}
-
 // minAuditRetention is the shortest the log is ever kept without saying so.
 const minAuditRetention = 400 * 24 * time.Hour
 

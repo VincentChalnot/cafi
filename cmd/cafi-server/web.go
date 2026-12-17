@@ -286,9 +286,7 @@ func parseNarrow(ctx context.Context, database *db.DB, user, spec string) (authz
 	}
 	sid, err := database.ResolveSource(ctx, parts[0], user)
 	if err != nil {
-		if sid, err = database.ResolveSource(ctx, parts[0], ""); err != nil {
-			return authz.Narrow{}, fmt.Errorf("--narrow %q: %w", spec, err)
-		}
+		return authz.Narrow{}, fmt.Errorf("--narrow %q: %w", spec, err)
 	}
 	n := authz.Narrow{SourceID: sid, Prefix: authz.Clean(parts[1])}
 	for _, p := range strings.Split(parts[2], ",") {

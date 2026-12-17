@@ -26,16 +26,13 @@ client_secret_env = "S"
 login_groups = ["cafi-users"]
 [auth.session]
 idle_ttl = "12h"
-[[auth.group_map]]
-claim_group = "cafi-admins"
-group = "admins"
 `
 	st, err := authn.ParseConfig([]byte(ok), "t", env(map[string]string{"S": "sec", "CAFI_SESSION_KEY": key32}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !st.Enabled || !st.Secure || st.IdleTTL != 12*time.Hour || st.AbsoluteTTL != 168*time.Hour || st.RevalidateAfter != 15*time.Minute ||
-		st.OIDC.Audiences[0] != "cafi" || st.OIDC.GroupsClaim != "groups" || len(st.GroupMap) != 1 || st.ClientSecret != "sec" {
+		st.OIDC.Audiences[0] != "cafi" || st.OIDC.GroupsClaim != "groups" || st.ClientSecret != "sec" {
 		t.Errorf("settings: %+v", st)
 	}
 
@@ -52,7 +49,6 @@ group = "admins"
 		"no issuer":        {strings.Replace(ok, `issuer = "https://auth.example.net/application/o/cafi/"`, "", 1), "issuer"},
 		"bad duration":     {strings.Replace(ok, "12h", "tomorrow", 1), "idle_ttl"},
 		"bad provisioning": {strings.Replace(ok, `login_groups`, "provisioning = \"always\"\nlogin_groups", 1), "provisioning"},
-		"group map":        {strings.Replace(ok, `claim_group = "cafi-admins"`, "", 1), "group_map"},
 		"no openid":        {strings.Replace(ok, `login_groups`, "scopes = [\"profile\"]\nlogin_groups", 1), "openid"},
 	}
 	for name, c := range bad {

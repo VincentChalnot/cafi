@@ -109,6 +109,137 @@ paths:
       responses:
         "200": { description: The caller and what the server supports, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
         "401": { $ref: "#/components/responses/Error" }
+  /api/v1/spaces:
+    get:
+      tags: [spaces]
+      summary: List personal and received spaces
+      responses:
+        "200": { description: List personal and received spaces, content: { application/json: { schema: { $ref: "#/components/schemas/Spaces" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [spaces]
+      summary: Create a private space
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SpaceName" } } }
+      responses:
+        "200": { description: Create a private space, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/spaces/{id}:
+    get:
+      tags: [spaces]
+      summary: Read a space
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Read a space, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [spaces]
+      summary: Rename a space
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SpaceName" } } }
+      responses:
+        "200": { description: Rename a space, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [spaces]
+      summary: Revoke and remove a space
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Revoked }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/spaces/{id}/members:
+    put:
+      tags: [spaces]
+      summary: Invite a user or change their access
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SpaceInvite" } } }
+      responses:
+        "200": { description: Invite a user or change their access, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/spaces/{id}/members/{user_id}:
+    delete:
+      tags: [spaces]
+      summary: Revoke a membership
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: user_id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Revoke a membership, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/spaces/{id}/items:
+    post:
+      tags: [spaces]
+      summary: Pin a live file version or include a folder recursively
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SpaceSelection" } } }
+      responses:
+        "200": { description: Pin a live file version or include a folder recursively, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/spaces/{id}/items/{item_id}:
+    delete:
+      tags: [spaces]
+      summary: Remove a selection
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: item_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Remove a selection, content: { application/json: { schema: { $ref: "#/components/schemas/Space" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/files/{file_id}/availability:
+    get:
+      tags: [spaces]
+      summary: Check the selected original without contacting other holders
+      parameters:
+        - { name: file_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Check the selected original without contacting other holders, content: { application/json: { schema: { $ref: "#/components/schemas/Availability" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/files/{file_id}/download:
+    get:
+      tags: [spaces]
+      summary: Download the verified original as an attachment
+      parameters:
+        - { name: file_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: File bytes, content: { "*/*": { schema: { type: string, format: binary } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  /api/v1/files/{file_id}/previews/{variant}:
+    get:
+      tags: [spaces]
+      summary: Read a preview of this file version
+      parameters:
+        - { name: file_id, in: path, required: true, schema: { type: string } }
+        - { name: variant, in: path, required: true, schema: { type: string, enum: [thumb, page, poster, preview] } }
+      responses:
+        "200": { description: File bytes, content: { "*/*": { schema: { type: string, format: binary } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/sources:
     get:
       tags: [sources]
@@ -122,6 +253,7 @@ paths:
       summary: Resolve a path to its folder (the source root when path is empty)
       parameters:
         - { name: code, in: path, required: true, schema: { type: string } }
+        - { name: source_id, in: query, schema: { type: integer, minimum: 1 } }
         - { name: path, in: query, schema: { type: string, default: "" }, description: Folder path relative to the source root; slashes around it are ignored }
       responses:
         "200": { description: The folder, content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } } }
@@ -224,6 +356,7 @@ paths:
       parameters:
         - { name: q, in: query, required: true, schema: { type: string } }
         - { name: source, in: query, schema: { type: string } }
+        - { name: source_id, in: query, schema: { type: integer, minimum: 1 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
       responses:
@@ -984,10 +1117,65 @@ components:
             code: { type: string }
             message: { type: string }
             details: { type: object, additionalProperties: true }
+    Spaces:
+      type: object
+      required: [owned, received]
+      properties:
+        owned: { type: array, items: { $ref: "#/components/schemas/Space" } }
+        received: { type: array, items: { $ref: "#/components/schemas/Space" } }
+    Space:
+      type: object
+      required: [id, name, owner, access]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        owner: { type: string }
+        access: { type: string, enum: [owner, metadata, content] }
+        members: { type: array, items: { $ref: "#/components/schemas/SpaceMember" } }
+        items: { type: array, items: { $ref: "#/components/schemas/SpaceItem" } }
+    SpaceMember:
+      type: object
+      required: [user_id, username, access]
+      properties:
+        user_id: { type: integer }
+        username: { type: string }
+        access: { type: string, enum: [metadata, content] }
+    SpaceItem:
+      type: object
+      required: [id, kind, source, path, active]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [file, folder] }
+        source: { type: string }
+        path: { type: string }
+        active: { type: boolean }
+    SpaceName:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+    SpaceInvite:
+      type: object
+      required: [username, access]
+      properties:
+        username: { type: string }
+        access: { type: string, enum: [metadata, content] }
+    SpaceSelection:
+      type: object
+      description: Exactly one file version or folder, owned by the caller.
+      properties:
+        file_id: { type: string }
+        folder_id: { type: integer, format: int64 }
+    Availability:
+      type: object
+      required: [available]
+      properties:
+        available: { type: boolean }
     Session:
       type: object
-      required: [user, scope, expires_at, auth, server]
+      required: [user, scope, expires_at, auth, server, can_manage_spaces]
       properties:
+        can_manage_spaces: { type: boolean }
         user:
           type: object
           required: [id, username, display_name]
@@ -1018,8 +1206,9 @@ components:
             status: { type: string, enum: [ok, unavailable], description: "`unavailable` while the identity provider cannot be discovered; web tokens keep working" }
     Source:
       type: object
-      required: [code, strategy, path, file_count, total_size, last_seen_at, online, folders_built_at, folders_stale, owner, roots]
+      required: [id, code, strategy, path, file_count, total_size, last_seen_at, online, folders_built_at, folders_stale, owner, roots]
       properties:
+        id: { type: integer }
         code: { type: string }
         strategy: { type: string, enum: [none, local, remote] }
         path: { type: string, nullable: true }
@@ -1383,8 +1572,9 @@ components:
             needs_review: { type: integer, format: int64 }
     FolderFile:
       type: object
-      required: [filename, blake3, size, mime_type, mtime]
+      required: [file_id, filename, blake3, size, mime_type, mtime]
       properties:
+        file_id: { type: string }
         filename: { type: string }
         blake3: { type: string }
         size: { type: integer, format: int64 }
@@ -1406,8 +1596,13 @@ components:
         folders_stale_sources: { type: integer }
     BlobPath:
       type: object
-      required: [source, folder, filename, path, mtime]
+      required: [source, folder, filename, path, mtime, file_id, owner, access]
       properties:
+        file_id: { type: string, description: Opaque live version identifier; not a capability }
+        owner: { type: string }
+        access: { type: string, enum: [owner, metadata, content] }
+        source_id: { type: integer }
+        space_id: { type: string, format: uuid }
         source: { type: string }
         folder: { type: string }
         filename: { type: string }
@@ -1417,12 +1612,14 @@ components:
       type: object
       additionalProperties: false
       properties:
+        scope: { type: string, default: all, description: 'all, personal, received or a space UUID. Source filters select personal paths only.' }
         q: { type: string }
         mode: { type: string, enum: [auto, filename, content, semantic, hybrid], default: auto, description: "`auto` is `hybrid` when the server has an embedding service, otherwise `filename`. `semantic` and `hybrid` are refused with 422 `mode_unavailable` unless `capabilities` has `search.semantic` / `search.hybrid`. `content`, `semantic` and `hybrid` need `q`." }
         filters:
           type: object
           additionalProperties: false
           properties:
+            source_ids: { type: array, items: { type: integer } }
             sources: { type: array, items: { type: string } }
             mime_prefixes: { type: array, items: { type: string } }
             path_prefix: { type: string, description: A folder path; matches that folder and everything below it }
@@ -1447,7 +1644,7 @@ components:
           type: array
           items:
             type: object
-            required: [blake3, size, mime_type, score, matched_on, paths, path_count, highlights, artifacts, has_content]
+            required: [size, mime_type, score, matched_on, paths, path_count, highlights, artifacts, has_content]
             properties:
               blake3: { type: string }
               size: { type: integer, format: int64 }
