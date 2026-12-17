@@ -22,10 +22,12 @@ duplicates, triage) appear only for the caller's own sources.
 
 ## Triage
 
-A card keeps the ID of the verdict it displays. Accepting sends it back (`expected_decision_id`); if
-the model changed its mind meanwhile the server answers 409 and the card is reloaded rather than
-recording a decision the user never saw. Decisions are serialized (a held key cannot overlap writes),
-and when a batch fails half-way the decided part is reported with its undo.
+A card keeps the ID of the verdict it displays (`verdict.decision_id`). Accepting, or correcting only
+the kind or the theme, sends it back (`expected_decision_id`); if the verdict changed meanwhile the
+server answers 409 `stale_card` and the card is reloaded rather than recording a decision the user
+never saw. The UI sends one decision at a time (a held key cannot overlap writes) and the server
+serializes them per folder. A batch is atomic: any error means nothing was recorded, and only a
+successful batch has an undo.
 
 ## Spaces
 

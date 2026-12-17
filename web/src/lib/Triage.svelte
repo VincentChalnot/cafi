@@ -101,11 +101,15 @@
       await load();
     } catch (e) {
       message = '';
-      if (e instanceof ApiError && e.status === 409 && a.type === 'accept') {
-        message = 'The verdict changed. Nothing was accepted. Review the refreshed card.';
+      if (e instanceof ApiError && e.status === 409 && e.code === 'stale_card') {
+        message = 'The verdict changed since you opened this card. Nothing was recorded. Review the refreshed card.';
+        await load();
+      } else if (e instanceof ApiError && e.status === 409 && e.code === 'nothing_to_validate') {
+        message = 'This card has no verdict to accept (or a person already decided it). Nothing was recorded.';
         await load();
       } else {
-        error = messageOf(e);
+        // A batch is atomic: any failure means nothing was recorded.
+        error = `${messageOf(e)} Nothing was recorded.`;
       }
     } finally {
       busy = false;
