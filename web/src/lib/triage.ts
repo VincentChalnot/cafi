@@ -1,3 +1,4 @@
+import type { components } from '../api/schema';
 /** The keyboard map of the triage queue (docs/specs/10-triage-workflows.md §A.3): what a key does, as data. */
 
 export type TriageAction =
@@ -66,18 +67,21 @@ export function keyAction(e: KeyEvent): TriageAction | null {
   return null;
 }
 
-/** What a decision on the focused card sends: the body of POST /triage/decisions. */
+type Decisions = components['schemas']['TriageDecisions'];
+
+/** Use the detailed card, never the older queue summary, as the basis for acceptance. */
 export function decisionBody(
-  folderId: number,
+  card: { folder_id: number; verdict: { decision_id: number } | null; alternatives: ReadonlyArray<{ theme: string }> },
   a: TriageAction,
-  alternatives: ReadonlyArray<{ theme: string }>,
   theme = '',
   similar: number[] = [],
-): { actions: Array<{ folder_id: number; action: 'accept' | 'correct'; kind?: string; theme?: string }>; apply_to_similar_of?: number; apply_to?: number[] } | null {
-  let action: { folder_id: number; action: 'accept' | 'correct'; kind?: string; theme?: string } | null = null;
+): Decisions | null {
+  const { folder_id: folderId, alternatives, verdict } = card;
+  let action: Decisions['actions'][number] | null = null;
   switch (a.type) {
     case 'accept':
-      action = { folder_id: folderId, action: 'accept' };
+      if (!verdict) return null;
+      action = { folder_id: folderId, action: 'accept', expected_decision_id: verdict.decision_id };
       break;
     case 'kind':
       action = { folder_id: folderId, action: 'correct', kind: a.kind };
