@@ -22,6 +22,16 @@
 
 {#if !app.ready}
   <p class="loading">Loading…</p>
+{:else if app.logout}
+  <main class="setup">
+    <h1>Cafi</h1>
+    {#if app.logout === 'pending'}
+      <p role="status">Signing out…</p>
+    {:else}
+      <p class="error" role="alert">Sign-out could not be confirmed. Your browser session may still be active.</p>
+      <button onclick={() => app.signOut()}>Retry sign-out</button>
+    {/if}
+  </main>
 {:else if !app.session}
   <Setup />
 {:else}

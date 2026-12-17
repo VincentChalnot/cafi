@@ -7,9 +7,11 @@ import { buildHash, parseHash, type Route } from './query';
  * session negotiated with the server, the user's sources and the route.
  */
 const RETURN_KEY = 'cafi.return';
+const LOGOUT_KEY = 'cafi.logoutPending';
 
 class AppState {
   ready = $state(false);
+  logout = $state<'pending' | 'failed' | null>(null);
   token = $state<string | null>(null);
   session = $state<Session | null>(null);
   sources = $state<Source[]>([]);
@@ -31,6 +33,18 @@ class AppState {
     );
     window.addEventListener('hashchange', () => (this.route = parseHash(location.hash)));
     this.authConfig = await this.api.GET('/api/v1/auth/config').then((r) => r.data ?? null, () => null);
+    window.addEventListener('storage', (event) => {
+      if (event.key !== LOGOUT_KEY) return;
+      this.reset();
+      this.logout = event.newValue ? 'failed' : null;
+    });
+    // Never restore a cookie session after an interrupted sign-out, even on reload.
+    if (localStorage.getItem(LOGOUT_KEY)) {
+      this.reset();
+      this.logout = 'failed';
+      this.ready = true;
+      return;
+    }
     // A browser session (OIDC) needs no token: the cookie is sent by the browser. Try it first.
     if (this.token || this.authConfig?.oidc) await this.loadSession().catch(() => {});
     if (this.session && sessionStorage.getItem(RETURN_KEY)) {
@@ -60,13 +74,21 @@ class AppState {
   }
 
   private async loadSession() {
-    this.session = unwrap(await this.api.GET('/api/v1/session'));
-    this.sources = unwrap(await this.api.GET('/api/v1/sources')).sources;
+    const session = unwrap(await this.api.GET('/api/v1/session'));
+    const sources = unwrap(await this.api.GET('/api/v1/sources')).sources;
+    if (this.logout) return;
+    this.sources = sources;
+    this.session = session;
   }
 
   /** Clears the credentials and everything derived from them. Called on any 401. */
   private reset() {
     localStorage.removeItem(TOKEN_KEY);
+    if (this.session || this.logout || localStorage.getItem(LOGOUT_KEY)) {
+      sessionStorage.removeItem(RETURN_KEY);
+      history.replaceState(null, '', location.pathname + location.search);
+      this.route = parseHash('');
+    }
     this.token = null;
     this.session = null;
     this.sources = [];
@@ -77,19 +99,37 @@ class AppState {
    * the provider's logout page (RP-initiated logout) when it has one.
    */
   async signOut() {
-    const viaSession = this.session?.auth.via === 'session';
-    const csrf = this.session?.auth.csrf_token;
+    if (this.logout === 'pending') return;
+    const retry = this.logout === 'failed';
+    const auth = this.session?.auth;
     this.reset();
-    if (!viaSession) return;
+    if (!retry && auth?.via !== 'session') return;
+
+    this.logout = 'pending';
+    localStorage.setItem(LOGOUT_KEY, '1');
     try {
+      // Refresh the CSRF token on retry without restoring any private views.
+      // Even if the cookie already expired, logout is idempotent.
+      let csrf = auth?.csrf_token;
+      if (retry) {
+        const session = await this.api.GET('/api/v1/session', { cache: 'no-store' });
+        if (session.response.status !== 401) csrf = unwrap(session).auth.csrf_token;
+      }
       const res = await fetch(`${this.baseUrl}/auth/logout`, {
         method: 'POST',
         headers: csrf ? { [CSRF_HEADER]: csrf } : {},
+        redirect: 'error',
       });
-      const body = (await res.json()) as { end_session_url?: string | null };
-      if (body.end_session_url) location.assign(body.end_session_url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const { end_session_url } = await res.json();
+      if (end_session_url !== null && typeof end_session_url !== 'string') {
+        throw new Error('Invalid sign-out response');
+      }
+      if (end_session_url) location.assign(end_session_url);
+      localStorage.removeItem(LOGOUT_KEY);
+      this.logout = null;
     } catch {
-      /* the session ends by itself at its idle expiry */
+      this.logout = 'failed';
     }
   }
 
