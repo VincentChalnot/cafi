@@ -265,7 +265,8 @@ Server capabilities added: `search.semantic`, `search.hybrid`.
   returns it via the semantic arm.
 - A filename query still ranks the exact filename match first in `hybrid` mode —
   semantic recall must not displace exact matches, which is the standard failure
-  of naive hybrid search.
+  of naive hybrid search. "Exact" is the whole file name equal to the query,
+  ignoring case; it is an explicit signal, not a consequence of the fusion scores.
 - Semantic search with a highly selective filter (one source, one MIME type)
   returns a full page of results rather than a truncated set.
 - Re-embedding the whole corpus requires no client to be online and no original

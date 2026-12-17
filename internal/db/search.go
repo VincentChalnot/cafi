@@ -239,7 +239,9 @@ func (d *DB) Search(ctx context.Context, sc authz.Scope, p SearchParams) (*Searc
 	if err != nil {
 		return nil, err
 	}
-	if res.Total == 0 && len(terms) > 0 && p.Offset == 0 {
+	// The fallback depends on the exact search alone, so every page of one query
+	// is answered by the same search (a page past the end still reports the total).
+	if res.Total == 0 && len(terms) > 0 {
 		fuzzy, err := d.searchOnce(ctx, ss, p, terms, true)
 		if err != nil {
 			return nil, err

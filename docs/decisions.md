@@ -2245,3 +2245,20 @@ record the design of the three specs; nothing is implemented by them.
   reference): the server and `cafi-server auth check` refuse to start rather than run with a blank issuer. `$NAME` and a lone `$` are literal.
 - **Secrets stay out of it.** The `*_env` settings name a variable and are not expanded; the client secret and the session key are read only from those variables, and neither they nor a
   referenced variable's value appear in an error, a log line or `auth check`.
+
+### D231. The search contract is the same on every page and in every arm
+
+- **Fuzzy fallback** is decided by the exact search's `total` alone, not by the page: a misspelled query answers every page (and a page past the end) with the same fuzzy search and total.
+- **`has_content`** is one predicate for all arms. `false` contradicts the content and semantic arms (they rank extracted text), so they are skipped and the filename arm alone answers;
+  `true` is satisfied by every row they read. No query vector is requested when the filter makes the semantic arm moot.
+- **Distinct blobs per arm.** An arm reads blocks/chunks until it holds K distinct blobs: the window starts at 3·K and grows by 4 up to 20 000 rows, so a long document cannot take
+  the place of the others. If the cap is hit with fewer than K blobs and rows left, the arm counts as full: `total_is_estimate` is true.
+- **Exact filename first.** In `hybrid` a blob among the filename arm's candidates with a live, visible path whose whole name equals the query (case-insensitive) is placed before the
+  fused order (D74's tie-break alone did not guarantee it: a two-arm winner scores 2/61 against 1/61). Not a "contains" or a stem match.
+
+### D232. HTTP diagnostics are correlated and private
+
+- Every response carries a server-generated `X-Request-ID` (128 random bits, hex; a caller-supplied value is ignored), repeated in `error.request_id`; the access log records it with the
+  route template (never the URL, query, credentials or JTI), status, duration and, for errors, the code. Slow searches (≥ 500 ms) log timing and result count at WARN, never the request body.
+- 5xx answers and logs never contain the text of the underlying database, provider or embedder error: a message is a fixed phrase, and operators correlate by request ID with the access log.
+  Panics log the ID only, not the value or stack.

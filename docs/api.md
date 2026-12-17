@@ -327,7 +327,9 @@ advertises the endpoint in `capabilities` (`projects`).
   filename or the folder path. Words are split on punctuation, underscores and
   camelCase (`myApp` matches `app`), case and accents are ignored.
 - If nothing matches, the query is retried allowing one typo in words of four
-  letters or more (never in numbers): the response says `"fuzzy": true`.
+  letters or more (never in numbers): the response says `"fuzzy": true`. The
+  retry depends on the exact search alone, so every page of one query (even one
+  past the end) comes from the same search, with the same `total`.
 - An empty `q` **browses**: all blobs matching the filters, newest first
   (`mode_used: "browse"`).
 - Results are **blob-centric**: a file that exists at five paths comes back once,
@@ -351,9 +353,17 @@ advertises the endpoint in `capabilities` (`projects`).
   to three `highlights`: `{processor_code, block_kind, block_index, char_start,
   char_end, snippet, arm}` (`arm`: `content` or `semantic`; a content snippet marks
   the terms with `<mark>`). A fused search has at most 600 results
-  (`total_is_estimate` when an arm was full), facets are approximate, and
+  (`total_is_estimate` when an arm was full, or when one very long document filled
+  the window an arm reads before it found 200 distinct files), facets are
+  approximate, and
   `degraded: ["semantic"]` says the embedding service did not answer and the
   other arms did. Every search has a statement timeout.
+- `filters.has_content` applies to every arm: `true` keeps files with extracted
+  text, `false` files without. The content and semantic arms only rank extracted
+  text, so with `false` they find nothing (`content` and `semantic` answer an
+  empty list, `hybrid` answers from the filename arm alone).
+- In `hybrid`, a file whose name is exactly the query (whole name, ignoring case)
+  comes first, then the fused order; it has no need of extracted content.
 
 ### Blob detail
 
