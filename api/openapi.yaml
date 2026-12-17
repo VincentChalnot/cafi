@@ -28,7 +28,6 @@ tags:
   - name: audit
   - name: tidy
   - name: triage
-  - name: paperless
   - name: dashboard
 paths:
   /healthz:
@@ -158,6 +157,22 @@ paths:
         "204": { description: Revoked }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/spaces/{id}/files:
+    get:
+      tags: [spaces]
+      summary: List one level of a space (owner or member)
+      description: >-
+        Names of the folders under the selected roots and the files directly in the folder. Paths are the space's own,
+        rooted at the name of each selected folder; an explicitly selected file sits at the root. Never the owner's paths.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: folder, in: query, schema: { type: string }, description: Public folder path; empty is the root of the space }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: One level of the space, content: { application/json: { schema: { $ref: "#/components/schemas/SpaceFolder" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/spaces/{id}/members:
     put:
       tags: [spaces]
@@ -228,6 +243,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
         "504": { $ref: "#/components/responses/Error" }
   /api/v1/files/{file_id}/previews/{variant}:
     get:
@@ -309,44 +325,6 @@ paths:
         "200": { description: The state recorded and what it did to the plans, content: { application/json: { schema: { $ref: "#/components/schemas/ProjectStateResult" } } } }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-  /api/v1/paperless/candidates:
-    get:
-      tags: [paperless]
-      summary: The administrative documents to look at (capability `paperless`)
-      description: |
-        Files (PDF, pictures, word-processor documents) of the folders whose verdict falls in a validated category flagged `paperless`,
-        **one per content** (a cluster of identical invoices is one card, `copies` says how many paths), ordered by path, that nobody has settled.
-        Never inside a project, under Photos or Immich's subtrees, nor a copy a plan quarantines. Needs the `content` permission. `settled` counts
-        what was sent or declared not administrative in the caller's view, `share` the settled part of all.
-      parameters:
-        - { name: source, in: query, schema: { type: string } }
-        - { name: path, in: query, schema: { type: string }, description: Only candidates in this folder or below }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
-        - { name: cursor, in: query, schema: { type: string } }
-      responses:
-        "200": { description: Candidates, content: { application/json: { schema: { $ref: "#/components/schemas/PaperlessCandidates" } } } }
-        "400": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-  /api/v1/paperless/decisions:
-    post:
-      tags: [paperless]
-      summary: Send documents to Paperless, or say they are not administrative documents
-      description: |
-        Name the documents by content (`blake3s`, at most 200; any visible document, whatever its folder's verdict, except protected subtrees) or give
-        a `folder_id` with `expected`, the number of candidates the person confirmed (409 `conflict` when it changed). `send` makes an accepted `copy_to_paperless`
-        operation in the caller's manual "Paperless" plan (nothing is copied: execution is a later milestone) and needs the `plan` permission on the path;
-        `not_admin` is remembered per content and withdraws such an operation. Saying it again changes nothing, the latest word wins.
-      requestBody:
-        required: true
-        content: { application/json: { schema: { type: object, required: [action], properties: { action: { type: string, enum: [send, not_admin] }, blake3s: { type: array, maxItems: 200, items: { type: string } }, folder_id: { type: integer, format: int64 }, expected: { type: integer } } } } }
-      responses:
-        "200": { description: What was decided, content: { application/json: { schema: { $ref: "#/components/schemas/PaperlessResult" } } } }
-        "400": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /api/v1/folders:
     get:
@@ -547,13 +525,14 @@ paths:
   /api/v1/taxonomy:
     get:
       tags: [taxonomy]
-      summary: Theme categories with their synonyms, the labels in use that belong to none, and the vocabulary offered to the model
+      summary: The caller's theme categories with their synonyms, the labels in use that belong to none, and the vocabulary offered to the model
       responses:
         "200": { description: The taxonomy, content: { application/json: { schema: { $ref: "#/components/schemas/Taxonomy" } } } }
   /api/v1/taxonomy/consolidate:
     post:
       tags: [taxonomy]
-      summary: Group the theme labels in use into pending categories by the meaning of their embeddings
+      summary: Group the caller's theme labels in use into pending categories by the meaning of their embeddings
+      description: Needs a credential that is not narrowed to part of the archive (403 otherwise).
       responses:
         "200": { description: What changed, content: { application/json: { schema: { type: object, required: [labels, attached, new_categories, unchanged], properties: { labels: { type: integer }, attached: { type: integer }, new_categories: { type: integer }, unchanged: { type: integer } } } } } }
         "403": { $ref: "#/components/responses/Error" }
@@ -562,13 +541,13 @@ paths:
   /api/v1/taxonomy/categories/{id}:
     patch:
       tags: [taxonomy]
-      summary: Rename a category, validate or reject it, and/or flag it for Paperless
-      description: Only validated categories are offered to the model as the vocabulary to reuse. `paperless` makes the documents of the folders in a validated category candidates (`/paperless/candidates`).
+      summary: Rename a category, validate or reject it
+      description: Only validated categories are offered to the model as the vocabulary to reuse.
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
       requestBody:
         required: true
-        content: { application/json: { schema: { type: object, properties: { canonical: { type: string, minLength: 1, maxLength: 80 }, status: { type: string, enum: [pending, validated, rejected] }, paperless: { type: boolean } } } } }
+        content: { application/json: { schema: { type: object, properties: { canonical: { type: string, minLength: 1, maxLength: 80 }, status: { type: string, enum: [pending, validated, rejected] } } } } }
       responses:
         "204": { description: Done }
         "403": { $ref: "#/components/responses/Error" }
@@ -1140,12 +1119,35 @@ components:
         user_id: { type: integer }
         username: { type: string }
         access: { type: string, enum: [metadata, content] }
+    SpaceFolder:
+      type: object
+      required: [folder, folders, files, total]
+      properties:
+        folder: { type: string }
+        folders: { type: array, items: { type: string } }
+        total: { type: integer, description: Files directly in the folder }
+        files: { type: array, items: { $ref: "#/components/schemas/SpaceFile" } }
+    SpaceFile:
+      type: object
+      description: A file of a space as a member reads it. No hash, no private path, no extracted data.
+      required: [file_id, folder, filename, size, mime_type, mtime, owner, space_id, access]
+      properties:
+        file_id: { type: string, format: uuid }
+        folder: { type: string }
+        filename: { type: string }
+        size: { type: integer, format: int64 }
+        mime_type: { type: [string, "null"] }
+        mtime: { type: string, format: date-time }
+        owner: { type: string }
+        space_id: { type: string, format: uuid }
+        access: { type: string, enum: [owner, metadata, content] }
     SpaceItem:
       type: object
-      required: [id, kind, source, path, active]
+      required: [id, kind, source_id, source, path, active]
       properties:
         id: { type: string, format: uuid }
         kind: { type: string, enum: [file, folder] }
+        source_id: { type: integer }
         source: { type: string }
         path: { type: string }
         active: { type: boolean }
@@ -1410,13 +1412,12 @@ components:
         similarity: { type: number, nullable: true }
     TaxonomyCategory:
       type: object
-      required: [id, canonical, status, uses, paperless, labels]
+      required: [id, canonical, status, uses, labels]
       properties:
         id: { type: integer }
         canonical: { type: string }
         status: { type: string, enum: [pending, validated, rejected] }
         uses: { type: integer, format: int64 }
-        paperless: { type: boolean, description: "The files of the folders whose verdict falls in this (validated) category are candidates for Paperless" }
         labels: { type: array, items: { $ref: "#/components/schemas/TaxonomyLabel" } }
     Taxonomy:
       type: object
@@ -1481,45 +1482,6 @@ components:
             last_error: { type: string, nullable: true }
             model: { type: string, nullable: true }
             endpoint: { type: string, nullable: true }
-    PaperlessCandidates:
-      type: object
-      required: [items, total, next_cursor, settled]
-      properties:
-        total: { type: integer }
-        next_cursor: { type: string }
-        settled: { type: object, required: [sent, not_admin, share], properties: { sent: { type: integer }, not_admin: { type: integer }, share: { type: number } } }
-        items:
-          type: array
-          items:
-            type: object
-            required: [blake3, mime, size, source, folder, folder_id, filename, path, category, theme, confidence, copies, excerpt, preview_url, suggested_title, suggested_tags, modified]
-            properties:
-              blake3: { type: string }
-              mime: { type: string }
-              size: { type: integer, format: int64 }
-              source: { type: string }
-              folder: { type: string }
-              folder_id: { type: integer, format: int64 }
-              filename: { type: string }
-              path: { type: string }
-              category: { type: string }
-              theme: { type: string }
-              confidence: { type: number }
-              copies: { type: integer }
-              excerpt: { type: string }
-              preview_url: { type: string, nullable: true, description: A signed link to the first page or the picture (see previews) }
-              suggested_title: { type: string, description: Informational }
-              suggested_tags: { type: array, items: { type: string } }
-              modified: { type: string, format: date-time }
-    PaperlessResult:
-      type: object
-      required: [action, decided, operations_created, skipped]
-      properties:
-        action: { type: string }
-        decided: { type: integer }
-        operations_created: { type: integer }
-        plan_id: { type: integer, format: int64 }
-        skipped: { type: object, additionalProperties: { type: integer }, description: "By reason: `already_send`, `already_not_admin`, `not_found`, `protected`, `no_plan_permission`" }
     CatalogueProject:
       description: A project folder with its catalogue entry
       allOf:
@@ -1871,7 +1833,7 @@ components:
       properties:
         id: { type: integer, format: int64 }
         seq: { type: integer }
-        kind: { type: string, enum: [move_folder, move_file, merge_folders, archive_project, delete_copy, copy_to_paperless] }
+        kind: { type: string, enum: [move_folder, move_file, merge_folders, archive_project, delete_copy] }
         state: { type: string, enum: [proposed, accepted, edited, rejected, applied, failed, undone] }
         node_type: { type: string, enum: [folder, file] }
         source: { type: string }
