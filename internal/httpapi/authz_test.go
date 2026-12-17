@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -189,9 +190,13 @@ func normalize(v any) any {
 	return v
 }
 
+// exportedAt is the line of a Markdown export that names the minute it was made in: two worlds exported a second
+// apart can straddle a minute and must still compare equal.
+var exportedAt = regexp.MustCompile(`Exported \d{4}-\d\d-\d\d \d\d:\d\d UTC`)
+
 func (r resp) normalized() string {
 	if r.body == nil {
-		return string(r.raw)
+		return exportedAt.ReplaceAllString(string(r.raw), "Exported <time>")
 	}
 	b, _ := json.Marshal(normalize(r.body))
 	return string(b)
@@ -561,5 +566,15 @@ func TestFiguresAboveAHoleAreAdjusted(t *testing.T) {
 	kids := w.do("GET", fmt.Sprintf("/api/v1/folders/%d/children", w.folderID("home", "docs")), "", w.partner)
 	if int(docs["folder_count"].(float64)) != len(list(kids.body["folders"])) {
 		t.Errorf("folder_count %v but %d children", docs["folder_count"], len(list(kids.body["folders"])))
+	}
+}
+
+// The leak matrix compares two exports made seconds apart: the minute named in the header must not matter.
+func TestTheExportMinuteDoesNotMakeTwoExportsDiffer(t *testing.T) {
+	a := resp{raw: []byte("# Structure of home\n\nExported 2026-12-17 02:25 UTC by Cafi.\n")}
+	b := resp{raw: []byte("# Structure of home\n\nExported 2026-12-17 02:26 UTC by Cafi.\n")}
+	c := resp{raw: []byte("# Structure of home\n\nExported 2026-12-17 02:26 UTC by Cafi. One folder more.\n")}
+	if a.normalized() != b.normalized() || a.normalized() == c.normalized() {
+		t.Fatalf("%q\n%q\n%q", a.normalized(), b.normalized(), c.normalized())
 	}
 }
