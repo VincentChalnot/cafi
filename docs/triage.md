@@ -53,8 +53,8 @@ refused.
 
 `GET /api/v1/triage/stats`: decisions per minute (a minute counts if you did something in it), cards per
 minute, correction rate (corrections over corrections and accepts), undo rate, the share of bytes whose place
-is settled (a human decision, or a verdict at 0.9 or above nobody disputes), and the figures of dedup and plan
-review. Aggregates only: no path, name or content. You see your own counts; an administrator sees everyone's.
+is settled (a human decision, or a verdict at 0.9 or above nobody disputes), the figures of dedup and plan
+review, and the project catalogue (roots with a state other than `unsure`, bytes in archived projects: [projects.md](projects.md#the-catalogue)). Aggregates only: no path, name or content. You see your own counts; an administrator sees everyone's.
 
 ## In the web UI
 

@@ -47,6 +47,13 @@ type Stats struct {
 		OperationsDecided int `json:"operations_decided"`
 		Approvals         int `json:"approvals"`
 	} `json:"plan_review"`
+	// Projects is the catalogue: project roots, those with a state (active, archived or abandoned: not "unsure"), and the
+	// bytes in archived ones.
+	Projects struct {
+		Total         int   `json:"total"`
+		Settled       int   `json:"settled"`
+		ArchivedBytes int64 `json:"archived_bytes"`
+	} `json:"projects"`
 }
 
 // Stats computes the metrics from the append-only data. A person sees their own counts; someone who
@@ -111,6 +118,10 @@ func (s *Store) Stats(ctx context.Context, sc authz.Scope, userID int, source st
 	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE e.event IN ('accepted', 'rejected', 'edited')), count(*) FILTER (WHERE e.event = 'approved')
 		  FROM tidy_op_events e JOIN tidy_ops o ON o.id = e.op_id WHERE e.at >= `+b.add(since)+` AND `+
 		sc.Cond(authz.Browse, b.add, "o.src_source_id", `regexp_replace(o.src_path, '/?[^/]*$', '')`), b.vals...).Scan(&st.PlanReview.OperationsDecided, &st.PlanReview.Approvals); err != nil {
+		return nil, err
+	}
+	st.Projects.Total, st.Projects.Settled, st.Projects.ArchivedBytes, err = s.DB.ProjectCatalogueStats(ctx, sc, ids)
+	if err != nil {
 		return nil, err
 	}
 	return st, nil

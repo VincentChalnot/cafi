@@ -63,7 +63,8 @@ type Rule struct {
 // Layout is the target tree: an ordered list of rules and the limits that go with them.
 type Layout struct {
 	MinConfidence float64
-	// ArchiveAfter is the idle time after which a project a person marked archived is proposed for the archive.
+	// ArchiveAfter is the idle time after which the project catalogue suggests archiving a project (a badge: only a person's
+	// "archived" produces an operation).
 	ArchiveAfter  Duration
 	MaxPathLength int
 	OnCollision   string
@@ -77,7 +78,8 @@ type Duration struct{ Days int }
 
 var durationRe = regexp.MustCompile(`^(\d+)([dmy])$`)
 
-func parseDuration(s string) (Duration, error) {
+// ParseDuration reads 90d, 18m (months of 30 days) or 2y.
+func ParseDuration(s string) (Duration, error) {
 	m := durationRe.FindStringSubmatch(s)
 	if m == nil {
 		return Duration{}, fmt.Errorf("%q is not a duration such as 90d, 18m or 2y", s)
@@ -133,7 +135,7 @@ func build(base *Layout, f *fileFormat, name string) (*Layout, error) {
 		l.MinConfidence = *f.MinConfidence
 	}
 	if f.ArchiveAfter != nil {
-		d, err := parseDuration(*f.ArchiveAfter)
+		d, err := ParseDuration(*f.ArchiveAfter)
 		if err != nil {
 			return nil, fmt.Errorf("tidy layout %s: archive_after: %w", name, err)
 		}

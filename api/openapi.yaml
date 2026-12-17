@@ -130,13 +130,15 @@ paths:
   /api/v1/projects:
     get:
       tags: [projects]
-      summary: The detected projects
+      summary: "The detected projects (the project catalogue)"
       description: |
         Projects are folders recognised by their markers (see `docs/projects.md`).
         By default the topmost projects ("roots"); nested projects are only noted
         (`role=subproject`). `confidence=low` projects were detected from weak
-        markers only and are flagged `needs_review`. Facets count the source's
-        projects by type, category and confidence, whatever the other filters.
+        markers only and are flagged `needs_review`. Each carries its `catalogue`: the state a person gave it,
+        how long it has been idle, whether it is suggested for archiving (a badge, never a state) and whether it
+        has no manifest (known only by a dependency directory). `order=review` puts the flagged ones first, then the idlest.
+        Facets count the source's projects by type, category and confidence, whatever the other filters.
       parameters:
         - { name: source, in: query, schema: { type: string } }
         - { name: q, in: query, schema: { type: string }, description: Case-insensitive substring of the folder path }
@@ -146,12 +148,34 @@ paths:
         - { name: role, in: query, schema: { type: string, enum: [root, subproject, any], default: root } }
         - { name: root_id, in: query, schema: { type: integer, format: int64 }, description: Only the projects nested in this root }
         - { name: review, in: query, schema: { type: string, enum: ["true", "false"] }, description: "`true`: only those flagged for review" }
-        - { name: order, in: query, schema: { type: string, enum: [path, -size, -file_count, -mtime, type, -subprojects], default: path }, description: "`path` is the source code then the byte order of the path" }
+        - { name: state, in: query, schema: { type: string, enum: [active, archived, abandoned, unsure, none] }, description: "`none`: nobody has said anything about the project" }
+        - { name: idle_for, in: query, schema: { type: string, example: 18m }, description: "Only projects with no change for that long: `90d`, `18m` (30-day months) or `2y`" }
+        - { name: order, in: query, schema: { type: string, enum: [path, -size, -file_count, -mtime, type, -subprojects, review, idle], default: path }, description: "`path` is the source code then the byte order of the path" }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
         "200": { description: Projects, content: { application/json: { schema: { $ref: "#/components/schemas/ProjectList" } } } }
         "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{id}/state:
+    put:
+      tags: [projects]
+      summary: Say what a project is (active, archived, abandoned or unsure)
+      description: |
+        Needs the `decide` permission on the project. Every statement is kept (append-only), the latest wins.
+        Marking it `archived` proposes an `archive_project` operation (rationale `marked_archived`) in the caller's open plan that covers it,
+        else in their manual "Archive" plan; that needs the `plan` permission, without which the state is recorded and
+        `archive.reason` is `no_plan_permission`. Any other state rejects the operation that is still open.
+        Nothing is moved: the operation is reviewed and approved like any other.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [state], properties: { state: { type: string, enum: [active, archived, abandoned, unsure] }, note: { type: string, maxLength: 500 } } } } }
+      responses:
+        "200": { description: The state recorded and what it did to the plans, content: { application/json: { schema: { $ref: "#/components/schemas/ProjectStateResult" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /api/v1/folders:
     get:
@@ -1217,13 +1241,48 @@ components:
             last_error: { type: string, nullable: true }
             model: { type: string, nullable: true }
             endpoint: { type: string, nullable: true }
+    CatalogueProject:
+      description: A project folder with its catalogue entry
+      allOf:
+        - { $ref: "#/components/schemas/Folder" }
+        - type: object
+          required: [catalogue]
+          properties:
+            catalogue:
+              type: object
+              required: [state, state_by, state_at, idle_months, suggest_archive, no_manifest]
+              properties:
+                state: { type: string, nullable: true, enum: [active, archived, abandoned, unsure, null] }
+                note: { type: string }
+                state_by: { type: string, nullable: true }
+                state_at: { type: string, format: date-time, nullable: true }
+                idle_months: { type: integer, nullable: true, description: Whole 30-day months since the last change; null when no file has a date }
+                suggest_archive: { type: boolean, description: "Idle for the layout's `archive_after` and nobody settled it" }
+                no_manifest: { type: boolean }
+    ProjectStateResult:
+      type: object
+      required: [folder_id, state, state_by, state_at, archive]
+      properties:
+        folder_id: { type: integer, format: int64 }
+        state: { type: string }
+        note: { type: string }
+        state_by: { type: string, nullable: true }
+        state_at: { type: string, format: date-time }
+        archive:
+          type: object
+          required: [action]
+          properties:
+            action: { type: string, enum: [proposed, existing, withdrawn, none] }
+            plan_id: { type: integer, format: int64 }
+            operation_id: { type: integer, format: int64 }
+            reason: { type: string, description: "Why an archived project has no operation: `no_plan_permission`, or the proposer's reason (`needs_review`, `no_decision`, `mixed`, `protected`, `no_archive_rule`…)" }
     ProjectList:
       type: object
       required: [total, order, projects, facets]
       properties:
         total: { type: integer, format: int64 }
         order: { type: string }
-        projects: { type: array, items: { $ref: "#/components/schemas/Folder" } }
+        projects: { type: array, items: { $ref: "#/components/schemas/CatalogueProject" } }
         facets:
           type: object
           required: [type, category, confidence, needs_review]
@@ -1818,7 +1877,7 @@ components:
         covered: { type: integer, description: Cards that left the queue because a parent was decided }
     TriageStats:
       type: object
-      required: [since, users, coverage, dedup, plan_review]
+      required: [since, users, coverage, dedup, plan_review, projects]
       properties:
         since: { type: string, format: date-time }
         users:
@@ -1841,3 +1900,4 @@ components:
         coverage: { type: object, required: [bytes, decided_bytes, share], properties: { bytes: { type: integer, format: int64 }, decided_bytes: { type: integer, format: int64 }, share: { type: number } } }
         dedup: { type: object, required: [clusters_resolved, planned_bytes], properties: { clusters_resolved: { type: integer }, planned_bytes: { type: integer, format: int64 } } }
         plan_review: { type: object, required: [operations_decided, approvals], properties: { operations_decided: { type: integer }, approvals: { type: integer } } }
+        projects: { type: object, required: [total, settled, archived_bytes], description: "Project roots, those with a state other than unsure, and the bytes in archived ones", properties: { total: { type: integer }, settled: { type: integer }, archived_bytes: { type: integer, format: int64 } } }

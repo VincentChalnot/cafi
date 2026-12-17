@@ -407,12 +407,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The detected projects
+         * The detected projects (the project catalogue)
          * @description Projects are folders recognised by their markers (see `docs/projects.md`).
          *     By default the topmost projects ("roots"); nested projects are only noted
          *     (`role=subproject`). `confidence=low` projects were detected from weak
-         *     markers only and are flagged `needs_review`. Facets count the source's
-         *     projects by type, category and confidence, whatever the other filters.
+         *     markers only and are flagged `needs_review`. Each carries its `catalogue`: the state a person gave it,
+         *     how long it has been idle, whether it is suggested for archiving (a badge, never a state) and whether it
+         *     has no manifest (known only by a dependency directory). `order=review` puts the flagged ones first, then the idlest.
+         *     Facets count the source's projects by type, category and confidence, whatever the other filters.
          */
         get: {
             parameters: {
@@ -429,8 +431,12 @@ export interface paths {
                     root_id?: number;
                     /** @description `true`: only those flagged for review */
                     review?: "true" | "false";
+                    /** @description `none`: nobody has said anything about the project */
+                    state?: "active" | "archived" | "abandoned" | "unsure" | "none";
+                    /** @description Only projects with no change for that long: `90d`, `18m` (30-day months) or `2y` */
+                    idle_for?: string;
                     /** @description `path` is the source code then the byte order of the path */
-                    order?: "path" | "-size" | "-file_count" | "-mtime" | "type" | "-subprojects";
+                    order?: "path" | "-size" | "-file_count" | "-mtime" | "type" | "-subprojects" | "review" | "idle";
                     limit?: number;
                     offset?: number;
                 };
@@ -454,6 +460,62 @@ export interface paths {
             };
         };
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Say what a project is (active, archived, abandoned or unsure)
+         * @description Needs the `decide` permission on the project. Every statement is kept (append-only), the latest wins.
+         *     Marking it `archived` proposes an `archive_project` operation (rationale `marked_archived`) in the caller's open plan that covers it,
+         *     else in their manual "Archive" plan; that needs the `plan` permission, without which the state is recorded and
+         *     `archive.reason` is `no_plan_permission`. Any other state rejects the operation that is still open.
+         *     Nothing is moved: the operation is reviewed and approved like any other.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        state: "active" | "archived" | "abandoned" | "unsure";
+                        note?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The state recorded and what it did to the plans */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ProjectStateResult"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
         post?: never;
         delete?: never;
         options?: never;
@@ -3429,11 +3491,46 @@ export interface components {
                 endpoint?: string | null;
             };
         };
+        /** @description A project folder with its catalogue entry */
+        CatalogueProject: components["schemas"]["Folder"] & {
+            catalogue: {
+                /** @enum {string|null} */
+                state: "active" | "archived" | "abandoned" | "unsure" | null;
+                note?: string;
+                state_by: string | null;
+                /** Format: date-time */
+                state_at: string | null;
+                /** @description Whole 30-day months since the last change; null when no file has a date */
+                idle_months: number | null;
+                /** @description Idle for the layout's `archive_after` and nobody settled it */
+                suggest_archive: boolean;
+                no_manifest: boolean;
+            };
+        };
+        ProjectStateResult: {
+            /** Format: int64 */
+            folder_id: number;
+            state: string;
+            note?: string;
+            state_by: string | null;
+            /** Format: date-time */
+            state_at: string;
+            archive: {
+                /** @enum {string} */
+                action: "proposed" | "existing" | "withdrawn" | "none";
+                /** Format: int64 */
+                plan_id?: number;
+                /** Format: int64 */
+                operation_id?: number;
+                /** @description Why an archived project has no operation: `no_plan_permission`, or the proposer's reason (`needs_review`, `no_decision`, `mixed`, `protected`, `no_archive_rule`…) */
+                reason?: string;
+            };
+        };
         ProjectList: {
             /** Format: int64 */
             total: number;
             order: string;
-            projects: components["schemas"]["Folder"][];
+            projects: components["schemas"]["CatalogueProject"][];
             facets: {
                 type: components["schemas"]["Count"][];
                 category: components["schemas"]["Count"][];
@@ -4144,6 +4241,13 @@ export interface components {
             plan_review: {
                 operations_decided: number;
                 approvals: number;
+            };
+            /** @description Project roots, those with a state other than unsure, and the bytes in archived ones */
+            projects: {
+                total: number;
+                settled: number;
+                /** Format: int64 */
+                archived_bytes: number;
             };
         };
     };

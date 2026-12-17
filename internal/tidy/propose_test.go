@@ -144,7 +144,7 @@ func TestProposeFollowsTheCategoryRule(t *testing.T) {
 	}
 }
 
-func TestProposeArchivesOnlyWhatAPersonArchived(t *testing.T) {
+func TestProposeArchivesWhatAPersonArchived(t *testing.T) {
 	proj := node("Projets/go/old", db.KindProject, "", 0.95)
 	proj.ProjectRole, proj.ProjectType, proj.ProjectCategory = "root", "go", "code"
 	in := input(proj)
@@ -153,12 +153,16 @@ func TestProposeArchivesOnlyWhatAPersonArchived(t *testing.T) {
 	if len(res.Proposals) != 1 || res.Proposals[0].Kind != KindArchiveProject || res.Proposals[0].DstPath != "Archives/Projets/2024/old" {
 		t.Fatalf("%+v", res.Proposals)
 	}
-	// Idle for less than archive_after: left where it is (and it is already placed).
+	// A person's word does not wait for the project to be idle: archive_after only makes the catalogue suggest.
 	recent := input(proj)
 	recent.Archived = in.Archived
 	recent.Now = time.Unix(mtime2024, 0).AddDate(0, 3, 0)
-	if res := Propose(recent); len(res.Proposals) != 0 {
-		t.Fatalf("archived too early: %+v", res.Proposals)
+	if res := Propose(recent); len(res.Proposals) != 1 || res.Proposals[0].Kind != KindArchiveProject {
+		t.Fatalf("a project marked archived was not proposed: %+v", res.Proposals)
+	}
+	// Not marked: never archived, however idle (it is where the layout wants it).
+	if res := Propose(input(proj)); len(res.Proposals) != 0 || res.Skipped[SkipAlreadyPlaced] != 1 {
+		t.Fatalf("%+v", res)
 	}
 }
 

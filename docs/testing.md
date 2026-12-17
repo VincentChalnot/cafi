@@ -453,6 +453,11 @@ needs no Authentik.
   bounds and different from the original, none of what the content policy keeps out was pulled or previewed, staging is purged
   and no queue row is left; a preview lost is asked for (`pending`, a preview-only row) and exists again after the client's next
   session without the extraction being run again.
+- Project catalogue: `internal/httpapi/catalogue_test.go` (the list with its states, idleness and suggestions on a fixed clock, `state=`/`idle_for=`/`order=` filters,
+  `PUT /projects/{id}/state` end to end: the operation lands in the covering plan or the "Archive" plan, saying it twice makes one,
+  changing one's mind withdraws it and archiving again proposes it again, refusals, the success figures in the stats) and
+  `internal/tidy/catalogue_test.go` (a later plan follows the catalogue and a regeneration does not bring a withdrawn operation back; why a folder
+  cannot be proposed; state without the plan permission; the append-only history).
 - `internal/httpapi/previews_test.go`: the route over HTTP (headers, ETag, a reading token, every error code, no name or path in the
   log), signed links used with no credential (and refused when forged, for another user, expired, or when the user is disabled),
   previews off by default, the per-user rate limit.

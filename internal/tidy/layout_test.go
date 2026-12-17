@@ -99,7 +99,7 @@ func TestLayoutRejectsMistakes(t *testing.T) {
 }
 
 func TestDurationBefore(t *testing.T) {
-	d, err := parseDuration("18m")
+	d, err := ParseDuration("18m")
 	if err != nil {
 		t.Fatal(err)
 	}

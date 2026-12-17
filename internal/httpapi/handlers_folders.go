@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/tidy"
 )
 
 func (s *Server) folderFromID(r *http.Request, p *authn.Principal) (*db.Folder, *apiError) {
@@ -160,34 +161,49 @@ func (s *Server) folderSearch(w http.ResponseWriter, r *http.Request, p *authn.P
 
 // GET /api/v1/projects
 //
-// The detected projects, topmost ones by default. Filters: source, q (path
-// contains), type, category, confidence, role (root | subproject | any),
-// root_id (the subprojects of one root), review (only those flagged for
-// review). Facets count the source's projects by type, category and confidence.
+// The detected projects, topmost ones by default: the project catalogue (spec 10 §C). Filters: source, q (path
+// contains), type, category, confidence, role (root | subproject | any), root_id (the subprojects of one root), review
+// (only those flagged for review), state (active | archived | abandoned | unsure | none) and idle_for (no change for
+// that long: 90d, 18m, 2y). Each project carries what a person said about it and what the index suggests. order=review puts the
+// flagged ones first, then the idlest. Facets count the source's projects by type, category and confidence.
 func (s *Server) projects(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
-	q := newQuery(r, "source", "q", "type", "category", "confidence", "role", "root_id", "review", "order", "limit", "offset")
-	order := q.enum("order", "path", "path", "-size", "-file_count", "-mtime", "type", "-subprojects")
+	q := newQuery(r, "source", "q", "type", "category", "confidence", "role", "root_id", "review", "state", "idle_for", "order", "limit", "offset")
+	order := q.enum("order", "path", "path", "-size", "-file_count", "-mtime", "type", "-subprojects", "review", "idle")
 	role := q.enum("role", "root", "root", "subproject", "any")
 	category := q.enum("category", "", "code", "creative", "other")
 	confidence := q.enum("confidence", "", "high", "low")
 	review := q.enum("review", "", "true", "false")
+	state := q.enum("state", "", append([]string{"none"}, db.ProjectStates...)...)
 	limit := q.integer("limit", 100, 1, 500)
 	offset := q.integer("offset", 0, 0, 1_000_000)
 	rootID := int64(q.integer("root_id", 0, 0, 1<<31-1))
+	var idleBefore *int64
+	if v := q.str("idle_for"); v != "" {
+		d, err := tidy.ParseDuration(v)
+		if err != nil || d.Days == 0 {
+			return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "idle_for must be a duration such as 90d, 18m or 2y").with("parameter", "idle_for")
+		}
+		cut := d.Before(s.now()).Unix()
+		idleBefore = &cut
+	}
 	if q.err != nil {
 		return q.err
 	}
 	list, total, facets, err := s.cfg.DB.ListProjects(r.Context(), db.ProjectFilter{
 		Scope: p.Access, Source: q.str("source"), Text: q.str("q"), Type: q.str("type"), Category: category,
-		Confidence: confidence, Role: role, RootID: rootID, ReviewOnly: review == "true", Order: order,
+		Confidence: confidence, Role: role, RootID: rootID, ReviewOnly: review == "true", State: state, IdleBefore: idleBefore, Order: order,
 		Limit: limit, Offset: offset, WithFacets: true,
 	})
 	if err != nil {
 		return internalErr(err)
 	}
-	out := make([]folderDTO, 0, len(list))
-	for _, f := range list {
-		out = append(out, s.toFolderDTO(f))
+	cat, err := s.catalogue(r.Context(), list)
+	if err != nil {
+		return internalErr(err)
+	}
+	out := make([]projectRowDTO, 0, len(list))
+	for i, f := range list {
+		out = append(out, projectRowDTO{folderDTO: s.toFolderDTO(f), Catalogue: cat[i]})
 	}
 	conv := func(in []db.FacetValue) []countDTO {
 		res := make([]countDTO, 0, len(in))

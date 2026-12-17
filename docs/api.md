@@ -282,10 +282,12 @@ folder ids.
 | `role` | `root` (default), `subproject`, `any`. |
 | `root_id` | Only the projects nested in this root (use with `role=subproject`). |
 | `review=true` | Only the projects flagged for review. |
-| `order` | `path` (default), `-size`, `-file_count`, `-mtime`, `type`, `-subprojects`. |
+| `state` | `active`, `archived`, `abandoned`, `unsure`, or `none` (nobody said anything). |
+| `idle_for` | Only projects with no change for that long: `90d`, `18m`, `2y`. |
+| `order` | `path` (default), `-size`, `-file_count`, `-mtime`, `type`, `-subprojects`, `review` (flagged first, then the idlest), `idle`. |
 | `limit`, `offset` | Paging (`limit` 1–500, default 100). |
 
-The answer has `total`, `projects` (folders, as above) and `facets`: the counts of
+The answer has `total`, `projects` (folders, as above, each with a `catalogue` entry: [projects.md](projects.md#the-catalogue))  and `facets`: the counts of
 the source's projects by `type`, `category` and `confidence`, and `needs_review`
 — whatever the other filters, so a filter UI can list what exists. The server
 advertises the endpoint in `capabilities` (`projects`).

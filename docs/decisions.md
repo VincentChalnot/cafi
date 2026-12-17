@@ -2208,3 +2208,17 @@ record the design of the three specs; nothing is implemented by them.
 - **Not done / residual.** The policy that keeps project internals and Immich subtrees out of content indexation also keeps them out of previews (they are
   not cards anyway); a `pending` request for such a blob stays pending. The 1024 px variant doubles the work per picture: it was kept because a card's full-size view
   needs it and a remote file cannot be remade later. Quota exhaustion is logged per blob, not as a metric.
+
+### D167. Project catalogue: states are statements, archiving is an operation (V4)
+
+- **A state is a statement, not a flag.** `project_states` is append-only (latest wins, who and when kept), keyed by source and path like decisions, so a project
+  that moves keeps no state (its new path is a new project; the folder rebuild redetects it). Only roots and subprojects take one.
+- **`archived` creates the operation whatever the idleness** (spec: "setting `archived` creates it"); the layout's `archive_after` only drives the `suggest_archive`
+  badge. The proposer's own input is the table of archived projects, so a generated or refreshed plan agrees with the catalogue, and nothing is double-counted:
+  an open archive operation is found first and returned (`existing`).
+- **Which plan.** The person's latest proposer-managed plan whose scope holds the project; else their manual "Archive" plan (created on demand,
+  like "Duplicates"). Operations are never put in someone else's plan. The state itself is recorded even when the operation cannot be (`no_plan_permission`, or the
+  proposer's reason), so the catalogue stays the person's word and the plan review shows what is missing.
+- **Undoing** is saying something else: the open operation (proposed, accepted or edited) is rejected with an event naming the reason; one already in a revision stays
+  in it and the plan needs a new approval, like any change after approval. An executed one is not touched (the executor is a later milestone).
+- **Not done.** No keyboard front (P3 front); bulk is a loop of `PUT` for now.
