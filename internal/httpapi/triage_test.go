@@ -84,7 +84,8 @@ func TestTriageOverHTTP(t *testing.T) {
 	e.expect(e.post("/api/v1/triage/decisions", `{"actions":[{"folder_id":1,"action":"accept","colour":1}]}`), 400, CodeBadRequest)
 
 	other := int(e.triageItem("docs/2023")["folder_id"].(float64))
-	body := fmt.Sprintf(`{"actions":[{"folder_id":%d,"action":"correct","theme":"Comptabilité"}],"apply_to_similar_of":%d,"apply_to":[%d]}`, id, id, other)
+	reviewed := card.body["verdict"].(map[string]any)["decision_id"].(float64)
+	body := fmt.Sprintf(`{"actions":[{"folder_id":%d,"action":"correct","theme":"Comptabilité","expected_decision_id":%.0f}],"apply_to_similar_of":%d,"apply_to":[%d]}`, id, reviewed, id, other)
 	r = e.post("/api/v1/triage/decisions", body)
 	e.expect(r, 200, "")
 	e.validate("POST", "/api/v1/triage/decisions", "200", r)
@@ -101,7 +102,8 @@ func TestTriageOverHTTP(t *testing.T) {
 	if d := f.body["current"].(map[string]any); d["source"] != "human" || d["theme"] != "Comptabilité" || d["decided_by"] != "vincent" || d["batch_id"] != float64(batch) {
 		t.Fatalf("%s", f.raw)
 	}
-	e.expect(e.post("/api/v1/triage/decisions", fmt.Sprintf(`{"actions":[{"folder_id":%d,"action":"accept"}]}`, id)), 409, CodeNothingToValidate)
+	e.expect(e.post("/api/v1/triage/decisions", fmt.Sprintf(`{"actions":[{"folder_id":%d,"action":"accept"}]}`, id)), 422, CodeInvalidQuery)
+	e.expect(e.post("/api/v1/triage/decisions", fmt.Sprintf(`{"actions":[{"folder_id":%d,"action":"accept","expected_decision_id":%.0f}]}`, id, reviewed)), 409, CodeStaleCard)
 
 	r = e.post(fmt.Sprintf("/api/v1/triage/batches/%d/undo", batch), "")
 	e.expect(r, 200, "")

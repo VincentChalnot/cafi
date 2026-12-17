@@ -6,17 +6,21 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/VincentChalnot/cafi/internal/authz"
+	"github.com/VincentChalnot/cafi/internal/classify"
 	"github.com/VincentChalnot/cafi/internal/db"
 )
 
 // Action is one decision on a card.
 type Action struct {
-	FolderID int64  `json:"folder_id"`
-	Action   string `json:"action"` // accept | correct
-	Kind     string `json:"kind"`
-	Theme    string `json:"theme"`
-	Note     string `json:"note"`
+	ExpectedDecisionID int64  `json:"expected_decision_id"`
+	FolderID           int64  `json:"folder_id"`
+	Action             string `json:"action"` // accept | correct
+	Kind               string `json:"kind"`
+	Theme              string `json:"theme"`
+	Note               string `json:"note"`
 }
 
 // DecideRequest is a batch of decisions.
@@ -46,11 +50,15 @@ type DecideResult struct {
 }
 
 type planned struct {
-	f      *db.Folder
-	action string
-	kind   string
-	theme  string
-	note   string
+	correction *classify.Correction
+	// expected is the decision the person reviewed (0: the recorded verdict does not depend on the
+	// current one); it is checked again once the folder is locked.
+	expected int64
+	f        *db.Folder
+	action   string
+	kind     string
+	theme    string
+	note     string
 }
 
 const maxActions = 200
@@ -88,13 +96,12 @@ func (s *Store) Decide(ctx context.Context, sc authz.Scope, userID int, req Deci
 		if err != nil {
 			return nil, err
 		}
-		ok := map[int64]Sibling{}
+		ok := map[int64]bool{}
 		for _, x := range sims {
-			ok[x.FolderID] = x
+			ok[x.FolderID] = true
 		}
 		for _, id := range req.ApplyTo {
-			sib, found := ok[id]
-			if !found {
+			if !ok[id] {
 				return nil, invalid("folder %d is not among the similar siblings of folder %d", id, req.ApplyToSimilarOf)
 			}
 			if seen[id] {
@@ -108,43 +115,79 @@ func (s *Store) Decide(ctx context.Context, sc authz.Scope, userID int, req Deci
 			if !sc.Can(authz.Decide, f.SourceID, f.Path) {
 				return nil, fmt.Errorf("%w: you do not have the decide permission on folder %d", ErrForbidden, id)
 			}
-			_ = sib
 			plan = append(plan, planned{f: f, action: "bulk", kind: src.kind, theme: src.theme, note: "bulk from " + src.f.SourceCode + ":" + src.f.Path})
 		}
 	}
 
-	before, err := s.queueSize(ctx, sc, userID)
+	ids := make([]int64, len(plan))
+	for i := range plan {
+		p := &plan[i]
+		ids[i] = p.f.ID
+		correction, err := s.Curator.PrepareCorrection(ctx, userID, p.f.SourceID, db.NodeFolder, p.f.Path, p.kind, p.theme, p.note)
+		if err != nil {
+			return nil, err
+		}
+		p.correction = correction
+	}
+	sources, err := s.sourceIDs(ctx, sc, "")
 	if err != nil {
 		return nil, err
-	}
-	inQueue := 0
-	for _, p := range plan {
-		if n, err := s.contains(ctx, sc, p.f); err == nil && n {
-			inQueue++
-		}
 	}
 	batch, err := s.DB.NextBatchID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	res := &DecideResult{BatchID: batch, Decisions: []Decided{}}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialize overlapping submissions in a stable order. Re-read the effective
+	// decision *after* waiting; an earlier batch may just have committed.
+	tag, err := tx.Exec(ctx, `SELECT id FROM folders WHERE id=ANY($1) ORDER BY id FOR UPDATE`, ids)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != int64(len(ids)) {
+		return nil, ErrNotFound
+	}
+	q := db.Queries{Conn: tx}
 	for _, p := range plan {
-		id, err := s.Curator.CorrectBatch(ctx, userID, &batch, p.f.SourceID, db.NodeFolder, p.f.Path, p.kind, p.theme, p.note)
+		current, err := q.CurrentDecision(ctx, p.f.SourceID, db.NodeFolder, p.f.Path)
 		if err != nil {
-			return res, fmt.Errorf("recording the decision on folder %d (batch %d, %d recorded): %w", p.f.ID, batch, len(res.Decisions), err)
+			return nil, err
 		}
-		if _, err := s.Pool.Exec(ctx, `INSERT INTO triage_actions (decision_id, batch_id, user_id, action) VALUES ($1, $2, $3, $4)`, id, batch, userID, p.action); err != nil {
-			return res, err
+		if p.expected != 0 && (current == nil || current.ID != p.expected) {
+			return nil, staleCard(p.f.ID)
+		}
+	}
+	before, inQueue, err := s.queueSize(ctx, tx, sc, userID, sources, ids)
+	if err != nil {
+		return nil, err
+	}
+	res := &DecideResult{BatchID: batch, Decisions: make([]Decided, 0, len(plan))}
+	for _, p := range plan {
+		id, err := p.correction.Record(ctx, q, &batch)
+		if err != nil {
+			return nil, fmt.Errorf("recording decision on folder %d: %w", p.f.ID, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO triage_actions (decision_id, batch_id, user_id, action) VALUES ($1, $2, $3, $4)`, id, batch, userID, p.action); err != nil {
+			return nil, err
 		}
 		res.Decisions = append(res.Decisions, Decided{FolderID: p.f.ID, DecisionID: id, Action: p.action, Kind: p.kind, Theme: p.theme})
 	}
-	after, err := s.queueSize(ctx, sc, userID)
+	after, _, err := s.queueSize(ctx, tx, sc, userID, sources, nil)
 	if err != nil {
 		return nil, err
 	}
 	res.Covered = max(before-after-inQueue, 0)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
+
+func staleCard(id int64) error { return &StaleCardError{FolderID: id} }
 
 // plan resolves one action to the verdict it records, refusing what cannot be recorded.
 func (s *Store) plan(ctx context.Context, sc authz.Scope, x Action) (*planned, error) {
@@ -167,7 +210,16 @@ func (s *Store) plan(ctx context.Context, sc authz.Scope, x Action) (*planned, e
 	cur := f.Class
 	switch x.Action {
 	case "accept":
-		if cur == nil || cur.Kind == db.KindUnknown {
+		if x.ExpectedDecisionID <= 0 {
+			return nil, invalid("accept requires the decision_id shown on the card as expected_decision_id")
+		}
+		if cur == nil {
+			return nil, fmt.Errorf("%w (folder %d)", ErrNothingToAccept, x.FolderID)
+		}
+		if cur.DecisionID != x.ExpectedDecisionID {
+			return nil, staleCard(f.ID)
+		}
+		if cur.Kind == db.KindUnknown {
 			return nil, fmt.Errorf("%w (folder %d)", ErrNothingToAccept, x.FolderID)
 		}
 		if cur.Source == db.SrcHuman {
@@ -183,11 +235,22 @@ func (s *Store) plan(ctx context.Context, sc authz.Scope, x Action) (*planned, e
 			return nil, invalid("accept takes the verdict as shown: use correct to change it (folder %d)", x.FolderID)
 		}
 		p.kind, p.theme = cur.Kind, cur.Theme
+		p.expected = x.ExpectedDecisionID
 		if p.note == "" {
 			p.note = "accepted in triage"
 		}
 	case "correct":
 		p.kind, p.theme = x.Kind, theme
+		// What the person left out is the reviewed verdict's: it must be the one still in force.
+		if x.Kind == "" || theme == "" && x.Kind != db.KindMixed || x.ExpectedDecisionID != 0 {
+			if x.ExpectedDecisionID <= 0 {
+				return nil, invalid("a correction that keeps part of the verdict needs the decision_id shown on the card as expected_decision_id (folder %d)", x.FolderID)
+			}
+			if cur == nil || cur.DecisionID != x.ExpectedDecisionID {
+				return nil, staleCard(f.ID)
+			}
+			p.expected = x.ExpectedDecisionID
+		}
 		if cur != nil && cur.Kind != db.KindUnknown {
 			if p.kind == "" {
 				p.kind = cur.Kind
@@ -212,25 +275,12 @@ func (s *Store) plan(ctx context.Context, sc authz.Scope, x Action) (*planned, e
 	return p, nil
 }
 
-func (s *Store) queueSize(ctx context.Context, sc authz.Scope, userID int) (int, error) {
-	ids, err := s.sourceIDs(ctx, sc, "")
-	if err != nil || len(ids) == 0 {
-		return 0, err
-	}
+func (s *Store) queueSize(ctx context.Context, tx pgx.Tx, sc authz.Scope, userID int, sources []int, ids []int64) (int, int, error) {
 	var a sqlArgs
-	with := s.candidateSQL(&a, sc, userID, ids, QueueFilter{}, "")
-	var n int
-	err = s.Pool.QueryRow(ctx, with+` SELECT count(*) FROM cand`, a.vals...).Scan(&n)
-	return n, err
-}
-
-// contains reports whether a folder is a card of the queue.
-func (s *Store) contains(ctx context.Context, sc authz.Scope, f *db.Folder) (bool, error) {
-	var a sqlArgs
-	with := s.candidateSQL(&a, sc, 0, []int{f.SourceID}, QueueFilter{}, ` AND f.id = `+a.add(f.ID))
-	var n int
-	err := s.Pool.QueryRow(ctx, with+` SELECT count(*) FROM cand`, a.vals...).Scan(&n)
-	return n > 0, err
+	with := s.candidateSQL(&a, sc, userID, sources, QueueFilter{}, "")
+	var n, selected int
+	err := tx.QueryRow(ctx, with+` SELECT count(*), count(*) FILTER (WHERE id=ANY(`+a.add(ids)+`)) FROM cand`, a.vals...).Scan(&n, &selected)
+	return n, selected, err
 }
 
 // UndoBatch undoes the decisions of a batch that are still the effective ones; a node decided again since
