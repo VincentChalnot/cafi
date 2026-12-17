@@ -383,6 +383,35 @@ needs no Authentik.
   each right, bad input is refused, each action leaves one `cli` row without a secret, the log refuses `UPDATE` and `DELETE`,
   a retention under 400 days is refused and the purge is itself logged.
 
+## Tidy plans (T1–T4)
+
+- `internal/tidy` unit tests (no database): the layout (the shipped `config/tidy.yaml` equals the embedded default,
+  extension and replacement by id, every mistake refused), names (sanitising, the fold used for collisions), the proposer
+  (rule targets, synonyms never forking a folder, every reason for leaving a folder alone counted, topmost folder only,
+  order and determinism, archive) and a **property test**: whatever the input, no operation has a source or target in a
+  protected tree or inside a project, none comes from a dependency directory, a mixed verdict, an empty folder or a
+  doubtful model verdict, none lies below another moved folder, and a second run is identical; one fixture per conflict
+  code over a fake index.
+- Against the database (`store_test.go`, `staleness_test.go`, `approve_test.go`, `scope_test.go`, `dedup_test.go`):
+  the proposal for a small household, generating twice changes nothing, a tidy tree and a pending theme, a human verdict
+  never overridden, the state machine with its events, the ways out of a collision, bulk actions and their undo
+  (leaving alone what was touched since), the tree and the filters; staleness by scripted change (a file added, a
+  verdict corrected, a project's markers gone, a category validated, the layout edited, a folder gone) and refresh
+  (silent or back to proposed); regeneration keeping people's work (edit, reject, re-proposal after a change);
+  approval (immutable revision, stable hash, byte-identical renderings, `UPDATE` and `DELETE` refused, the subtree,
+  stale and blocked left out, only an approver, a `delete_copy` not approved without the move it depends on); what a
+  reader without access to part of the source never learns (operations, tree, summary counts, the operation named in a
+  conflict, events, revisions); dedup (the oldest shallowest path stays, the same decision twice, a chosen path, a
+  protected copy, the last live path, a hidden copy, near clusters needing an explicit choice, the decision surviving a
+  rebuild); `TestStoreMethodsTakeAScope` fails for a new method that takes no scope.
+- `fixtures_test.go`: the fixture tree of spec 05 classified as the oracle would (its manifest label, one verdict in seven
+  doubtful): the plan equals exactly the moves the manifest implies (28 at the time of writing), nothing from Photos,
+  from inside a project or from a dependency directory, every folder a proposal or counted under one reason, generating
+  twice changes nothing, and creating a plan leaves the index byte-for-byte as it was (I1).
+- `internal/httpapi/tidy_test.go`: the lifecycle over HTTP, every response validated against `api/openapi.yaml`, the read
+  scope refused, bad edits and unknown parameters, the 409 of a blocked accept, the duplicate decision and the reviews.
+- `cmd/cafi-server`: `tidy plan create|list|show|regenerate|export` print counts, never paths; `export` writes the revision.
+
 ## Incremental rescan (C9)
 
 - `internal/classify/rescan_test.go`, on PostgreSQL with the fake model: a source

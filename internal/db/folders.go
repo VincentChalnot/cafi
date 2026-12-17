@@ -396,11 +396,10 @@ const folderColumns = `f.id, f.source_id, s.code, f.path, f.name, f.parent_id, f
 	cd.id, cd.kind, cd.theme, cd.confidence, cd.source, cd.needs_review, cd.created_at, cd.review_reason,
 	co.score::float8, co.candidate, co.same_theme_children, co.disagreement`
 
-// folderFrom is the FROM clause of folderColumns: the folder, its source, its
-// effective classification (a human decision first, else the latest) and its
-// coherence row. The lateral join reads the decisions index, not the whole view.
-const folderFrom = `FROM folders f JOIN sources s ON s.id = f.source_id
-	LEFT JOIN LATERAL (
+// folderDecisionLateral joins the effective decision of folder f (source s) as cd: a human decision
+// first, else the latest. It reads the decisions index, not the whole view; the staleness sweep of
+// tidy plans uses the same one.
+const folderDecisionLateral = `LEFT JOIN LATERAL (
 	    SELECT d.id, d.kind, d.theme, d.confidence::float8 AS confidence, d.source, d.created_at,
 	           d.needs_review OR rf.reason IS NOT NULL AS needs_review, rf.reason AS review_reason
 	      FROM decisions d
@@ -408,7 +407,12 @@ const folderFrom = `FROM folders f JOIN sources s ON s.id = f.source_id
 	     WHERE d.source_id = f.source_id AND d.node_type = 'folder' AND d.path = f.path
 	       AND NOT EXISTS (SELECT 1 FROM decision_undos u WHERE u.decision_id = d.id)
 	     ORDER BY (d.source = 'human') DESC,
-	              (s.decision_policy = 'owner_priority' AND d.source = 'human' AND is_source_admin(d.source_id, d.decided_by)) DESC, d.id DESC LIMIT 1) cd ON true
+	              (s.decision_policy = 'owner_priority' AND d.source = 'human' AND is_source_admin(d.source_id, d.decided_by)) DESC, d.id DESC LIMIT 1) cd ON true`
+
+// folderFrom is the FROM clause of folderColumns: the folder, its source, its effective
+// classification and its coherence row.
+const folderFrom = `FROM folders f JOIN sources s ON s.id = f.source_id
+	` + folderDecisionLateral + `
 	LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path`
 
 func scanFolder(row pgx.Row) (*Folder, error) {

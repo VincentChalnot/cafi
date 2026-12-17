@@ -1,0 +1,414 @@
+package tidy
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/VincentChalnot/cafi/internal/authz"
+	"github.com/VincentChalnot/cafi/internal/duplicates"
+)
+
+// Dedup actions.
+const (
+	DedupKeep          = "keep"
+	DedupKeepAll       = "keep_all"
+	DedupNotDuplicates = "not_duplicates"
+)
+
+// ManualPlanName is the plan that holds the operations people create one by one (resolved duplicate
+// clusters), when they do not name a plan.
+const ManualPlanName = "Duplicates"
+
+// ResolveRequest is the decision on a duplicate cluster (spec 10 §B).
+type ResolveRequest struct {
+	Action string
+	// Keep lists what stays: BLAKE3s (near clusters) or paths "<source>:<folder>/<filename>" (exact
+	// ones). Exact clusters default to the oldest, shallowest path; near clusters need an explicit choice.
+	Keep   []string
+	PlanID int64
+}
+
+// ResolveResult reports a decision.
+type ResolveResult struct {
+	ReviewID   int64          `json:"review_id"`
+	ClusterKey string         `json:"cluster_key"`
+	Kind       string         `json:"kind"`
+	Action     string         `json:"action"`
+	PlanID     int64          `json:"plan_id,omitempty"`
+	Created    int            `json:"operations_created"`
+	Skipped    map[string]int `json:"skipped"`
+	Kept       []string       `json:"kept"`
+}
+
+// ClusterKey identifies a duplicate cluster across rebuilds: the sha256 of its sorted BLAKE3s (the blob
+// itself for an exact cluster).
+func (s *Store) ClusterKey(ctx context.Context, clusterID int64) (string, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT b.blake3 FROM duplicate_members m JOIN blobs b ON b.id = m.blob_id WHERE m.cluster_id = $1 ORDER BY 1`, clusterID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var hs []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return "", err
+		}
+		hs = append(hs, h)
+	}
+	if len(hs) == 0 {
+		return "", ErrNotFound
+	}
+	if len(hs) == 1 {
+		return hs[0], rows.Err()
+	}
+	return digestStrings(hs), rows.Err()
+}
+
+func digestStrings(hs []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(hs, ",")))
+	return hex.EncodeToString(sum[:])
+}
+
+type copyPath struct {
+	Source   int
+	Code     string
+	Folder   string
+	Filename string
+	Mtime    int64
+	Blake3   string
+	Size     int64
+}
+
+func (c copyPath) path() string { return join(c.Folder, c.Filename) }
+
+func (s *Store) clusterPaths(ctx context.Context, clusterID int64) ([]copyPath, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT DISTINCT fp.source_id, s.code, fp.folder, fp.filename, fp.mtime, b.blake3, b.size
+		  FROM duplicate_members m JOIN blobs b ON b.id = m.blob_id
+		  JOIN file_paths fp ON fp.blob_id = m.blob_id AND fp.deleted_at IS NULL
+		  JOIN sources s ON s.id = fp.source_id
+		 WHERE m.cluster_id = $1 ORDER BY b.blake3, fp.mtime, fp.source_id, fp.folder, fp.filename`, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []copyPath
+	for rows.Next() {
+		var c copyPath
+		if err := rows.Scan(&c.Source, &c.Code, &c.Folder, &c.Filename, &c.Mtime, &c.Blake3, &c.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ResolveCluster records a person's decision on a duplicate cluster. "keep" creates one accepted
+// delete_copy operation (a move to quarantine, never a deletion) for every path that does not stay, in
+// the plan; at least one live path of the kept content always stays (checked here and again when
+// conflicts are computed). The decision survives rebuilds of the clusters.
+func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, dups *duplicates.Store, clusterID int64, req ResolveRequest) (*ResolveResult, error) {
+	switch req.Action {
+	case DedupKeep, DedupKeepAll, DedupNotDuplicates:
+	default:
+		return nil, invalid("action must be keep, keep_all or not_duplicates")
+	}
+	if !sc.CanSomewhere(authz.Decide) {
+		return nil, fmt.Errorf("%w: resolving a duplicate cluster needs the decide permission", ErrForbidden)
+	}
+	detail, err := dups.Cluster(ctx, sc, clusterID)
+	if err != nil {
+		if errors.Is(err, duplicates.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	key, err := s.ClusterKey(ctx, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.clusterPaths(ctx, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	var visible []copyPath
+	for _, c := range all {
+		if sc.Can(authz.Browse, c.Source, c.Folder) {
+			visible = append(visible, c)
+		}
+	}
+	res := &ResolveResult{ClusterKey: key, Kind: detail.Kind, Action: req.Action, Skipped: map[string]int{}, Kept: []string{}}
+	var remove []copyPath
+	var keptBlobs []string
+	var keptRef *copyPath
+	if req.Action == DedupKeep {
+		if detail.Kind == "visual" {
+			return nil, invalid("visual duplicates are handled by Immich: this cluster is read-only here")
+		}
+		kept, err := chooseKept(detail.Kind, req.Keep, visible)
+		if err != nil {
+			return nil, err
+		}
+		keepSet := map[string]bool{}
+		for _, c := range kept {
+			keepSet[fmt.Sprint(c.Source, ":", c.path())] = true
+			res.Kept = append(res.Kept, c.Code+":"+c.path())
+			keptBlobs = append(keptBlobs, c.Blake3)
+		}
+		first := kept[0]
+		keptRef = &first
+		keptBlob := map[string]bool{}
+		for _, b := range keptBlobs {
+			keptBlob[b] = true
+		}
+		for _, c := range visible {
+			switch {
+			case keepSet[fmt.Sprint(c.Source, ":", c.path())]:
+			case detail.Kind == "exact" || !keptBlob[c.Blake3]:
+				remove = append(remove, c)
+			}
+		}
+	} else if len(req.Keep) > 0 {
+		keptList := req.Keep
+		res.Kept = append(res.Kept, keptList...)
+	}
+	// Operations come first: a refused decision records nothing.
+	var planID int64
+	if req.Action == DedupKeep {
+		planID, err = s.planForDedup(ctx, sc, userID, req.PlanID)
+		if err != nil {
+			return nil, err
+		}
+		res.PlanID = planID
+		prot, err := s.protectedFunc(ctx, sourceIDsOf(all), s.codeMap(all))
+		if err != nil {
+			return nil, err
+		}
+		tx, err := s.Pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		for _, c := range remove {
+			switch {
+			case prot(c.Code, c.Folder):
+				res.Skipped["protected"]++
+				continue
+			case !sc.Can(authz.Plan, c.Source, c.Folder):
+				res.Skipped["no_plan_permission"]++
+				continue
+			}
+			rat := map[string]any{"cluster_id": clusterID, "cluster_key": key, "kind": detail.Kind, "kept_path": keptRef.path(), "kept_source": keptRef.Code, "kept_blake3": keptRef.Blake3, "bytes_freed": c.Size}
+			basis := Basis{Blake3: c.Blake3, Kept: res.Kept}
+			var id int64
+			err := tx.QueryRow(ctx, `
+				INSERT INTO tidy_ops (plan_id, seq, kind, state, node_type, src_source_id, src_path, blake3, basis, rationale, impact_bytes, impact_files, state_by, state_at)
+				VALUES ($1, 0, 'delete_copy', 'accepted', 'file', $2, $3, $4, $5, $6, $7, 1, $8, now())
+				ON CONFLICT (plan_id, kind, src_source_id, src_path) WHERE state <> 'rejected' DO NOTHING RETURNING id`,
+				planID, c.Source, c.path(), c.Blake3, jsonb(basis), jsonb(rat), c.Size, userID).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				res.Skipped["already_planned"]++
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err := event(ctx, tx, id, userID, "proposed", "", StateAccepted, map[string]any{"cluster_id": clusterID, "kept": res.Kept}, nil); err != nil {
+				return nil, err
+			}
+			res.Created++
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		if err := s.recompute(ctx, planID); err != nil {
+			return nil, err
+		}
+		// The second check: an operation whose kept content has no live path left is blocked; none may stay accepted.
+		var risky int
+		if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM tidy_ops WHERE plan_id = $1 AND kind = 'delete_copy' AND state IN `+activeStates+` AND conflicts @> '[{"code":"kept_is_last_live"}]' AND rationale->>'cluster_id' = $2`, planID, fmt.Sprint(clusterID)).Scan(&risky); err != nil {
+			return nil, err
+		}
+		if risky > 0 {
+			return nil, fmt.Errorf("%w: the decision would leave a cluster member with no live path; nothing was kept in the plan as accepted", ErrConflict)
+		}
+	}
+	var pid *int64
+	if planID != 0 {
+		pid = &planID
+	}
+	if err := s.Pool.QueryRow(ctx, `INSERT INTO dedup_reviews (cluster_key, kind, action, keep, plan_id, decided_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+		key, detail.Kind, req.Action, jsonb(res.Kept), pid, userID).Scan(&res.ReviewID); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (s *Store) codeMap(cs []copyPath) map[int]string {
+	m := map[int]string{}
+	for _, c := range cs {
+		m[c.Source] = c.Code
+	}
+	return m
+}
+
+func sourceIDsOf(cs []copyPath) []int {
+	seen := map[int]bool{}
+	var out []int
+	for _, c := range cs {
+		if !seen[c.Source] {
+			seen[c.Source] = true
+			out = append(out, c.Source)
+		}
+	}
+	return out
+}
+
+// chooseKept picks what stays among the paths the caller sees.
+func chooseKept(kind string, keep []string, visible []copyPath) ([]copyPath, error) {
+	if len(visible) == 0 {
+		return nil, invalid("this cluster has no path you may see")
+	}
+	var out []copyPath
+	for _, k := range keep {
+		n := len(out)
+		for _, c := range visible {
+			byPath := k == c.Code+":"+c.path() || k == c.path()
+			byBlob := kind != "exact" && k == c.Blake3
+			if byPath || byBlob {
+				out = append(out, c)
+				if byPath {
+					break
+				}
+			}
+		}
+		if len(out) == n {
+			return nil, invalid("%q is not a member of this cluster (a BLAKE3 for a near cluster, <source>:<folder>/<filename> for an exact one)", k)
+		}
+	}
+	if len(out) > 0 {
+		return dedupePaths(out), nil
+	}
+	if kind != "exact" {
+		return nil, invalid("a near-duplicate cluster needs an explicit choice of what to keep")
+	}
+	// Oldest, then shallowest, then by name: deterministic.
+	sorted := append([]copyPath(nil), visible...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		if a.Mtime != b.Mtime {
+			return a.Mtime < b.Mtime
+		}
+		if depth(a.Folder) != depth(b.Folder) {
+			return depth(a.Folder) < depth(b.Folder)
+		}
+		return a.Code+a.path() < b.Code+b.path()
+	})
+	return sorted[:1], nil
+}
+
+func dedupePaths(cs []copyPath) []copyPath {
+	seen := map[string]bool{}
+	var out []copyPath
+	for _, c := range cs {
+		k := fmt.Sprint(c.Source, ":", c.path())
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// planForDedup returns the plan that receives the operations: the one named (it must be visible and
+// plannable), or the caller's "Duplicates" plan, created on demand.
+func (s *Store) planForDedup(ctx context.Context, sc authz.Scope, userID int, planID int64) (int64, error) {
+	if planID != 0 {
+		p, err := s.loadPlan(ctx, sc, planID)
+		if err != nil {
+			return 0, err
+		}
+		if p.Status == StatusArchived {
+			return 0, fmt.Errorf("%w: the plan is archived", ErrConflict)
+		}
+		return p.ID, nil
+	}
+	var id int64
+	err := s.Pool.QueryRow(ctx, `SELECT id FROM tidy_plans WHERE created_by = $1 AND status <> 'archived' AND scope @> '{"manual": true}' AND name = $2 ORDER BY id DESC LIMIT 1`, userID, ManualPlanName).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, err
+	}
+	p, _, err := s.CreatePlan(ctx, sc, userID, CreateRequest{Name: ManualPlanName, Manual: true})
+	if err != nil {
+		return 0, err
+	}
+	return p.ID, nil
+}
+
+// Review is a stored cluster decision.
+type Review struct {
+	ID         int64     `json:"id"`
+	ClusterKey string    `json:"cluster_key"`
+	Kind       string    `json:"kind"`
+	Action     string    `json:"action"`
+	Keep       []string  `json:"keep"`
+	PlanID     *int64    `json:"plan_id"`
+	DecidedBy  string    `json:"decided_by"`
+	DecidedAt  time.Time `json:"decided_at"`
+}
+
+// Reviews lists the latest decision of each cluster key, newest first. A clusterID narrows it to that
+// cluster (when the caller sees it).
+func (s *Store) Reviews(ctx context.Context, sc authz.Scope, dups *duplicates.Store, clusterID int64, limit int) ([]Review, error) {
+	var a sqlArgs
+	where := ""
+	if clusterID != 0 {
+		if _, err := dups.Cluster(ctx, sc, clusterID); err != nil {
+			if errors.Is(err, duplicates.ErrNotFound) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+		key, err := s.ClusterKey(ctx, clusterID)
+		if err != nil {
+			return nil, err
+		}
+		where = ` WHERE r.cluster_key = ` + a.add(key)
+	} else if !sc.CanSomewhere(authz.Browse) {
+		return nil, nil
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT ON (r.cluster_key) r.id, r.cluster_key, r.kind, r.action, r.keep, r.plan_id, u.username, r.decided_at
+		FROM dedup_reviews r JOIN users u ON u.id = r.decided_by`+where+` ORDER BY r.cluster_key, r.id DESC`, a.vals...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Review
+	for rows.Next() {
+		var r Review
+		var keep []byte
+		if err := rows.Scan(&r.ID, &r.ClusterKey, &r.Kind, &r.Action, &keep, &r.PlanID, &r.DecidedBy, &r.DecidedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(keep, &r.Keep)
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, rows.Err()
+}

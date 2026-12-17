@@ -160,6 +160,31 @@ likely original and why), `GET /api/v1/blobs/{blake3}/duplicates`. Read-only,
 scoped to the user's sources, capability `duplicates`; clusters are built by
 `cafi-server duplicates build` (`docs/specs/08-duplicates.md`).
 
+### Tidy plans (T1–T4)
+
+Capability `tidy`; the concepts and rules are in [docs/tidy.md](tidy.md). Reading needs `browse`, editing
+`plan`, approving `approve`; everything the caller may not browse is absent, never forbidden. The
+`POST`/`PATCH` need the `admin` scope.
+
+| Method and path | What |
+|---|---|
+| `POST /api/v1/plans` | `{name, scope: {sources?, path_prefix?, kinds?}}`: creates a plan and runs the proposer; returns the plan and what the run did |
+| `GET /api/v1/plans`, `GET /api/v1/plans/{id}` | Summary: operations per kind and state, `bytes_to_move`, `bytes_to_quarantine`, `blocked`, `stale`, and (to a caller who sees the whole scope) the folders left alone by reason and `waiting_for_a_validated_theme` |
+| `PATCH /api/v1/plans/{id}` | `{name?, status?}` (`draft`, `reviewing`, `archived`) |
+| `POST /api/v1/plans/{id}/regenerate` | Reruns the proposer and a staleness sweep; says what changed |
+| `GET /api/v1/plans/{id}/ops?state=&kind=&path=&side=&conflict=&stale=&min_confidence=&order=&limit=&offset=` | Operations, ordered by execution `seq` unless `order` is `-impact`, `path` or `confidence`; `path` is a prefix on the source or target `side`; `conflict` is `blocking`, `any` or `none` |
+| `GET /api/v1/plans/{id}/tree?side=target\|source&path=` | One level of the tree of targets or sources with the operations, states and bytes below each node |
+| `GET /api/v1/plans/{id}/ops/{op}` | One operation with basis, rationale, conflicts and events |
+| `PATCH /api/v1/plans/{id}/ops/{op}` | `{state?: accepted\|rejected\|proposed, dst_path?, collision?: suffix\|merge\|ask\|skip, note?}`; an edit re-runs the conflict check; accepting a blocked or stale operation is `409 conflict` (`details.reason`, `details.operation`) |
+| `POST /api/v1/plans/{id}/bulk` | `{action: accept\|reject\|reopen\|suffix, filter: {state, kind, path, side, conflict, stale, min_confidence}}`: returns `batch_id`, `changed` and `skipped` by reason |
+| `POST /api/v1/plans/{id}/bulk/{batch}/undo` | Restores what the batch changed, except the operations touched since |
+| `POST /api/v1/plans/{id}/refresh?path=&side=` | Re-bases the stale operations of a subtree |
+| `POST /api/v1/plans/{id}/approve` | `{scope: {path, side}, note}`: a new immutable revision of the accepted, current, unblocked operations; `excluded` counts what was left out and why. `422` when nothing can be approved |
+| `GET /api/v1/plans/{id}/revisions`, `…/revisions/{rev}?format=json\|md`, `…/revisions/{rev}/export` | The revisions; one as JSON or as the Markdown dry-run (byte-identical on every request); the whole revision as a file (unsigned) |
+| `GET /api/v1/plans/{id}/events` | The audit trail of the plan, newest first |
+| `POST /api/v1/duplicates/clusters/{id}/decision` | `{action: keep\|keep_all\|not_duplicates, keep?: [...], plan_id?}` (capability `duplicates.decide`; needs `decide`, and `plan` for the operations) |
+| `GET /api/v1/duplicates/reviews?cluster_id=&limit=` | The latest decision of each cluster |
+
 ### Folders and their statistics
 
 A **folder** exists for every directory that has at least one non-deleted file

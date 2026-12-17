@@ -1735,6 +1735,827 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The plans the caller may see, with their summaries */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Plans */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            plans: components["schemas"]["Plan"][];
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        /**
+         * Create a tidy plan and run the proposer over its scope
+         * @description Needs the `plan` permission on every source and folder of the scope. The layout is the server's
+         *     (CAFI_TIDY_FILE). Nothing is moved: a plan is data (spec 09).
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PlanCreate"];
+                };
+            };
+            responses: {
+                /** @description The plan and what the proposer did */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlanCreated"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One plan with its summary (operations per kind and state, bytes, blocked, stale, skipped with reasons)
+         * @description Checks the plan's freshness first, so operations whose folder, verdict, layout or taxonomy changed are marked stale.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The plan */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Plan"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Rename or archive a plan */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        name?: string;
+                        /** @enum {string} */
+                        status?: "draft" | "reviewing" | "archived";
+                    };
+                };
+            };
+            responses: {
+                /** @description The plan */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Plan"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/regenerate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rerun the proposer and a staleness sweep; says what changed
+         * @description Operations are matched by (kind, source path): an unchanged one is left alone, an edited one keeps
+         *     the person's target, one whose basis changed becomes stale, a rejected one stays rejected for the
+         *     same basis.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description What changed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlanChange"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/ops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The operations of a plan the caller may see */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Comma-separated or repeated: proposed, accepted, edited, rejected */
+                    state?: string;
+                    /** @description Comma-separated or repeated: move_folder, merge_folders, archive_project, delete_copy, … */
+                    kind?: string;
+                    /** @description Folder prefix */
+                    path?: string;
+                    side?: "source" | "target";
+                    conflict?: "blocking" | "any" | "none";
+                    stale?: "true" | "false";
+                    min_confidence?: number;
+                    order?: "-impact" | "path" | "confidence";
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description A page */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["OperationList"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One level of the tree of targets (or sources) with the operations below each node */
+        get: {
+            parameters: {
+                query?: {
+                    side?: "source" | "target";
+                    path?: string;
+                };
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The nodes */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlanTree"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/ops/{op}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One operation with its basis, rationale, conflicts and events */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                    op: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The operation */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Operation"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Accept, reject or reopen an operation, edit its target, choose a way out of a collision
+         * @description An edit re-runs the conflict check. Accepting is refused with 409 (`details.reason` is `blocked` or `stale`,
+         *     `details.operation` the operation after any edit applied with it) when a blocking conflict is left or the
+         *     operation is stale. `collision`: `suffix` picks a free name, `merge` turns the move into a merge onto the
+         *     existing folder, `ask` and `skip` are recorded.
+         */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                    op: number;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["OperationPatch"];
+                };
+            };
+            responses: {
+                /** @description The operation */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Operation"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept, reject, reopen or suffix every operation of a subtree
+         * @description Accepting leaves alone what is blocked, stale or outside the caller's `plan` permission, and counts it.
+         *     The batch id can be undone.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["BulkRequest"];
+                };
+            };
+            responses: {
+                /** @description The batch */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BulkResult"];
+                    };
+                };
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/bulk/{batch}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore what a bulk action changed, except the operations touched since */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                    batch: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description What was restored */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            restored: number;
+                            left_alone: number;
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Re-base the stale operations of a subtree
+         * @description An operation the proposer still wants unchanged is revalidated silently; otherwise it returns to `proposed` with its new basis (an edit of the person's is kept in its history).
+         */
+        post: {
+            parameters: {
+                query?: {
+                    path?: string;
+                    side?: "source" | "target";
+                };
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description What was refreshed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            revalidated: number;
+                            reproposed: number;
+                            unresolved: number;
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Freeze the accepted, current, unblocked operations of a subtree into an immutable revision
+         * @description Needs the `approve` permission on each operation; the others, the stale and blocked ones and those that
+         *     depend on an excluded one are left out and counted. Nothing to approve is 422.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["ApproveRequest"];
+                };
+            };
+            responses: {
+                /** @description The revision and what was excluded */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApproveResult"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The approved revisions of a plan, newest first */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Revisions without their operations */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            revisions: components["schemas"]["RevisionItem"][];
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/revisions/{rev}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One immutable revision, as JSON or as the readable Markdown dry-run
+         * @description The rendering is a pure function of the stored revision: asking twice gives the same bytes. Operations on folders the caller may not browse are left out (`partial`).
+         */
+        get: {
+            parameters: {
+                query?: {
+                    format?: "json" | "md";
+                };
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                    rev: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The revision */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Revision"];
+                        "text/markdown": string;
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/revisions/{rev}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The whole revision as an unsigned JSON file
+         * @description Needs access to every operation of the revision. Signing arrives with the executor.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                    rev: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The revision file */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Revision"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The audit trail of the plan (the events of the operations the caller sees), newest first */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Events */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            events: components["schemas"]["TidyEvent"][];
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/duplicates/clusters/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide a duplicate cluster (capability duplicates.decide)
+         * @description `keep` puts every path that does not stay in the plan as an accepted `delete_copy` operation (a move to
+         *     quarantine, never a deletion); at least one live path of the kept content always stays. An exact cluster
+         *     keeps the oldest, shallowest path unless `keep` names paths (`<source>:<folder>/<filename>`); a near cluster
+         *     needs `keep` to name BLAKE3s. Visual clusters belong to Immich. `keep_all` and `not_duplicates` record the
+         *     decision only. The decision survives rebuilds. Needs `decide` and, for the operations, `plan`.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ClusterDecision"];
+                };
+            };
+            responses: {
+                /** @description What was recorded */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ClusterDecisionResult"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/duplicates/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The latest decision of each duplicate cluster */
+        get: {
+            parameters: {
+                query?: {
+                    cluster_id?: number;
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Reviews */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            reviews: components["schemas"]["DedupReview"][];
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2406,6 +3227,283 @@ export interface components {
             near: components["schemas"]["DuplicateNeighbour"][];
             near_threshold: number;
             has_hash: boolean;
+        };
+        PlanCreate: {
+            name: string;
+            scope?: {
+                /** @description Source codes; empty is every source the caller may plan on */
+                sources?: string[];
+                path_prefix?: string;
+                kinds?: ("project" | "thematic_block")[];
+            };
+        };
+        Plan: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /** @enum {string} */
+            status: "draft" | "reviewing" | "archived";
+            scope: {
+                sources: string[];
+                path_prefix: string;
+                kinds: string[];
+                manual: boolean;
+            };
+            layout: string;
+            taxonomy: string;
+            generation: number;
+            created_by: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            summary: {
+                operations: number;
+                by_kind: {
+                    [key: string]: {
+                        [key: string]: number;
+                    };
+                };
+                /** Format: int64 */
+                bytes_to_move: number;
+                /** Format: int64 */
+                bytes_to_quarantine: number;
+                blocked: number;
+                stale: number;
+                /** @description Folders left alone by the last proposer run */
+                skipped?: {
+                    [key: string]: number;
+                };
+                waiting_for_a_validated_theme?: number;
+            };
+        };
+        PlanChange: {
+            added: number;
+            unchanged: number;
+            retargeted: number;
+            stale: number;
+            revalidated: number;
+            reproposed: number;
+            skipped: {
+                [key: string]: number;
+            };
+            waiting_for_a_validated_theme: number;
+            generation: number;
+        };
+        PlanCreated: {
+            plan: components["schemas"]["Plan"];
+            changes: components["schemas"]["PlanChange"];
+        };
+        TidyConflict: {
+            /** @enum {string} */
+            code: "dst_exists" | "dst_taken_by_op" | "dst_case_collision" | "dst_inside_src" | "dst_in_project" | "src_in_project" | "protected" | "cross_source" | "path_too_long" | "decision_conflict" | "kept_is_moved" | "kept_is_last_live" | "stale_volume" | "unreadable_below" | "case_only_rename";
+            /** @enum {string} */
+            severity: "blocking" | "warning";
+            detail?: {
+                [key: string]: unknown;
+            };
+        };
+        TidyEvent: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            op_id: number;
+            at: string;
+            user: string | null;
+            event: string;
+            from_state: string | null;
+            to_state: string | null;
+            patch: {
+                [key: string]: unknown;
+            };
+            /** Format: int64 */
+            batch_id: number | null;
+        };
+        Operation: {
+            /** Format: int64 */
+            id: number;
+            seq: number;
+            /** @enum {string} */
+            kind: "move_folder" | "move_file" | "merge_folders" | "archive_project" | "delete_copy" | "copy_to_paperless";
+            /** @enum {string} */
+            state: "proposed" | "accepted" | "edited" | "rejected" | "applied" | "failed" | "undone";
+            /** @enum {string} */
+            node_type: "folder" | "file";
+            source: string;
+            src_path: string;
+            dst_source: string | null;
+            dst_path: string | null;
+            /** @description What the rules proposed */
+            proposed_dst_path: string | null;
+            blake3: string | null;
+            confidence: number;
+            /** Format: int64 */
+            impact_bytes: number;
+            impact_files: number;
+            basis: {
+                [key: string]: unknown;
+            };
+            rationale: {
+                [key: string]: unknown;
+            };
+            conflicts: components["schemas"]["TidyConflict"][];
+            depends_on: number[];
+            /** Format: int64 */
+            batch_id: number | null;
+            stale: {
+                /** Format: date-time */
+                at: string;
+                /** @enum {string} */
+                reason: "src_changed" | "src_gone" | "decision_changed" | "detection_changed" | "rule_changed" | "taxonomy_changed" | "dst_conflict" | "no_longer_proposed";
+            } | null;
+            state_by: string | null;
+            /** Format: date-time */
+            state_at: string | null;
+            note: string;
+            /** @description Only on the single-operation endpoint */
+            events?: components["schemas"]["TidyEvent"][];
+        };
+        OperationList: {
+            operations: components["schemas"]["Operation"][];
+            total: number;
+            limit: number;
+            offset: number;
+        };
+        OperationPatch: {
+            /** @enum {string} */
+            state?: "accepted" | "rejected" | "proposed";
+            dst_path?: string;
+            /** @enum {string} */
+            collision?: "suffix" | "merge" | "ask" | "skip";
+            note?: string;
+        };
+        BulkRequest: {
+            /** @enum {string} */
+            action: "accept" | "reject" | "reopen" | "suffix";
+            filter?: {
+                state?: string[];
+                kind?: string[];
+                path?: string;
+                /** @enum {string} */
+                side?: "source" | "target";
+                /** @enum {string} */
+                conflict?: "blocking" | "any" | "none";
+                stale?: boolean;
+                min_confidence?: number;
+            };
+        };
+        BulkResult: {
+            /** Format: int64 */
+            batch_id: number;
+            changed: number;
+            skipped: {
+                [key: string]: number;
+            };
+        };
+        PlanTree: {
+            side: string;
+            path: string;
+            nodes: {
+                name: string;
+                path: string;
+                ops: number;
+                by_state: {
+                    [key: string]: number;
+                };
+                blocked: number;
+                stale: number;
+                /** Format: int64 */
+                bytes: number;
+                files: number;
+                leaf: boolean;
+                children: number;
+            }[];
+        };
+        ApproveRequest: {
+            scope?: {
+                path?: string;
+                /**
+                 * @default source
+                 * @enum {string}
+                 */
+                side: "source" | "target";
+            };
+            note?: string;
+        };
+        RevisionItem: {
+            rev: number;
+            sha256: string;
+            approved_by: string;
+            /** Format: date-time */
+            approved_at: string;
+            note: string;
+            operations: number;
+            partial: boolean;
+        };
+        Revision: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            plan_id: number;
+            plan: string;
+            rev: number;
+            scope: {
+                path: string;
+                side: string;
+                sources: string[];
+                taxonomy: string;
+            };
+            layout: string;
+            ops: {
+                [key: string]: unknown;
+            }[];
+            sha256: string;
+            signature: string | null;
+            note: string;
+            approved_by: string;
+            /** Format: date-time */
+            approved_at: string;
+            partial?: boolean;
+        };
+        ApproveResult: {
+            revision: components["schemas"]["Revision"];
+            excluded: {
+                [key: string]: number;
+            };
+        };
+        ClusterDecision: {
+            /** @enum {string} */
+            action: "keep" | "keep_all" | "not_duplicates";
+            keep?: string[];
+            /** Format: int64 */
+            plan_id?: number;
+        };
+        ClusterDecisionResult: {
+            /** Format: int64 */
+            review_id: number;
+            cluster_key: string;
+            kind: string;
+            action: string;
+            /** Format: int64 */
+            plan_id?: number;
+            operations_created: number;
+            skipped: {
+                [key: string]: number;
+            };
+            kept: string[];
+        };
+        DedupReview: {
+            /** Format: int64 */
+            id: number;
+            cluster_key: string;
+            kind: string;
+            action: string;
+            keep: string[];
+            /** Format: int64 */
+            plan_id: number | null;
+            decided_by: string;
+            /** Format: date-time */
+            decided_at: string;
         };
     };
     responses: {

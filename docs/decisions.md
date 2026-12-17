@@ -2052,3 +2052,78 @@ record the design of the three specs; nothing is implemented by them.
   administer entirely and rows about no source) and by each person for their own. Plan and preview events of spec 11 §6.4 arrive with
   those milestones.
 - **Residual.** One `bearer_rejected` row per invalid token: unauthenticated traffic should be rate-limited at the proxy.
+
+## Tidy plans implementation (T1–T4)
+
+### D156. Migration number: 00063, not 00040
+
+- **Choice.** The tidy tables are `00063_tidy_plan.sql`. Spec 09 proposed 00040, but plans belong to an organisation and are
+  attributed to users (`orgs`, `users` of 00060), and a migration numbered 00040 would be applied before the tables it references
+  exist. The text of the spec is unchanged; the number is a detail of the order in which milestones landed.
+
+### D157. The identity of an operation, and what makes it stale
+
+- **Choices.** An operation is identified by (plan, kind, source, source path) among those that are not rejected
+  (`tidy_ops_key` is a partial unique index), so a rejected record and a new proposal for the same folder can both exist: a
+  rejection holds for the basis it was made on, and the folder comes back — with a note saying why — only when its basis changes.
+  The basis is the folder's signature, file count, size and last modification, the verdict that placed it, whether it is a project
+  root, and the fingerprints of the layout and of the validated taxonomy. Staleness is a **flag** (`stale_at`, `stale_reason`)
+  beside the state, not a state, so a person's yes is not lost when a file is added: the operation says what changed and `refresh`
+  re-bases it (silently when the proposer still wants exactly that, which is the common outcome of editing the layout or
+  validating a category that does not concern it).
+  `generation` of the plan increases whenever the operations change.
+- **The sweep is one SQL statement**, run when a plan is read, after the folders of a source are rebuilt (the count is written to
+  `rescan_log.tidy_stale`) and every ten minutes. The effective decision is computed with the same lateral join as the folder
+  queries (`folderDecisionLateral`), so "which verdict is current" has one definition.
+- **Why.** The cost of a staleness check must not depend on the number of operations, and "the index moved" must never silently
+  carry an approval over to something nobody looked at.
+
+### D158. Proposals follow the layout literally, collisions are conflicts
+
+- **Choices.** The default layout is the one of the spec: a thematic block moves to `Documents/{theme}` (the folder takes the name
+  of its validated category), so two blocks of one theme share a target. That is a `dst_taken_by_op` conflict, not an automatic
+  merge or rename: the layout's `on_collision` is the way out *suggested* in the conflict (`suffix`, `merge`, `ask`) and a person or a bulk
+  action applies it. A model verdict is proposed only above `min_confidence`; a human verdict always is, and is never overridden.
+  Only the topmost folder of a subtree becomes an operation. A project verdict on a folder that the marker detection does not see as
+  a project root is left alone (counted), as is anything in a protected tree: the layout's `protected`, the content policy's
+  `skip_paths` and every folder Immich imported from or above.
+- **Why.** Surprising automatic merges of someone's folders are exactly what a plan is there to avoid; the person decides, the tool
+  shows the options and the consequences.
+- **Residual.** `unreadable_below` is part of the vocabulary and produced by nothing (there is no data yet about unreadable files).
+  `archive_project` is produced only for a project a person marked archived, and nothing records that yet (the project catalogue,
+  spec 10 §C, comes later).
+
+### D159. Revisions: what is hashed, what is shown
+
+- **Choices.** A revision stores its operations as JSON and the SHA-256 of a canonical encoding of (scope, layout, operations in
+  execution order); the hash can be recomputed from the stored operations by anyone holding the whole revision (`VerifyRevision`) and the stored form is immutable (a trigger refuses `UPDATE` and `DELETE`).
+  The Markdown and JSON renderings are pure functions of the stored revision: byte-identical on every request. Approval takes
+  the accepted, current, unblocked operations of a subtree for which the caller holds `approve`, and leaves out — counting them by
+  reason — the stale, the blocked, those whose permission is missing, and those depending on an operation that is not in the
+  revision (a copy to quarantine whose kept file is moved by another operation). A person who cannot browse every operation sees a
+  `partial` revision, whose hash they cannot verify and which they cannot export. Signing (T5) is absent: `signature` is null.
+- **Why.** An approval is a promise about exactly what an executor will be allowed to do; it must be reproducible by anyone and
+  must not leak what the reader may not see.
+
+### D160. Duplicate decisions create operations the person already chose
+
+- **Choices.** `POST /duplicates/clusters/{id}/decision` with `keep` puts the other paths in a plan as **accepted** `delete_copy`
+  operations: choosing which copy to keep *is* the decision, there is nothing to propose. The plan is the one named or the caller's
+  "Duplicates" plan, created on demand (a manual plan the proposer never touches). Only paths the caller sees and may plan on become
+  operations, protected paths never do, and the kept path is chosen among the visible ones: a hidden copy is neither kept nor
+  removed and still counts as a live path. "Never leave no live path" is checked at creation and again in the conflict
+  computation (`kept_is_last_live` blocks an operation and with it the approval). A near cluster needs an explicit member to keep
+  (different files are not interchangeable); a visual cluster belongs to Immich. The decision is stored by content (`dedup_reviews`,
+  key: the blob, or the sha256 of the sorted BLAKE3s) and survives rebuilds.
+- **Why.** The failure to avoid at all costs is a cluster left with no copy.
+
+### D161. Plan visibility follows the operation's source (D150 applied)
+
+- **Choices.** There is no "plan permission" that exposes a plan as a whole: an operation exists for a reader if they can browse its
+  source folder, may be edited with `plan` on it, approved with `approve` on it. Summaries count only what the reader sees; the
+  skip counts and the waiting themes, which describe the whole scope, only go to someone who sees the whole scope. A conflict naming
+  another operation or an existing path the reader cannot see omits it. Each `Store` method takes the caller's scope except the
+  system sweeps (guarded by a test). This follows the provisional defaults of D150 (household-owned plans, per-operation
+  attribution, the partner does not see hidden subtrees).
+- **Residual.** Operation targets come from the layout or from what a person typed: a target that names a hidden folder is shown to
+  whoever sees the operation.
