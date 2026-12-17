@@ -8,6 +8,7 @@ export type Source = components['schemas']['Source'];
 export type Session = components['schemas']['Session'];
 export type AuthConfig = components['schemas']['AuthConfig'];
 export type Space = components['schemas']['Space'];
+export type SpaceFolder = components['schemas']['SpaceFolder'];
 export type FilePath = components['schemas']['BlobPath'];
 export type SearchRequest = components['schemas']['SearchRequest'];
 export type SearchResponse = components['schemas']['SearchResponse'];

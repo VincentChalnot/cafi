@@ -89,7 +89,7 @@
 {#if space}
   <div class="inline">
     <h2>{space.name}</h2>
-    <a href={buildHash('search', { scope: id })}>Browse files</a>
+    <a href={buildHash('spaces', { browse: id })}>Browse files</a>
   </div>
   {#if editable}
     <form class="inline" onsubmit={rename}>
@@ -102,7 +102,11 @@
       {#each space.items ?? [] as item (item.id)}
         <li class="inline">
           <span class="badge">{item.kind}</span>
-          <span>{item.source}:/{item.path}</span>
+          {#if item.kind === 'folder'}
+            <a href={buildHash('tree', { source_id: item.source_id, path: item.path })}>{item.source}:/{item.path}</a>
+          {:else}
+            <span>{item.source}:/{item.path}</span>
+          {/if}
           {#if !item.active}<span class="badge review">Unavailable</span>{/if}
           <button disabled={busy} onclick={() => removeItem(item.id)}>Remove</button>
         </li>

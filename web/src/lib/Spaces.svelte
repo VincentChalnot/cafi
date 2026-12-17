@@ -4,8 +4,11 @@
   import { buildHash } from './query';
   import { app, messageOf } from './state.svelte';
   import SpaceEditor from './SpaceEditor.svelte';
+  import SpaceBrowser from './SpaceBrowser.svelte';
 
   const selected = $derived(app.route.params.get('id'));
+  const browse = $derived(app.route.params.get('browse'));
+  const browsed = $derived([...(app.spaces?.owned ?? []), ...(app.spaces?.received ?? [])].find((s) => s.id === browse));
   const owned = $derived(app.spaces?.owned ?? []);
   const received = $derived(app.spaces?.received ?? []);
   const ctrl = new AbortController();
@@ -59,7 +62,7 @@
       <ul class="plain">
         {#each received as space (space.id)}
           <li>
-            <a class="space-link" href={buildHash('search', { scope: space.id })}>
+            <a class="space-link" aria-current={browse === space.id ? 'page' : undefined} href={buildHash('spaces', { browse: space.id })}>
               <strong>{space.name}</strong> · {space.owner}
               <small>{space.access === 'metadata' ? 'Metadata only' : 'Content & downloads'} · read-only</small>
             </a>
@@ -70,7 +73,16 @@
       </ul>
     </aside>
     <div class="panel">
-      {#if selected}
+      {#if browse}
+        {#if browsed}
+          {#key `${browse}:${app.route.params.get('folder') ?? ''}`}
+            <SpaceBrowser space={browsed} folder={app.route.params.get('folder') ?? ''} />
+          {/key}
+          <p><a href={buildHash('search', { scope: browse })}>Search in this space</a></p>
+        {:else}
+          <p role="alert" class="error">This space is unavailable.</p>
+        {/if}
+      {:else if selected}
         {#if owned.some((s) => s.id === selected)}
           {#key selected}<SpaceEditor id={selected} />{/key}
         {:else}

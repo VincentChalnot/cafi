@@ -35,7 +35,8 @@ A space is a named, read-only collection an owner builds from their own sources:
 (including future files) or single files. Members are users, with **metadata** access (names, sizes,
 dates) or **content** access (also text search, previews, downloads). Only a session that is not
 narrowed (`can_manage_spaces`) creates, renames, shares or deletes; revoking takes effect on the next
-request. Members never see the parents of what was shared with them.
+request. Members never see the parents of what was shared with them: a space is browsed one level at a
+time (`GET /spaces/{id}/files`) under the space's own paths, rooted at the name of each shared folder.
 
 ## Search
 
@@ -46,5 +47,5 @@ them: a metadata-only hit shows no snippet, preview or download whatever the res
 snippets are plain text with only the matched terms highlighted.
 
 Previews and originals are fetched with the credential and never stored in the browser's HTTP cache
-(`cache: 'no-store'`), shown from object URLs revoked when the view goes away. Before a download the
+(`cache: 'no-store'`), shown from object URLs revoked when the view goes away. The Download button appears only when the server advertises `download`. Before a download the
 app asks `GET /files/{file_id}/availability`; an offline original gives a message instead of a wait.
