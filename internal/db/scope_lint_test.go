@@ -16,10 +16,13 @@ import (
 // test until it is put in one of the two lists: that is the point.
 
 var scopedMethods = []string{
+	"AddSpaceFile",
+	"AddSpaceFolder",
+	"FileFor",
+	"OwnFile",
+	"SourceCodesByID",
 	"SetProjectState",
-	"PaperlessVerdicts",
-	"PaperlessSettled",
-	"PaperlessPaths",
+	"VisibleDependencyUses",
 	"ProjectCatalogueStats",
 	"UndoDecision",
 	"UndoBatch",
@@ -55,10 +58,21 @@ var scopedMethods = []string{
 }
 
 // scopedByFilter take their scope inside a filter struct.
-var scopedByFilter = []string{"ListProjects", "PaperlessCandidates"}
+var scopedByFilter = []string{"ListProjects"}
 
 var unscopedMethods = map[string]string{
 	"RebuildFoldersWithHook":       "system pipeline: publish folder statistics and notify rescan workers",
+	"BrowseSpace":                  "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"CreateSpace":                  "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"DeleteSpace":                  "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"GetSpace":                     "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"ListSpaces":                   "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"OwnedSpace":                   "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"RemoveSpaceItem":              "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"RemoveSpaceMember":            "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"RenameSpace":                  "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"SearchShared":                 "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
+	"SetSpaceMember":               "spaces: the caller's id is bound in SQL to the owner or the membership (space_access, space_files); a space or a file that is not theirs does not exist for them",
 	"TidyNodes":                    "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"TidyTaxonomy":                 "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"ImmichFolders":                "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
@@ -200,9 +214,6 @@ var unscopedMethods = map[string]string{
 	"SetWebTokenNarrow":            "accounts, identities, sessions and web tokens (who a caller is, not what they see)",
 	"EnqueuePreview":               "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"PreviewCandidates":            "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
-	"PaperlessDecisions":           "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
-	"Excerpts":                     "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
-	"SetCategoryPaperless":         "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
 	"ProjectStatesOf":              "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
 	"ArchivedProjects":             "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SkippedNoProcessor":           "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
@@ -288,8 +299,5 @@ func TestDataFunctionsTakeAScope(t *testing.T) {
 	// ListProjects takes its scope in the filter.
 	if f, ok := reflect.TypeOf(ProjectFilter{}).FieldByName("Scope"); !ok || f.Type != scopeType {
 		t.Error("ProjectFilter must carry the caller's Scope")
-	}
-	if f, ok := reflect.TypeOf(PaperlessFilter{}).FieldByName("Scope"); !ok || f.Type != scopeType {
-		t.Error("PaperlessFilter must carry the caller's Scope")
 	}
 }
