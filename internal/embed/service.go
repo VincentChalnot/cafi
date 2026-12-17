@@ -173,14 +173,14 @@ type item struct {
 // It returns the number of blobs claimed (0: nothing to do). A transient error
 // (the service is down) releases the rows without counting an attempt.
 func (s *Service) Step(ctx context.Context) (int, error) {
-	ids, err := s.DB.ClaimEmbedBatch(ctx, s.instance, s.Model.ID, s.cfg.BatchSize)
-	if err != nil || len(ids) == 0 {
+	claims, err := s.DB.ClaimEmbedBatch(ctx, s.instance, s.Model.ID, s.cfg.BatchSize)
+	if err != nil || len(claims) == 0 {
 		return 0, err
 	}
 	bg := context.WithoutCancel(ctx)
-	blocks, err := s.DB.BlocksToEmbed(ctx, ids, s.cfg.Supersede)
+	blocks, err := s.DB.BlocksToEmbed(ctx, db.EmbedBlobIDs(claims), s.cfg.Supersede)
 	if err != nil {
-		_ = s.DB.ReleaseEmbed(bg, ids, 0)
+		_ = s.DB.ReleaseEmbed(bg, claims, 0)
 		return 0, err
 	}
 	perBlob := map[int]int{}
@@ -208,12 +208,13 @@ func (s *Service) Step(ctx context.Context) (int, error) {
 		vecs, failed, err := s.embedIsolating(ctx, texts)
 		if err != nil {
 			// Not the blobs' fault: give them back, to be tried later.
-			_ = s.DB.ReleaseEmbed(bg, ids, time.Duration(s.cfg.PollInterval)/4)
 			var dim *DimensionError
 			if errors.As(err, &dim) {
-				for _, id := range ids {
-					_ = s.DB.HardFailEmbed(bg, id, err.Error())
+				for _, c := range claims {
+					_ = s.DB.HardFailEmbed(bg, c, err.Error())
 				}
+			} else {
+				_ = s.DB.ReleaseEmbed(bg, claims, time.Duration(s.cfg.PollInterval)/4)
 			}
 			return 0, err
 		}
@@ -232,20 +233,27 @@ func (s *Service) Step(ctx context.Context) (int, error) {
 			byBlob[it.blob] = append(byBlob[it.blob], db.ChunkVector{ContentID: it.contentID, Chunk: it.chunk, Start: it.span.Start, End: it.span.End, Vec: vectors[i]})
 		}
 	}
-	for _, id := range ids {
-		if why, ok := bad[id]; ok {
-			s.Log.Warn("a blob cannot be embedded", "blob", id, "why", why)
-			_ = s.DB.HardFailEmbed(bg, id, why)
+	for _, c := range claims {
+		if why, ok := bad[c.BlobID]; ok {
+			s.Log.Warn("a blob cannot be embedded", "blob", c.BlobID, "why", why)
+			if err := s.DB.HardFailEmbed(bg, c, why); err != nil {
+				s.Log.Warn("recording an embedding failure", "blob", c.BlobID, "error", err)
+			}
 			continue
 		}
-		if err := s.DB.StoreEmbeddings(bg, id, s.Model.ID, byBlob[id]); err != nil {
-			s.Log.Warn("storing embeddings", "blob", id, "error", err)
-			if _, ferr := s.DB.FailEmbed(bg, id, time.Minute, s.cfg.MaxAttempts, err.Error()); ferr != nil {
-				s.Log.Warn("recording an embedding failure", "blob", id, "error", ferr)
+		err := s.DB.StoreEmbeddings(bg, c, s.Model.ID, byBlob[c.BlobID])
+		switch {
+		case err == nil:
+		case errors.Is(err, db.ErrLostEmbedClaim):
+			s.Log.Info("the content changed while embedding: the vectors are not stored, the blob is embedded again", "blob", c.BlobID)
+		default:
+			s.Log.Warn("storing embeddings", "blob", c.BlobID, "error", err)
+			if _, ferr := s.DB.FailEmbed(bg, c, time.Minute, s.cfg.MaxAttempts, err.Error()); ferr != nil && !errors.Is(ferr, db.ErrLostEmbedClaim) {
+				s.Log.Warn("recording an embedding failure", "blob", c.BlobID, "error", ferr)
 			}
 		}
 	}
-	return len(ids), nil
+	return len(claims), nil
 }
 
 // embedIsolating embeds a batch; when the service rejects it as a whole (one

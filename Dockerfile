@@ -64,6 +64,11 @@ COPY --from=build-server /out/cafi-server /usr/local/bin/cafi-server
 # CAFI_PROCESSORS_FILE at it. Content indexation stays off while that variable is
 # unset. The tools it names come from the deployment image (images/toolchain).
 COPY config/processors.toml /usr/share/cafi/processors.toml
+# Numeric identity leaves downstream toolchain images free to create a named
+# account. Mounted writable directories must provide the same permissions.
+RUN install -d -o 10001 -g 10001 -m 0700 /var/lib/cafi /home/cafi
+ENV HOME=/home/cafi
+USER 10001:10001
 EXPOSE 50051 8080
 ENTRYPOINT ["cafi-server"]
 CMD ["serve"]

@@ -55,14 +55,14 @@ func TestUploadCommitAndDiscard(t *testing.T) {
 	if u.Written() != int64(len(data)) || u.Sum() != sum(data) || s.Used() != int64(len(data)) {
 		t.Fatalf("written %d sum %s used %d", u.Written(), u.Sum(), s.Used())
 	}
-	if _, ok := s.Path(sum(data)); ok {
+	if _, ok := s.Path("req-1"); ok {
 		t.Fatal("visible before commit")
 	}
 	if err := u.Commit(sum(data)); err != nil {
 		t.Fatal(err)
 	}
-	p, ok := s.Path(sum(data))
-	if !ok || filepath.Base(p) != sum(data) {
+	p, ok := s.Path("req-1")
+	if !ok {
 		t.Fatalf("path %q %v", p, ok)
 	}
 	if got, _ := os.ReadFile(p); string(got) != string(data) {
@@ -71,9 +71,9 @@ func TestUploadCommitAndDiscard(t *testing.T) {
 	if es := entries(t, s.Dir()); len(es) != 1 {
 		t.Errorf("directory: %v", es)
 	}
-	s.Discard(sum(data))
-	s.Discard(sum(data)) // idempotent
-	if _, ok := s.Path(sum(data)); ok || s.Used() != 0 || len(entries(t, s.Dir())) != 0 {
+	s.Discard("req-1")
+	s.Discard("req-1") // idempotent
+	if _, ok := s.Path("req-1"); ok || s.Used() != 0 || len(entries(t, s.Dir())) != 0 {
 		t.Errorf("not discarded: used %d %v", s.Used(), entries(t, s.Dir()))
 	}
 }

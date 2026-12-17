@@ -2188,8 +2188,8 @@ record the design of the three specs; nothing is implemented by them.
   a denial is an audit row (`preview_denied`, same prefix). A serve is not an audit row: a gallery of cards would write thousands a minute.
 - **Residual.** (1) The spec's "queued" answer (a pull of a remote file at low priority) is not implemented: a file the server cannot read is
   `not_local`. (2) A link is signed for the user, not for a narrowed web token: a token narrowed to a subtree gets links that the user's whole
-  grants would allow, for five minutes. (3) Between the verification of a local file and the moment the tool reads it, the file can change;
-  the preview would then show the new content for that one rendition (cached under the old hash). (4) Videos are read by the tool from the
+  grants would allow, for five minutes. (3) ~~Between the verification of a local file and the moment the tool reads it, the file can change~~ (closed by D203
+  in `processing-integrity.md`: the verified private snapshot is what is read). (4) Videos are read by the tool from the
   verified path; hashing a multi-gigabyte file costs a read of it on every cache miss.
 
 ### D166. Previews of remote files are made while the bytes are in staging, kept as artifacts

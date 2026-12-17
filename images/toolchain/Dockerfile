@@ -29,6 +29,6 @@ RUN apt-get update \
     && pip install --no-cache-dir --break-system-packages magika \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=pdf2md /out/pdf2md /usr/local/bin/pdf2md
-# The processors run as an unprivileged user (see docs/processors.md).
-RUN useradd --system --create-home --uid 10001 cafi
-USER cafi
+# The base image already runs as the numeric unprivileged user (see
+# docs/processors.md): go back to it instead of creating a second account.
+USER 10001:10001

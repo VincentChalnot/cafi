@@ -86,21 +86,31 @@ func embedCmd() *cobra.Command {
 			if model != "" && model != ec.Model {
 				return fmt.Errorf("--model %q is not the configured model %q: a model change is a configuration change (new model, same dimension rules); edit CAFI_AI_FILE", model, ec.Model)
 			}
-			svc, err := embed.New(ctx, database, embed.NewClient(ec, aiconfig.APIKey()), newLogger(cfg.LogLevel))
-			if err != nil {
-				return err
-			}
 			out := cmd.OutOrStdout()
 			if dryRun {
-				var n int64
-				err := database.Pool.QueryRow(ctx, `
-					SELECT count(*) FROM blobs b WHERE EXISTS (SELECT 1 FROM blob_content c WHERE c.blob_id = b.id)
-					   AND NOT EXISTS (SELECT 1 FROM embed_queue q WHERE q.blob_id = b.id AND q.model_id = $1 AND q.status = 'done')`, svc.Model.ID).Scan(&n)
+				// Read-only: neither the model nor the queue may change, whatever the
+				// server is running.
+				id := 0 // a model that is not recorded yet has no queue rows
+				m, err := database.FindModel(ctx, ec.Model)
 				if err != nil {
 					return err
 				}
-				_, _ = fmt.Fprintf(out, "%d blob(s) would be embedded with %s (%d dimensions)\n", n, svc.Model.Code, svc.Model.Dimension)
+				if m != nil {
+					if m.Dimension != ec.Dimension {
+						return fmt.Errorf("model %q was recorded with %d dimensions, the configuration says %d: a model's dimension cannot change, give the new configuration a new model code", m.Code, m.Dimension, ec.Dimension)
+					}
+					id = m.ID
+				}
+				n, err := database.CountEmbeddingCandidates(ctx, id, limit)
+				if err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(out, "%d blob(s) would be embedded with %s (%d dimensions)\n", n, ec.Model, ec.Dimension)
 				return nil
+			}
+			svc, err := embed.New(ctx, database, embed.NewClient(ec, aiconfig.APIKey()), newLogger(cfg.LogLevel))
+			if err != nil {
+				return err
 			}
 			n, err := database.EnqueueEmbeddings(ctx, svc.Model.ID, limit)
 			if err != nil {

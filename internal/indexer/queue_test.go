@@ -249,7 +249,7 @@ func TestLeasesSurviveRestartsAndPoisonedBlobsFail(t *testing.T) {
 	b2 := e2.index(e2.write("b.txt", "renewed\n"))
 	c := func() *db.Claim { c, _ := e2.d.ClaimLocal(ctx, "w", e2.svc.Policy()); return c }()
 	_, _ = e2.d.Pool.Exec(ctx, `UPDATE index_queue SET locked_at = now() - interval '1 hour' WHERE blob_id = $1`, b2)
-	if err := e2.d.Touch(ctx, c.BlobID, "w"); err != nil {
+	if err := e2.d.Touch(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if n, _ := e2.d.ReclaimStale(ctx, time.Minute, 3); n != 0 {

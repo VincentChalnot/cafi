@@ -10,8 +10,8 @@ import (
 
 	"github.com/VincentChalnot/cafi/internal/classify"
 	"github.com/VincentChalnot/cafi/internal/db"
-	"github.com/VincentChalnot/cafi/internal/indexer"
 	"github.com/VincentChalnot/cafi/internal/llm"
+	"github.com/VincentChalnot/cafi/internal/staging"
 )
 
 // Judge classifies a document in the context of its folder: classify.Service.
@@ -158,18 +158,16 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 	}
 
 	for i, ref := range refs {
-		var path string
-		var err error
-		if root, ok := opt.Roots[ref.SourceCode]; ok {
-			// A size and an mtime of -1 never match: the hash is always checked.
-			path, err = indexer.AcquireLocal(root, ref.Folder, ref.Filename, -1, -1, ref.Blake3)
-		} else {
-			path, err = indexer.AcquireLocal(ref.SourcePath, ref.Folder, ref.Filename, ref.Size, ref.Mtime, ref.Blake3)
+		root := ref.SourcePath
+		if override, ok := opt.Roots[ref.SourceCode]; ok {
+			root = override
 		}
-		var folder *db.Folder
-		if err == nil {
-			folder, err = opt.DB.FolderOf(ctx, ref.SourceID, ref.Folder)
+		folder, err := opt.DB.FolderOf(ctx, ref.SourceID, ref.Folder)
+		if err != nil {
+			rep.Unavailable++
+			continue
 		}
+		snap, err := staging.SnapshotLocal(ctx, "", root, ref.Folder, ref.Filename, ref.Size, ref.Blake3, 2<<30)
 		if err != nil {
 			rep.Unavailable++
 			continue
@@ -184,10 +182,11 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 			}
 			m.rep.Attempted++
 			t0 := time.Now()
-			text, err := m.ex.Extract(ctx, path)
+			text, err := m.ex.Extract(ctx, snap.Path)
 			elapsed := time.Since(t0)
 			if err != nil {
 				if ctx.Err() != nil {
+					_ = snap.Close()
 					return nil, ctx.Err()
 				}
 				m.rep.Failed++
@@ -214,9 +213,11 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 			}
 			if err != nil {
 				if ctx.Err() != nil {
+					_ = snap.Close()
 					return nil, ctx.Err()
 				}
 				if llm.Unavailable(err) {
+					_ = snap.Close()
 					return nil, fmt.Errorf("the model endpoint is unavailable (use --wait to wait for it): %w", err)
 				}
 				m.rep.JudgeErrs++
@@ -230,6 +231,9 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 				m.rep.ToReview++
 			}
 			m.results[i] = verdictOrNone{v, true}
+		}
+		if err := snap.Close(); err != nil {
+			return nil, err
 		}
 		say(fmt.Sprintf("%d/%d PDFs", i+1, len(refs)))
 	}

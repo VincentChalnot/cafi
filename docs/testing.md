@@ -188,7 +188,15 @@ cancellation.
   extensions, and the resource limits through the sandbox helper (the test binary
   re-executes itself: `TestMain` calls `RunSandboxChild`).
 - `internal/staging`: upload/commit/discard accounting, bytes never staged under
-  the wrong hash, startup purge, the cap and blocking.
+  the wrong hash, startup purge, the cap and blocking; local snapshots
+  (`local_test.go`: a same-size, same-mtime replacement is refused, a later swap
+  of the path does not change what is read, links and the quota).
+- `internal/db/claims_test.go` (PostgreSQL): a stale worker cannot write or settle
+  a newer claim; a forbidden local copy does not strand the remote one; a preview
+  request keeps the extraction failure of a failed row. `internal/embed/claims_test.go`:
+  a stale embedding worker (success, failure, release) cannot overwrite the newer
+  claim's vectors; `--dry-run` and `--limit` share one bounded candidate set and
+  change nothing. Rationale: `docs/processing-integrity.md`.
 - `internal/indexer` (PostgreSQL): the local pipeline end to end; priorities;
   a changed file never indexed under the wrong hash; symlinks out of the source;
   an unmounted source; contained failing processors; the content policy and its

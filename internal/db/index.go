@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -77,6 +78,8 @@ func (p ContentPolicy) pathCond(a *sqlArgs, fresh bool) string {
 
 // Claim is a queue row a worker (or a sync session) has leased.
 type Claim struct {
+	ClaimID  string
+	StageID  string
 	BlobID   int
 	Blake3   string
 	Mime     string
@@ -96,13 +99,13 @@ type Claim struct {
 }
 
 const claimReturning = `
-	RETURNING q.blob_id, q.attempts, q.priority, q.preview_only, b.blake3, coalesce(b.mime_type, ''), b.size,
+	RETURNING q.claim_id, coalesce(c.stage_id, ''), q.blob_id, q.attempts, q.priority, q.preview_only, b.blake3, coalesce(b.mime_type, ''), b.size,
 	          coalesce(c.source_id, 0), coalesce(c.code, ''), coalesce(c.strategy, 0), coalesce(c.spath, ''),
 	          coalesce(c.folder, ''), coalesce(c.filename, ''), coalesce(c.mtime, 0)`
 
 func scanClaim(row pgx.Row) (*Claim, error) {
 	var c Claim
-	err := row.Scan(&c.BlobID, &c.Attempts, &c.Priority, &c.PreviewOnly, &c.Blake3, &c.Mime, &c.Size,
+	err := row.Scan(&c.ClaimID, &c.StageID, &c.BlobID, &c.Attempts, &c.Priority, &c.PreviewOnly, &c.Blake3, &c.Mime, &c.Size,
 		&c.SourceID, &c.SourceCode, &c.Strategy, &c.SourcePath, &c.Folder, &c.Filename, &c.Mtime)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -119,7 +122,7 @@ func (d *DB) claim(ctx context.Context, a *sqlArgs, qCond, pathCond, newStatus, 
 	status, inst := a.add(newStatus), a.add(instance)
 	sql := fmt.Sprintf(`
 		WITH c AS (
-		  SELECT q.blob_id, p.source_id, p.code, p.strategy, p.spath, p.folder, p.filename, p.mtime
+		  SELECT q.blob_id, q.claim_id AS stage_id, p.source_id, p.code, p.strategy, p.spath, p.folder, p.filename, p.mtime
 		    FROM index_queue q
 		    JOIN blobs b ON b.id = q.blob_id
 		    JOIN LATERAL (
@@ -131,9 +134,9 @@ func (d *DB) claim(ctx context.Context, a *sqlArgs, qCond, pathCond, newStatus, 
 		   ORDER BY q.priority, b.size, q.created_at
 		     FOR UPDATE OF q SKIP LOCKED
 		   LIMIT 1)
-		UPDATE index_queue q SET status = %s, locked_by = %s, locked_at = now(), updated_at = now()
+		UPDATE index_queue q SET status = %s, locked_by = %s, claim_id = %s, locked_at = now(), updated_at = now()
 		  FROM c JOIN blobs b ON b.id = c.blob_id
-		 WHERE q.blob_id = c.blob_id %s`, pathCond, qCond, status, inst, claimReturning)
+		 WHERE q.blob_id = c.blob_id %s`, pathCond, qCond, status, inst, a.add(rand.Text()), claimReturning)
 	return scanClaim(d.Pool.QueryRow(ctx, sql, a.vals...))
 }
 
@@ -147,14 +150,14 @@ func (d *DB) ClaimLocal(ctx context.Context, instance string, pol ContentPolicy)
 
 // ClaimPull leases a blob to pull from one of the given remote sources, for a
 // sync session: pending or awaiting a source, not larger than maxSize, and with
-// no local path (a local copy is read from disk, not pulled).
+// no eligible local path (a usable local copy is read from disk, not pulled).
 func (d *DB) ClaimPull(ctx context.Context, instance string, sourceIDs []int, pol ContentPolicy, maxSize int64) (*Claim, error) {
 	var a sqlArgs
 	ids := a.add(sourceIDs)
 	pathCond := "s.strategy = 2 AND fp.source_id = ANY(" + ids + ") AND " + pol.pathCond(&a, true)
 	qCond := fmt.Sprintf(`q.status IN ('pending', 'awaiting_source') AND q.available_after <= now() AND b.size <= %s
-		AND NOT EXISTS (SELECT 1 FROM file_paths fl JOIN sources sl ON sl.id = fl.source_id
-		                 WHERE fl.blob_id = q.blob_id AND fl.deleted_at IS NULL AND sl.strategy = 1 AND sl.path IS NOT NULL)`, a.add(maxSize))
+		AND NOT EXISTS (SELECT 1 FROM file_paths fp JOIN sources s ON s.id = fp.source_id
+		                 WHERE fp.blob_id = q.blob_id AND s.strategy = 1 AND s.path IS NOT NULL AND %s)`, a.add(maxSize), pol.pathCond(&a, true))
 	return d.claim(ctx, &a, qCond, pathCond, QueueStaging, instance)
 }
 
@@ -162,7 +165,7 @@ func (d *DB) ClaimPull(ctx context.Context, instance string, sourceIDs []int, po
 func (d *DB) ClaimStaged(ctx context.Context, instance string) (*Claim, error) {
 	sql := `
 		WITH c AS (
-		  SELECT q.blob_id, p.source_id, p.code, p.strategy, p.spath, p.folder, p.filename, p.mtime
+		  SELECT q.blob_id, q.claim_id AS stage_id, p.source_id, p.code, p.strategy, p.spath, p.folder, p.filename, p.mtime
 		    FROM index_queue q
 		    LEFT JOIN LATERAL (
 		      SELECT fp.source_id, s.code, s.strategy, s.path AS spath, fp.folder, fp.filename, fp.mtime
@@ -173,10 +176,10 @@ func (d *DB) ClaimStaged(ctx context.Context, instance string) (*Claim, error) {
 		   ORDER BY q.priority, q.created_at
 		     FOR UPDATE OF q SKIP LOCKED
 		   LIMIT 1)
-		UPDATE index_queue q SET status = 'processing', locked_by = $1, locked_at = now(), updated_at = now()
+		UPDATE index_queue q SET status = 'processing', locked_by = $1, claim_id = $2, locked_at = now(), updated_at = now()
 		  FROM c JOIN blobs b ON b.id = c.blob_id
 		 WHERE q.blob_id = c.blob_id ` + claimReturning
-	return scanClaim(d.Pool.QueryRow(ctx, sql, instance))
+	return scanClaim(d.Pool.QueryRow(ctx, sql, instance, rand.Text()))
 }
 
 // FilenameOf returns the file name of any live path of the blob ("" if none).
@@ -189,56 +192,55 @@ func (d *DB) FilenameOf(ctx context.Context, blobID int) (string, error) {
 	return name, err
 }
 
-// SetStatus moves a row to a status, releasing its lease.
-func (d *DB) setStatus(ctx context.Context, blobID int, status, msg string) error {
-	_, err := d.Pool.Exec(ctx, `
-		UPDATE index_queue SET status = $2, last_error = nullif($3, ''), locked_by = NULL, locked_at = NULL, updated_at = now(),
-		       preview_only = preview_only AND $2 NOT IN ('done', 'failed', 'skipped')
-		 WHERE blob_id = $1`, blobID, status, msg)
+// ErrLostClaim means a competing claim or reset invalidated this worker.
+var ErrLostClaim = errors.New("worker no longer owns this claim")
+
+func (d *DB) settleClaim(ctx context.Context, c *Claim, change string, args ...any) error {
+	tag, err := d.Pool.Exec(ctx, `UPDATE index_queue SET locked_by = NULL, locked_at = NULL, updated_at = now(), `+change+`
+	 WHERE blob_id = $1 AND claim_id = $2 AND status IN ('processing','staging')`, append([]any{c.BlobID, c.ClaimID}, args...)...)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrLostClaim
+	}
 	return err
 }
 
-// MarkStaged records that the bytes of a pulled blob are staged and verified.
-func (d *DB) MarkStaged(ctx context.Context, blobID int) error {
-	_, err := d.Pool.Exec(ctx, `
-		UPDATE index_queue SET status = 'staged', locked_by = NULL, locked_at = now(), last_error = NULL, updated_at = now()
-		 WHERE blob_id = $1`, blobID)
-	return err
+// MarkStaged preserves the upload key for the next processing claim.
+func (d *DB) MarkStaged(ctx context.Context, c *Claim) error {
+	return d.settleClaim(ctx, c, `status = 'staged', last_error = NULL`)
 }
 
-// MarkDone ends a row successfully.
-func (d *DB) MarkDone(ctx context.Context, blobID int) error {
-	return d.setStatus(ctx, blobID, QueueDone, "")
+func (d *DB) MarkDone(ctx context.Context, c *Claim) error {
+	return d.settleClaim(ctx, c, `status='done',last_error = NULL,preview_only=false`)
 }
 
-// MarkSkipped ends a row without running anything.
-func (d *DB) MarkSkipped(ctx context.Context, blobID int, reason string) error {
-	_, err := d.Pool.Exec(ctx, `
-		UPDATE index_queue SET status = 'skipped', reason = $2, preview_only = false, locked_by = NULL, locked_at = NULL, updated_at = now()
-		 WHERE blob_id = $1`, blobID, reason)
-	return err
+func (d *DB) MarkSkipped(ctx context.Context, c *Claim, reason string) error {
+	return d.settleClaim(ctx, c, `status='skipped',reason=$3,preview_only=false`, reason)
 }
 
-// MarkFailed ends a row for good: the error is in last_error and errors.
-func (d *DB) MarkFailed(ctx context.Context, blobID int, msg string) error {
-	return d.setStatus(ctx, blobID, QueueFailed, msg)
+func (d *DB) MarkFailed(ctx context.Context, c *Claim, msg string) error {
+	return d.settleClaim(ctx, c, `status='failed',last_error=$3,preview_only=false`, msg)
 }
 
-// Retry puts a row back to pending after a delay, or fails it once it has
-// used its attempts.
-func (d *DB) Retry(ctx context.Context, blobID int, delay time.Duration, maxAttempts int, msg string) (failed bool, err error) {
+// Retry puts a row back to pending after a delay, or fails it once it has used its attempts.
+func (d *DB) Retry(ctx context.Context, c *Claim, delay time.Duration, maxAttempts int, msg string) (bool, error) {
 	var status string
-	err = d.Pool.QueryRow(ctx, `
-		UPDATE index_queue SET attempts = attempts + 1, last_error = $3, locked_by = NULL, locked_at = NULL, updated_at = now(),
-		       available_after = now() + make_interval(secs => $2),
-		       status = CASE WHEN attempts + 1 >= $4 THEN 'failed' ELSE 'pending' END
-		 WHERE blob_id = $1 RETURNING status`, blobID, delay.Seconds(), msg, maxAttempts).Scan(&status)
+	err := d.Pool.QueryRow(ctx, `UPDATE index_queue SET attempts = attempts + 1, last_error = $3, locked_by = NULL, locked_at = NULL, updated_at = now(),
+		available_after = now() + make_interval(secs => $2),
+		status = CASE WHEN attempts + 1 >= $4 THEN 'failed' ELSE 'pending' END
+		WHERE blob_id = $1 AND claim_id = $5 AND status IN ('processing','staging') RETURNING status`, c.BlobID, delay.Seconds(), msg, maxAttempts, c.ClaimID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrLostClaim
+	}
 	return status == QueueFailed, err
 }
 
-// AwaitSource parks a row until a client holding the blob connects again.
-func (d *DB) AwaitSource(ctx context.Context, blobID int, msg string) error {
-	return d.setStatus(ctx, blobID, QueueAwaitingSource, msg)
+func (d *DB) AwaitSource(ctx context.Context, c *Claim, msg string) error {
+	return d.settleClaim(ctx, c, `status='awaiting_source', last_error=$3`, msg)
+}
+
+// DeferClaim yields capacity to another worker without charging a retry.
+func (d *DB) DeferClaim(ctx context.Context, c *Claim, delay time.Duration) error {
+	return d.settleClaim(ctx, c, `status='pending',available_after=now()+make_interval(secs => $3)`, delay.Seconds())
 }
 
 // WakeAwaiting makes the rows awaiting a source pending again, for the blobs
@@ -252,8 +254,11 @@ func (d *DB) WakeAwaiting(ctx context.Context, sourceIDs []int) (int64, error) {
 }
 
 // Touch renews a lease.
-func (d *DB) Touch(ctx context.Context, blobID int, instance string) error {
-	_, err := d.Pool.Exec(ctx, `UPDATE index_queue SET locked_at = now() WHERE blob_id = $1 AND locked_by = $2`, blobID, instance)
+func (d *DB) Touch(ctx context.Context, c *Claim) error {
+	tag, err := d.Pool.Exec(ctx, `UPDATE index_queue SET locked_at = now() WHERE blob_id = $1 AND claim_id = $2 AND status IN ('processing','staging')`, c.BlobID, c.ClaimID)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrLostClaim
+	}
 	return err
 }
 
@@ -328,6 +333,8 @@ func (d *DB) EnqueuePreview(ctx context.Context, blobID int) error {
 	_, err := d.Pool.Exec(ctx, `
 		INSERT INTO index_queue (blob_id, status, priority, preview_only) VALUES ($1, 'pending', 20, true)
 		ON CONFLICT (blob_id) DO UPDATE SET status = 'pending', preview_only = true, priority = least(index_queue.priority, 20),
+		       extraction_attempts = CASE WHEN index_queue.status='failed' THEN index_queue.attempts END,
+		       extraction_error = CASE WHEN index_queue.status='failed' THEN index_queue.last_error END,
 		       attempts = 0, reason = NULL, last_error = NULL, available_after = now(), locked_by = NULL, locked_at = NULL, updated_at = now()
 		 WHERE index_queue.status IN ('done', 'skipped', 'failed')`, blobID)
 	return err
@@ -460,14 +467,35 @@ type ProcessorResult struct {
 	Metadata   []MetaValue
 }
 
-// StoreResult replaces, in one transaction, the content and metadata a
-// processor produced for a blob and records the run.
+// StoreResult records externally supplied results (e.g. client probes).
 func (d *DB) StoreResult(ctx context.Context, blobID int, r ProcessorResult) error {
+	return d.storeResult(ctx, blobID, "", r)
+}
+
+// StoreClaimResult checks the specific worker lease before any derived writes.
+func (d *DB) StoreClaimResult(ctx context.Context, c *Claim, r ProcessorResult) error {
+	if c.ClaimID == "" {
+		return ErrLostClaim
+	}
+	return d.storeResult(ctx, c.BlobID, c.ClaimID, r)
+}
+
+func (d *DB) storeResult(ctx context.Context, blobID int, claimID string, r ProcessorResult) error {
 	tx, err := d.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if claimID != "" {
+		var owned bool
+		err := tx.QueryRow(ctx, `SELECT true FROM index_queue WHERE blob_id=$1 AND claim_id=$2 AND status='processing' FOR UPDATE`, blobID, claimID).Scan(&owned)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrLostClaim
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM blob_content WHERE blob_id = $1 AND processor_code = $2`, blobID, r.Code); err != nil {
 		return err
 	}
@@ -503,7 +531,7 @@ func (d *DB) StoreResult(ctx context.Context, blobID int, r ProcessorResult) err
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO embed_queue (blob_id, model_id) SELECT $1, id FROM embedding_models WHERE active
 			ON CONFLICT (blob_id) DO UPDATE SET model_id = EXCLUDED.model_id, status = 'pending', attempts = 0,
-			       available_after = now(), locked_by = NULL, locked_at = NULL, last_error = NULL, updated_at = now()`, blobID); err != nil {
+			       available_after = now(), locked_by = NULL, claim_id = NULL, locked_at = NULL, last_error = NULL, updated_at = now()`, blobID); err != nil {
 			return err
 		}
 	}
@@ -519,12 +547,16 @@ func (d *DB) StoreResult(ctx context.Context, blobID int, r ProcessorResult) err
 }
 
 // RecordError appends to the errors table.
-func (d *DB) RecordError(ctx context.Context, blobID int, processor string, step int, msg string) error {
+func (d *DB) RecordError(ctx context.Context, c *Claim, processor string, step int, msg string) error {
 	if len(msg) > 8192 {
 		msg = msg[:8192]
 	}
-	_, err := d.Pool.Exec(ctx, `INSERT INTO errors (blob_id, processor, step, message) VALUES ($1, nullif($2, ''), $3, $4)`,
-		blobID, processor, step, strings.ToValidUTF8(msg, ""))
+	tag, err := d.Pool.Exec(ctx, `INSERT INTO errors (blob_id, processor, step, message)
+		SELECT blob_id,nullif($2,''),$3,$4 FROM index_queue WHERE blob_id=$1 AND claim_id=$5 AND status IN ('processing','staging') FOR UPDATE`,
+		c.BlobID, processor, step, strings.ToValidUTF8(msg, ""), c.ClaimID)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrLostClaim
+	}
 	return err
 }
 
@@ -605,8 +637,8 @@ func (d *DB) Reindex(ctx context.Context, code, hash string, onlyStale, dryRun b
 
 // Release gives a row back to pending, untouched (no attempt counted): the
 // worker or session holding it was interrupted, not the blob at fault.
-func (d *DB) Release(ctx context.Context, blobID int) error {
-	return d.setStatus(ctx, blobID, QueuePending, "")
+func (d *DB) Release(ctx context.Context, c *Claim) error {
+	return d.DeferClaim(ctx, c, 0)
 }
 
 // WakeLocalAwaiting makes pending again the rows awaiting a source whose
@@ -623,12 +655,16 @@ func (d *DB) WakeLocalAwaiting(ctx context.Context, olderThan time.Duration) (in
 
 // RecordRun records that a processor ran (or was skipped, or failed) without
 // touching what it stored before.
-func (d *DB) RecordRun(ctx context.Context, blobID int, code, hash, status string, dur time.Duration) error {
-	_, err := d.Pool.Exec(ctx, `
-		INSERT INTO processor_runs (blob_id, processor_code, config_hash, status, duration_ms) VALUES ($1, $2, $3, $4, $5)
+func (d *DB) RecordRun(ctx context.Context, c *Claim, code, hash, status string, dur time.Duration) error {
+	tag, err := d.Pool.Exec(ctx, `
+		INSERT INTO processor_runs (blob_id, processor_code, config_hash, status, duration_ms)
+		SELECT blob_id,$2,$3,$4,$5 FROM index_queue WHERE blob_id=$1 AND claim_id=$6 AND status='processing' FOR UPDATE
 		ON CONFLICT (blob_id, processor_code) DO UPDATE
 		SET config_hash = EXCLUDED.config_hash, status = EXCLUDED.status, duration_ms = EXCLUDED.duration_ms, ran_at = now()`,
-		blobID, code, hash, status, int(dur.Milliseconds()))
+		c.BlobID, code, hash, status, int(dur.Milliseconds()), c.ClaimID)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrLostClaim
+	}
 	return err
 }
 

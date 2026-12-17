@@ -29,7 +29,7 @@ var (
 	ErrHashMismatch = errors.New("content does not match the expected hash")
 )
 
-// Store holds staged blobs by BLAKE3.
+// Store holds verified blobs by unique upload key, never shared across leases.
 type Store interface {
 	// TryBegin reserves size bytes and opens an upload for a transfer, or
 	// returns ErrFull / ErrTooLarge without waiting.
@@ -38,9 +38,9 @@ type Store interface {
 	// Begin is TryBegin that waits for room (until ctx is done).
 	Begin(ctx context.Context, requestID string, size int64) (Upload, error)
 	// Path returns the staged file of a blob, if present.
-	Path(blake3 string) (string, bool)
+	Path(requestID string) (string, bool)
 	// Discard deletes a staged blob and frees its space. Idempotent.
-	Discard(blake3 string)
+	Discard(requestID string)
 	// Close releases the exclusive store lock after all users have stopped.
 	Close() error
 	// Used is the bytes staged or reserved.
@@ -69,7 +69,7 @@ type Transient struct {
 
 	mu       sync.Mutex
 	used     int64
-	staged   map[string]int64 // blake3 -> size
+	staged   map[string]int64 // upload key -> size
 	released chan struct{}    // closed and replaced when space is freed
 }
 
@@ -98,7 +98,7 @@ func (t *Transient) reserve(size int64) (ok bool, wait <-chan struct{}, err erro
 	if t.max > 0 && size > t.max {
 		return false, nil, ErrTooLarge
 	}
-	if t.max > 0 && t.used+size > t.max {
+	if t.max > 0 && size > t.max-t.used {
 		return false, t.released, nil
 	}
 	t.used += size
@@ -166,7 +166,7 @@ func (t *Transient) Path(hash string) (string, bool) {
 	return t.file(hash), true
 }
 
-func (t *Transient) file(hash string) string { return filepath.Join(t.dir, hash) }
+func (t *Transient) file(hash string) string { return filepath.Join(t.dir, hash+".blob") }
 
 // Discard implements Store.
 func (t *Transient) Discard(hash string) {
@@ -219,15 +219,15 @@ func (u *upload) Commit(hash string) error {
 		u.drop()
 		return ErrHashMismatch
 	}
-	if err := os.Rename(filepath.Join(u.t.dir, u.id+".part"), u.t.file(hash)); err != nil {
+	if err := os.Rename(filepath.Join(u.t.dir, u.id+".part"), u.t.file(u.id)); err != nil {
 		u.drop()
 		return err
 	}
 	u.t.mu.Lock()
-	if old, dup := u.t.staged[hash]; dup { // the same blob twice: keep one copy's accounting
+	if old, dup := u.t.staged[u.id]; dup { // the same blob twice: keep one copy's accounting
 		u.t.used -= old
 	}
-	u.t.staged[hash] = u.n
+	u.t.staged[u.id] = u.n
 	u.t.used += u.n - u.reserved // the reservation becomes the real size
 	u.t.wake()
 	u.t.mu.Unlock()

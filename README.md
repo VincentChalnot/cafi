@@ -201,7 +201,7 @@ tag is pushed (`.github/workflows/release-images.yml`):
 
 | Image | Target | Notes |
 |---|---|---|
-| `ghcr.io/vincentchalnot/cafi-server` | `cafi-server` | Pure-Go binary on Debian slim; `serve` by default. A **base image**: deployments extend it (`FROM cafi-server`) with their extraction toolchain. |
+| `ghcr.io/vincentchalnot/cafi-server` | `cafi-server` | Pure-Go binary on Debian slim; `serve` by default. A **base image**: deployments extend it (`FROM cafi-server`) with their extraction toolchain. Runs as the numeric user `10001:10001` (no named account; `USER root` to install packages, then back to `10001:10001`); mounted writable directories must belong to that id. Network isolation is the deployment's job ([docs/processors.md](docs/processors.md)). |
 | `ghcr.io/vincentchalnot/cafi-client` | `cafi-client` | CGO build (go-sqlite3) on Debian slim. State in the `/var/lib/cafi` volume (`CAFI_DB_URL`), optional blocklist at `CAFI_IGNORE_FILE` (default `/etc/cafi/ignore.txt`). Mount the scanned tree read-only at the path the source was registered with. |
 
 ```bash

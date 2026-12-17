@@ -24,6 +24,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/fixtures"
 	"github.com/VincentChalnot/cafi/internal/llm"
 	"github.com/VincentChalnot/cafi/internal/processors"
+	"github.com/VincentChalnot/cafi/internal/scanner"
 	"github.com/VincentChalnot/cafi/internal/testdb"
 )
 
@@ -126,12 +127,14 @@ func newStackOn(t *testing.T, local bool) *stack {
 // words is what a text-layer PDF of the fixtures says (the manifest's expected
 // words); a scan has no text layer, so a text extractor finds nothing in it.
 func (s *stack) words(path string) string {
-	rel, err := filepath.Rel(s.root, path)
+	hash, err := scanner.ComputeBLAKE3(path)
 	if err != nil {
-		return ""
+		s.t.Fatal(err)
 	}
-	if f := s.m.File(filepath.ToSlash(rel)); f != nil && f.PDF != nil && f.PDF.TextLayer {
-		return strings.Join(f.PDF.ExpectedWords, " ")
+	for _, f := range s.m.Files {
+		if f.Blake3 == hash && f.PDF != nil && f.PDF.TextLayer {
+			return strings.Join(f.PDF.ExpectedWords, " ")
+		}
 	}
 	return ""
 }

@@ -224,12 +224,16 @@ func TestRemoteBlobsArePulledVerifiedExtractedAndPurged(t *testing.T) {
 	if q.GetSourceCode() != "nas" || q.GetPathHint() != "Documents/a.txt" || q.GetSize() != uint64(len("Facture EDF de mars, 84 euros.\n")) || q.GetChunkSize() != 512<<10 || q.GetRequestId() == "" {
 		t.Errorf("request: %v", q)
 	}
-	// Verified and staged: the bytes wait for the workers under their hash.
+	// Verified bytes wait under the specific transfer's unique key.
 	for blob, hash := range map[int]string{a: ha, b: hb} {
 		if row := r.row(blob); row.Status != db.QueueStaged {
 			t.Errorf("blob %d: %+v", blob, row)
 		}
-		if p, ok := r.staging.Path(hash); !ok {
+		var key string
+		if err := r.d.Pool.QueryRow(context.Background(), `SELECT claim_id FROM index_queue WHERE blob_id=$1`, blob).Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := r.staging.Path(key); !ok {
 			t.Errorf("blob %d not staged", blob)
 		} else if data, _ := os.ReadFile(p); sum(data) != hash {
 			t.Errorf("staged bytes of blob %d do not hash to %s", blob, hash)
