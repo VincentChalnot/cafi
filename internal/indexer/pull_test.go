@@ -568,3 +568,36 @@ func TestRestartAfterACrashLeavesNothingBehind(t *testing.T) {
 	}
 	_ = hs
 }
+
+// The stall clock measures the client's silence, not the server's own backlog: when handling one
+// transfer is slow (a loaded database), the chunks of the others wait in the receive queue, and a
+// tick arriving at that moment must not cancel a transfer whose data is already here.
+func TestSlowServerHandlingIsNotTakenForAStalledClient(t *testing.T) {
+	cfg := strings.Replace(remoteConfig, `stall_timeout = "400ms"`, `stall_timeout = "150ms"`, 1)
+	r := newRemoteEnv(t, cfg)
+	a, _ := r.remoteFile("D", "a.txt", "first file\n")
+	b, _ := r.remoteFile("D", "b.txt", "second file, a little longer\n")
+	// Recording a staged blob takes 600 ms, four times the stall timeout.
+	for _, q := range []string{
+		`CREATE FUNCTION slow_stage() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $$`,
+		`CREATE TRIGGER slow_stage BEFORE UPDATE ON index_queue FOR EACH ROW WHEN (NEW.status = 'staged' AND OLD.status IS DISTINCT FROM 'staged') EXECUTE FUNCTION slow_stage()`,
+	} {
+		if _, err := r.d.Pool.Exec(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.drain(r.session()); err != nil {
+		t.Fatal(err)
+	}
+	r.client.mu.Lock()
+	cancels := len(r.client.cancels)
+	r.client.mu.Unlock()
+	if cancels != 0 {
+		t.Errorf("%d transfer(s) cancelled as stalled although the client had sent everything", cancels)
+	}
+	for _, blob := range []int{a, b} {
+		if row := r.row(blob); row.Status != db.QueueStaged {
+			t.Errorf("blob %d: %+v", blob, row)
+		}
+	}
+}
