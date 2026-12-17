@@ -99,7 +99,7 @@ func (d *DB) GetIndexStats(ctx context.Context, sc authz.Scope) (*IndexStats, er
 	}
 	var a sqlArgs
 	visible := `EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND ` +
-			sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder") + `)`
+		sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder") + `)`
 	if err := d.Pool.QueryRow(ctx,
 		`SELECT count(*), coalesce(sum(b.size), 0)::bigint FROM blobs b WHERE `+visible, a.vals...).Scan(&st.Blobs, &st.DedupBytes); err != nil {
 		return nil, err
@@ -140,11 +140,11 @@ func (d *DB) GetIndexStats(ctx context.Context, sc authz.Scope) (*IndexStats, er
 // BlobPath is one path of a blob.
 type BlobPath struct {
 	FileID, SpaceID, Owner, Access string
-	SourceID int
-	Source   string
-	Folder   string
-	Filename string
-	Mtime    int64
+	SourceID                       int
+	Source                         string
+	Folder                         string
+	Filename                       string
+	Mtime                          int64
 }
 
 // BlobDetail is everything known about one blob, as visible to a user.
@@ -211,11 +211,11 @@ func (d *DB) GetBlobDetail(ctx context.Context, sc authz.Scope, blake3 string) (
 	for rows.Next() {
 		var p BlobPath
 		var strategy int
-		if err := rows.Scan(&p.Source, &strategy, &p.Folder, &p.Filename, &p.Mtime,&p.FileID,&p.SourceID,&p.Owner); err != nil {
+		if err := rows.Scan(&p.Source, &strategy, &p.Folder, &p.Filename, &p.Mtime, &p.FileID, &p.SourceID, &p.Owner); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		p.Access="owner"
+		p.Access = "owner"
 		b.Paths = append(b.Paths, p)
 		if !holding[p.Source] {
 			holding[p.Source] = true

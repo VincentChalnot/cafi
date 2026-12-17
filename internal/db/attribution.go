@@ -239,8 +239,6 @@ func (d Queries) HasConflict(ctx context.Context, sourceID int, nodeType, path s
 	return ok, err
 }
 
-
-
 // SourceOwner returns the owner of a source (system use: attributing what the
 // operator does through the command line).
 func (d *DB) SourceOwner(ctx context.Context, sourceID int) (int, error) {

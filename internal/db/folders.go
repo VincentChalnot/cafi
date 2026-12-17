@@ -526,27 +526,11 @@ func (d *DB) SourcesNeedingFolders(ctx context.Context) ([]int, error) {
 	return ids, rows.Err()
 }
 
-// SourceIDByCode resolves a source code, across users (admin CLI).
-func (d *DB) SourceIDByCode(ctx context.Context, code string) ([]int, error) {
-	rows, err := d.Pool.Query(ctx, `SELECT id FROM sources WHERE code = $1 ORDER BY id`, code)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []int
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-// AllSourceIDs returns every source id.
-func (d *DB) AllSourceIDs(ctx context.Context) ([]int, error) {
-	rows, err := d.Pool.Query(ctx, `SELECT id FROM sources ORDER BY id`)
+// OwnerSourceIDs returns the ids of the sources of a user by username ("" for every
+// user), by id (admin CLI).
+func (d *DB) OwnerSourceIDs(ctx context.Context, owner string) ([]int, error) {
+	rows, err := d.Pool.Query(ctx, `SELECT s.id FROM sources s JOIN users u ON u.id = s.user_id
+		 WHERE s.retired_at IS NULL AND ($1 = '' OR u.username = $1) ORDER BY s.id`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -730,7 +714,7 @@ func (d *DB) SearchFolders(ctx context.Context, sc authz.Scope, sourceCode, q st
 
 // FolderFile is a file directly inside a folder.
 type FolderFile struct {
-	FileID string
+	FileID   string
 	Filename string
 	Blake3   string
 	Size     int64
@@ -755,7 +739,7 @@ func (d *DB) ListFolderFiles(ctx context.Context, sc authz.Scope, f *Folder, lim
 	var out []FolderFile
 	for rows.Next() {
 		var ff FolderFile
-		if err := rows.Scan(&ff.FileID,&ff.Filename, &ff.Blake3, &ff.Size, &ff.MimeType, &ff.Mtime); err != nil {
+		if err := rows.Scan(&ff.FileID, &ff.Filename, &ff.Blake3, &ff.Size, &ff.MimeType, &ff.Mtime); err != nil {
 			return nil, err
 		}
 		out = append(out, ff)

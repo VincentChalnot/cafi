@@ -219,7 +219,7 @@ func parseTTL(s string) (time.Duration, error) {
 
 func foldersCmd() *cobra.Command {
 	c := &cobra.Command{Use: "folders", Short: "Maintain the folder statistics"}
-	var source string
+	var source, owner string
 	rebuild := &cobra.Command{
 		Use:   "rebuild",
 		Short: "Recompute folders and their statistics from the indexed paths",
@@ -239,15 +239,8 @@ server is up.`,
 				return err
 			}
 			defer pool.Close()
-			var ids []int
-			if source != "" {
-				if ids, err = database.SourceIDByCode(ctx, source); err != nil {
-					return err
-				}
-				if len(ids) == 0 {
-					return fmt.Errorf("source %q not found", source)
-				}
-			} else if ids, err = database.AllSourceIDs(ctx); err != nil {
+			ids, err := sourceIDs(ctx, database, source, owner)
+			if err != nil {
 				return err
 			}
 			for _, id := range ids {
@@ -262,6 +255,7 @@ server is up.`,
 		},
 	}
 	rebuild.Flags().StringVar(&source, "source", "", "Only the source with this code")
+	rebuild.Flags().StringVar(&owner, "owner", "", "Username of the owner: needed when several users have a source with this code (without --source: only this user's sources)")
 	c.AddCommand(rebuild)
 	return c
 }

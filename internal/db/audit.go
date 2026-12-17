@@ -86,11 +86,11 @@ func (d *DB) ListAudit(ctx context.Context, sc authz.Scope, f AuditFilter) ([]Au
 	if !sc.Unrestricted() {
 		where += " AND " + sc.Cond(authz.Browse, a.add, "a.source_id", "coalesce(a.path_prefix,'')")
 	} else {
-		ownSource := "EXISTS (SELECT 1 FROM sources s WHERE s.id=a.source_id AND s.user_id="+uid+")"
+		ownSource := "EXISTS (SELECT 1 FROM sources s WHERE s.id=a.source_id AND s.user_id=" + uid + ")"
 		if f.Mine {
-			where += " AND (a.source_id IS NULL OR "+ownSource+")"
+			where += " AND (a.source_id IS NULL OR " + ownSource + ")"
 		} else {
-			where = "((a.source_id IS NULL AND "+where+") OR "+ownSource+")"
+			where = "((a.source_id IS NULL AND " + where + ") OR " + ownSource + ")"
 		}
 	}
 	if f.Action != "" {
