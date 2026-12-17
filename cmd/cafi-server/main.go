@@ -191,7 +191,7 @@ func serveCmd() *cobra.Command {
 			if previewSvc != nil {
 				pv = previewSvc
 			}
-			content, err := newIndexer(cfg, database, pv)
+			content, err := newIndexer(cfg, database, pv, false)
 			if err != nil {
 				log.Fatalf("Content indexation: %v", err)
 			}
@@ -231,6 +231,7 @@ func serveCmd() *cobra.Command {
 				cancel()
 				if content != nil {
 					content.Wait()
+					_ = content.Close()
 				}
 				if embedder != nil {
 					embedder.Wait()

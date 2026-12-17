@@ -34,15 +34,15 @@ type Store interface {
 	// TryBegin reserves size bytes and opens an upload for a transfer, or
 	// returns ErrFull / ErrTooLarge without waiting.
 	TryBegin(requestID string, size int64) (Upload, error)
+	Local(ctx context.Context, root, folder, filename string, size int64, hash string, limit int64) (*Snapshot, error)
 	// Begin is TryBegin that waits for room (until ctx is done).
 	Begin(ctx context.Context, requestID string, size int64) (Upload, error)
 	// Path returns the staged file of a blob, if present.
 	Path(blake3 string) (string, bool)
 	// Discard deletes a staged blob and frees its space. Idempotent.
 	Discard(blake3 string)
-	// Purge deletes everything. Called at startup: a crash mid-transfer must
-	// not leak disk.
-	Purge() error
+	// Close releases the exclusive store lock after all users have stopped.
+	Close() error
 	// Used is the bytes staged or reserved.
 	Used() int64
 }
@@ -63,8 +63,9 @@ type Upload interface {
 
 // Transient is the Store that deletes bytes after use.
 type Transient struct {
-	dir string
-	max int64
+	dir  string
+	max  int64
+	lock *os.File
 
 	mu       sync.Mutex
 	used     int64
@@ -72,35 +73,12 @@ type Transient struct {
 	released chan struct{}    // closed and replaced when space is freed
 }
 
-// Open creates (and empties) the staging directory. max <= 0 means no cap.
-func Open(dir string, max int64) (*Transient, error) {
-	t := &Transient{dir: dir, max: max, staged: map[string]int64{}, released: make(chan struct{})}
-	if err := t.Purge(); err != nil {
-		return nil, err
-	}
-	return t, nil
-}
+// Close releases the root directory lock. Only the next server recovers abandoned bytes.
+func (t *Transient) Close() error { return t.lock.Close() }
 
-// Purge deletes everything in the staging directory and forgets it.
-func (t *Transient) Purge() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if err := os.MkdirAll(t.dir, 0o700); err != nil {
-		return fmt.Errorf("creating staging directory: %w", err)
-	}
-	entries, err := os.ReadDir(t.dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if err := os.RemoveAll(filepath.Join(t.dir, e.Name())); err != nil {
-			return fmt.Errorf("purging staging directory: %w", err)
-		}
-	}
-	t.used, t.staged = 0, map[string]int64{}
-	t.wake()
-	return nil
-}
+// Dir holds transfers; WorkDir holds private processor workspaces.
+func (t *Transient) Dir() string     { return t.dir }
+func (t *Transient) WorkDir() string { return filepath.Join(filepath.Dir(t.dir), "work") }
 
 func (t *Transient) wake() {
 	close(t.released)
@@ -194,9 +172,11 @@ func (t *Transient) file(hash string) string { return filepath.Join(t.dir, hash)
 func (t *Transient) Discard(hash string) {
 	t.mu.Lock()
 	size, ok := t.staged[hash]
-	delete(t.staged, hash)
+	if ok {
+		delete(t.staged, hash)
+		_ = os.Remove(t.file(hash))
+	}
 	t.mu.Unlock()
-	_ = os.Remove(t.file(hash))
 	if ok {
 		t.release(size)
 	}

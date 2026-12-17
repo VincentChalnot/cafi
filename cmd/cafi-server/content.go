@@ -19,9 +19,9 @@ import (
 )
 
 // newIndexer builds content indexation from the configuration: nil (and no
-// error) when CAFI_PROCESSORS_FILE is not set, which disables it. The staging
-// directory is emptied here: a crash mid-transfer must not leak disk.
-func newIndexer(cfg *config.Config, database *db.DB, pv indexer.PreviewMaker) (*indexer.Service, error) {
+// error) when CAFI_PROCESSORS_FILE is not set, which disables it. Only the server
+// recovers abandoned files; index run must not consume or erase staged work.
+func newIndexer(cfg *config.Config, database *db.DB, pv indexer.PreviewMaker, admin bool) (*indexer.Service, error) {
 	if cfg.ProcessorsFile == "" {
 		return nil, nil
 	}
@@ -29,19 +29,24 @@ func newIndexer(cfg *config.Config, database *db.DB, pv indexer.PreviewMaker) (*
 	if err != nil {
 		return nil, err
 	}
-	store, err := staging.Open(cfg.StagingDir, cfg.StagingMaxBytes)
+	open := staging.Open
+	if admin {
+		open = staging.OpenAdmin
+	}
+	store, err := open(cfg.StagingDir, cfg.StagingMaxBytes)
 	if err != nil {
 		return nil, err
 	}
-	work := filepath.Join(cfg.StagingDir, ".work")
-	if err := os.MkdirAll(work, 0o700); err != nil {
-		return nil, fmt.Errorf("creating the processors' work directory: %w", err)
-	}
 	exe, _ := os.Executable()
-	return indexer.New(indexer.Options{
+	svc, err := indexer.New(indexer.Options{
 		DB: database, Config: pc, Staging: store, Previews: pv, Workers: cfg.IndexWorkers, Imported: indexer.DBImported{DB: database},
-		WorkDir: work, SandboxExe: exe, MaxBlobSize: cfg.MaxBlobSize, Logger: newLogger(cfg.LogLevel),
+		WorkDir: store.WorkDir(), SandboxExe: exe, MaxBlobSize: cfg.MaxBlobSize, Logger: newLogger(cfg.LogLevel),
+		LocalOnly: admin,
 	})
+	if err != nil {
+		_ = store.Close()
+	}
+	return svc, err
 }
 
 func loadProcessors(cfg *config.Config) (*processors.Config, error) {
@@ -216,7 +221,7 @@ func indexCmd() *cobra.Command {
 	})
 	cmd.AddCommand(&cobra.Command{
 		Use:   "run",
-		Short: "Process, in this command, the queued blobs of local sources and the staged ones, then exit",
+		Short: "With the server stopped, process pending local blobs without touching staged work",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			database, pool, cfg, err := initDB(ctx)
@@ -224,13 +229,14 @@ func indexCmd() *cobra.Command {
 				return err
 			}
 			defer pool.Close()
-			svc, err := newIndexer(cfg, database, nil)
+			svc, err := newIndexer(cfg, database, nil, true)
 			if err != nil {
 				return err
 			}
 			if svc == nil {
 				return fmt.Errorf("CAFI_PROCESSORS_FILE is not set")
 			}
+			defer func() { _ = svc.Close() }()
 			svc.Sweep(ctx)
 			n, err := svc.DrainLocal(ctx)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "processed %d blob(s)\n", n)
