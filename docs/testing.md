@@ -430,6 +430,23 @@ needs no Authentik.
   owner's view of a world without the hidden subtrees.
 - `web`: the key map and the decision it sends (`triage.test.ts`).
 
+## Previews (V1)
+
+- `internal/previews` (a database, fake `pdftoppm`/`ffprobe`/`ffmpeg` scripts that log their arguments and write a real JPEG,
+  an HTTP server for Immich): scaled upright with **the GPS payload and the EXIF segment absent from the bytes**, the larger
+  variant never enlarging, every allowed format (PNG with alpha, GIF, BMP, TIFF, JPEG), PDF and video through the sandboxed
+  tools (the frame at a tenth of the duration, a kind for its type only), refusals (SVG, HTML named `.jpg`, encrypted PDF, HEIC,
+  text, a decompression bomb with a valid header, an input over the limit), an undecodable file failing once and being
+  remembered, a file changed since the scan, a file gone, a source the server cannot read, a missing tool as `unsupported`;
+  access (browse is not content, content on one live path of a duplicated blob is enough, a deny forbids again, a missing blob is
+  forbidden like a hidden one, **the check runs on a cache hit**); the cache (a hit does not run the tool, bounded in size, the
+  most recent kept), eight concurrent requests running the tool once, the daily budget, signed links (bound to user, blob and
+  kind, tamper-proof, expiring); Immich (the thumbnail request, its key, GPS in Immich's own thumbnail removed, an unmatched
+  file under Immich's subtree refused, a failing Immich remembered) with a source that has **no root on the disk at all**.
+- `internal/httpapi/previews_test.go`: the route over HTTP (headers, ETag, a reading token, every error code, no name or path in the
+  log), signed links used with no credential (and refused when forged, for another user, expired, or when the user is disabled),
+  previews off by default, the per-user rate limit.
+
 ## Incremental rescan (C9)
 
 - `internal/classify/rescan_test.go`, on PostgreSQL with the fake model: a source

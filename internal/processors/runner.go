@@ -33,6 +33,8 @@ type Input struct {
 type Result struct {
 	Blocks   []Block
 	Metadata []Meta
+	// Raw is the bytes of the output file of RunFile.
+	Raw      []byte
 	Duration time.Duration
 	// Stderr is the tail of the standard error, for the error record.
 	Stderr string
@@ -90,7 +92,38 @@ func (r *Runner) expand(p *Processor, in Input, outDir string) []string {
 	return argv
 }
 
+// RunFile runs the command of p on an input and returns the bytes of one file it wrote in {output_dir}
+// (or its standard output when outFile is empty): what a tool that makes an image or prints a number
+// gives, under the same sandbox, limits and watchdog as an extraction.
+func (r *Runner) RunFile(ctx context.Context, p *Processor, in Input, outFile string) ([]byte, error) {
+	res, err := r.sandboxed(ctx, p, in, func(stdout []byte, outDir, stderr string) (*Result, error) {
+		if outFile == "" {
+			return &Result{Stderr: stderr, Raw: stdout}, nil
+		}
+		b, err := os.ReadFile(filepath.Join(outDir, outFile))
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return &Result{Stderr: stderr}, fmt.Errorf("%s did not write %s", p.Command[0], outFile)
+			}
+			return nil, err
+		}
+		return &Result{Stderr: stderr, Raw: b}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Raw, nil
+}
+
 func (r *Runner) runCommand(ctx context.Context, p *Processor, in Input) (*Result, error) {
+	return r.sandboxed(ctx, p, in, func(stdout []byte, outDir, stderr string) (*Result, error) {
+		return r.collect(p, stdout, outDir, stderr)
+	})
+}
+
+// sandboxed runs the command of p in a private directory under the resource limits, then lets collect read
+// what it produced before the directory is removed.
+func (r *Runner) sandboxed(ctx context.Context, p *Processor, in Input, collect func(stdout []byte, outDir, stderr string) (*Result, error)) (*Result, error) {
 	if _, err := exec.LookPath(p.Command[0]); err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrToolMissing, p.Command[0])
 	}
@@ -200,7 +233,7 @@ func (r *Runner) runCommand(ctx context.Context, p *Processor, in Input) (*Resul
 	if waitErr != nil {
 		return &Result{Stderr: stderr.String()}, fmt.Errorf("%s: %w: %s", argv[0], waitErr, strings.TrimSpace(stderr.String()))
 	}
-	return r.collect(p, stdout.Bytes(), outDir, stderr.String())
+	return collect(stdout.Bytes(), outDir, stderr.String())
 }
 
 func (r *Runner) collect(p *Processor, stdout []byte, outDir, stderr string) (*Result, error) {

@@ -2168,3 +2168,26 @@ record the design of the three specs; nothing is implemented by them.
   everyone's: the "setting" of the spec for the partner is not implemented (provisional, D150).
 - **Not implemented.** Previews on a card are references (`blake3`, file name, preview kind); the route that serves them is the
   previews milestone. Targets such as "4 decisions per minute" remain hypotheses to be replaced by measured values.
+
+## Previews implementation (V1)
+
+### D165. Previews: our own pixels, rights checked on every request
+
+- **Choices.** One route, kinds `thumb`, `page`, `poster`, `preview`. Pictures are decoded and **re-encoded as JPEG from the pixels** (Go decoders for
+  JPEG, PNG, GIF, WebP, BMP, TIFF; the EXIF orientation is read and applied, nothing else is kept), so EXIF, GPS and profiles
+  cannot reach a preview by construction. The type is sniffed from the bytes. PDFs and videos go through `pdftoppm`, `ffprobe` and
+  `ffmpeg` with the content processors' runner (`Runner.RunFile`: same sandbox, limits and watchdog); a missing tool is `unsupported`.
+  Local files are verified against the BLAKE3 (streaming) before use. The cache is content-addressed with a generator version, bounded
+  by least-recent use, with negative entries for failures (an hour); one generation per key at a time (singleflight), two at once,
+  a daily budget per person, 120 a minute. Signed links: HMAC over `blake3|kind|user|exp`, key derived from the JWT secret, five
+  minutes, **the user and the grants are looked up on every use**, so a disabled user or a removed grant stops a link at once.
+  Cards carry the signed URL of up to six files, for people with `content`.
+- **Immich.** A blob matched in an Immich import is served from Immich's thumbnail (`thumbnail` or `preview`), re-encoded through the same
+  pipeline; a file under a `skip_paths` subtree that is not matched is `unsupported` and the disk is not read.
+- **Audit and logs.** Nothing about content, names or paths is logged; a serve is logged at debug level by the first 12 characters of the blob's hash,
+  a denial is an audit row (`preview_denied`, same prefix). A serve is not an audit row: a gallery of cards would write thousands a minute.
+- **Residual.** (1) The spec's "queued" answer (a pull of a remote file at low priority) is not implemented: a file the server cannot read is
+  `not_local`. (2) A link is signed for the user, not for a narrowed web token: a token narrowed to a subtree gets links that the user's whole
+  grants would allow, for five minutes. (3) Between the verification of a local file and the moment the tool reads it, the file can change;
+  the preview would then show the new content for that one rendition (cached under the old hash). (4) Videos are read by the tool from the
+  verified path; hashing a multi-gigabyte file costs a read of it on every cache miss.

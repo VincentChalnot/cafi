@@ -134,7 +134,12 @@ func serveCmd() *cobra.Command {
 				log.Fatalf("Tidy plans: %v", err)
 			}
 			go runTidySweeps(ctx, tidyStore, 10*time.Minute)
-			httpServer, err := newHTTPServer(cfg, database, append(append(searchOptions(embedder), review...), tidyOptions(tidyStore)...)...)
+			previewSvc, err := newPreviews(cfg, database, tidyStore.Protected)
+			if err != nil {
+				log.Fatalf("Previews: %v", err)
+			}
+			opts := append(append(searchOptions(embedder), review...), tidyOptions(tidyStore)...)
+			httpServer, err := newHTTPServer(cfg, database, append(opts, previewsOptions(previewSvc)...)...)
 			if err != nil {
 				log.Fatal(err)
 			}

@@ -45,6 +45,8 @@ type PreviewRef struct {
 	Mime   string `json:"mime"`
 	// Kind is the preview kind that suits the file: thumb, page or poster.
 	Kind string `json:"kind"`
+	// URL is the signed link of the preview (a few minutes, bound to the caller), when previews are enabled.
+	URL string `json:"preview_url,omitempty"`
 }
 
 // ThemeCount is a theme and how many siblings carry it.
@@ -209,7 +211,7 @@ func (s *Store) Card(ctx context.Context, sc authz.Scope, userID int, f *db.Fold
 		c.Verdict = v
 	}
 
-	if err := s.fillFiles(ctx, sc, f, c); err != nil {
+	if err := s.fillFiles(ctx, sc, userID, f, c); err != nil {
 		return nil, err
 	}
 	if err := s.fillContext(ctx, sc, f, c); err != nil {
@@ -249,7 +251,7 @@ func (s *Store) previous(ctx context.Context, d *db.Decision) *Previous {
 
 // fillFiles reads the file names under the folder the caller may see: a spread of names as samples, and a few
 // files whose previews illustrate the card (only for those who may read content).
-func (s *Store) fillFiles(ctx context.Context, sc authz.Scope, f *db.Folder, c *Card) error {
+func (s *Store) fillFiles(ctx context.Context, sc authz.Scope, userID int, f *db.Folder, c *Card) error {
 	var a sqlArgs
 	q := `SELECT fp.filename, fp.folder, b.blake3, coalesce(b.mime_type, '')
 	        FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
@@ -291,7 +293,11 @@ func (s *Store) fillFiles(ctx context.Context, sc authz.Scope, f *db.Folder, c *
 			continue
 		}
 		seen[x.hash] = true
-		c.Previews = append(c.Previews, PreviewRef{Blake3: x.hash, Name: x.name, Mime: x.mime, Kind: k})
+		ref := PreviewRef{Blake3: x.hash, Name: x.name, Mime: x.mime, Kind: k}
+		if s.PreviewURL != nil {
+			ref.URL = s.PreviewURL(x.hash, k, userID)
+		}
+		c.Previews = append(c.Previews, ref)
 	}
 	return nil
 }

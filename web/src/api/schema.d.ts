@@ -2933,6 +2933,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/blobs/{blake3}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A small, safe rendition of a file (capability previews)
+         * @description Never the original: an image of the server's own making (JPEG, at most 1024 px and 512 KB), upright, with no EXIF, GPS or name.
+         *     `thumb` for pictures (256 px), `page` for the first page of a PDF (768 px), `poster` for a frame of a video (512 px), `preview` the
+         *     1024 px variant of the three. Needs `content` on at least one live path of the blob (the answer never says which); a blob the caller
+         *     cannot see is `preview_forbidden` like one that does not exist. Pictures Immich manages come from Immich's thumbnails and nothing
+         *     is read from the NAS for them. The route also accepts the signed links the cards carry (`u`, `exp`, `sig`, five minutes, bound to the
+         *     user and the blob): the signature replaces the bearer token, the rights are checked on every request. 120 a minute per user.
+         */
+        get: {
+            parameters: {
+                query: {
+                    kind: "thumb" | "page" | "poster" | "preview";
+                    /** @description Signed links only */
+                    u?: number;
+                    /** @description Signed links only */
+                    exp?: number;
+                    /** @description Signed links only */
+                    sig?: string;
+                };
+                header?: never;
+                path: {
+                    blake3: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The image */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/jpeg": string;
+                    };
+                };
+                /** @description Not modified (ETag) */
+                304: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                400: components["responses"]["Error"];
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                /** @description No readable bytes, or a format previews are not made of: details.reason is not_local, changed, unsupported or disabled */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                413: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+                429: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3965,6 +4041,8 @@ export interface components {
                 mime: string;
                 /** @enum {string} */
                 kind: "thumb" | "page" | "poster";
+                /** @description A signed link valid for a few minutes */
+                preview_url?: string;
             }[];
             siblings: {
                 total: number;

@@ -860,6 +860,34 @@ paths:
       responses:
         "200": { description: Back, content: { application/json: { schema: { type: object, required: [folder_id, skipped], properties: { folder_id: { type: integer, format: int64 }, skipped: { type: boolean } } } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/blobs/{blake3}/preview:
+    get:
+      tags: [blobs]
+      summary: A small, safe rendition of a file (capability previews)
+      description: |
+        Never the original: an image of the server's own making (JPEG, at most 1024 px and 512 KB), upright, with no EXIF, GPS or name.
+        `thumb` for pictures (256 px), `page` for the first page of a PDF (768 px), `poster` for a frame of a video (512 px), `preview` the
+        1024 px variant of the three. Needs `content` on at least one live path of the blob (the answer never says which); a blob the caller
+        cannot see is `preview_forbidden` like one that does not exist. Pictures Immich manages come from Immich's thumbnails and nothing
+        is read from the NAS for them. The route also accepts the signed links the cards carry (`u`, `exp`, `sig`, five minutes, bound to the
+        user and the blob): the signature replaces the bearer token, the rights are checked on every request. 120 a minute per user.
+      security: [{ bearer: [] }, {}]
+      parameters:
+        - { name: blake3, in: path, required: true, schema: { type: string } }
+        - { name: kind, in: query, required: true, schema: { type: string, enum: [thumb, page, poster, preview] } }
+        - { name: u, in: query, schema: { type: integer }, description: Signed links only }
+        - { name: exp, in: query, schema: { type: integer, format: int64 }, description: Signed links only }
+        - { name: sig, in: query, schema: { type: string }, description: Signed links only }
+      responses:
+        "200": { description: The image, content: { image/jpeg: { schema: { type: string, format: binary } } } }
+        "304": { description: Not modified (ETag) }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { description: "No readable bytes, or a format previews are not made of: details.reason is not_local, changed, unsupported or disabled", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: "A Cafi web token or an access token of the configured OIDC provider. A browser session (cookie) is accepted too, with the CSRF rules of /api/v1/session." }
@@ -1737,7 +1765,7 @@ components:
             review_reason: { type: string, nullable: true }
         types: { type: array, items: { type: object, required: [type, files, share], properties: { type: { type: string }, files: { type: integer, format: int64 }, share: { type: number } } } }
         samples: { type: array, items: { type: string } }
-        previews: { type: array, items: { type: object, required: [blake3, name, mime, kind], properties: { blake3: { type: string }, name: { type: string }, mime: { type: string }, kind: { type: string, enum: [thumb, page, poster] } } } }
+        previews: { type: array, items: { type: object, required: [blake3, name, mime, kind], properties: { blake3: { type: string }, name: { type: string }, mime: { type: string }, kind: { type: string, enum: [thumb, page, poster] }, preview_url: { type: string, description: A signed link valid for a few minutes, bound to the caller; only when previews are enabled } } } }
         siblings:
           type: object
           required: [total, decided, themes]
