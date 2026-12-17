@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/db"
 )
 
@@ -29,6 +30,8 @@ type Principal struct {
 	JTI       string
 	TokenID   int
 	ExpiresAt time.Time
+	// Narrow restricts the token to part of what its user has (nil: not narrowed).
+	Narrow []authz.Narrow
 }
 
 type cacheEntry struct {
@@ -100,7 +103,10 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 	if sub, err := strconv.Atoi(claims.Sub); err != nil || sub != t.UserID || claims.Scope != t.Scope {
 		return nil, fmt.Errorf("%w: claims do not match the issued token", ErrUnauthorized)
 	}
-	p := Principal{UserID: t.UserID, Username: t.Username, Scope: t.Scope, JTI: t.JTI, TokenID: t.ID, ExpiresAt: t.ExpiresAt}
+	if t.UserDisabled {
+		return nil, fmt.Errorf("%w: the account is disabled", ErrUnauthorized)
+	}
+	p := Principal{UserID: t.UserID, Username: t.Username, Scope: t.Scope, JTI: t.JTI, TokenID: t.ID, ExpiresAt: t.ExpiresAt, Narrow: t.Narrow}
 	v.mu.Lock()
 	v.cache[claims.Jti] = cacheEntry{p: p, expires: now.Add(CacheTTL)}
 	v.mu.Unlock()

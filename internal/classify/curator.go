@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/VincentChalnot/cafi/internal/aiconfig"
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/db"
 )
 
@@ -73,11 +74,11 @@ func (c *Curator) Validate(ctx context.Context, sourceID int, folder, note strin
 // Prioritize queues the folders at or under prefix that are not decided yet (or
 // all of them with force) and puts them ahead of the rest. It returns how many
 // folders were queued and how many carry the new priority.
-func (c *Curator) Prioritize(ctx context.Context, sourceID int, prefix string, priority int, force bool) (queued, prioritized int64, err error) {
-	if queued, err = c.DB.EnqueueClassification(ctx, sourceID, prefix, force); err != nil {
+func (c *Curator) Prioritize(ctx context.Context, sc authz.Scope, sourceID int, prefix string, priority int, force bool) (queued, prioritized int64, err error) {
+	if queued, err = c.DB.EnqueueClassificationFor(ctx, sc, sourceID, prefix, force); err != nil {
 		return 0, 0, err
 	}
-	prioritized, err = c.DB.PrioritizeSubtree(ctx, sourceID, prefix, priority)
+	prioritized, err = c.DB.PrioritizeSubtreeFor(ctx, sc, sourceID, prefix, priority)
 	return queued, prioritized, err
 }
 
@@ -94,15 +95,25 @@ type LabelView struct {
 }
 
 // TaxonomyView returns the categories with their labels and the number of
-// folders using each, and the labels in use that belong to no category yet.
-func (c *Curator) TaxonomyView(ctx context.Context) ([]CategoryView, []LabelView, error) {
+// folders using each, and the labels in use that belong to no category yet, as the
+// scope sees them: counts are those of visible folders, and a label used only
+// below hidden folders is not shown, nor a category whose labels all are.
+func (c *Curator) TaxonomyView(ctx context.Context, sc authz.Scope) ([]CategoryView, []LabelView, error) {
 	cats, _, err := c.DB.Taxonomy(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	uses, err := c.DB.ThemeUses(ctx)
+	uses, err := c.DB.VisibleThemeUses(ctx, sc)
 	if err != nil {
 		return nil, nil, err
+	}
+	all, err := c.DB.ThemeUses(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	total := map[string]int64{}
+	for _, u := range all {
+		total[Normalize(u.Display)] += u.Uses
 	}
 	byKey := map[string]int64{}
 	display := map[string]string{}
@@ -113,13 +124,22 @@ func (c *Curator) TaxonomyView(ctx context.Context) ([]CategoryView, []LabelView
 			display[k] = u.Display
 		}
 	}
+	hidden := func(label string) bool { return total[label] > 0 && byKey[label] == 0 }
 	assigned := map[string]bool{}
 	var cvs []CategoryView
 	for _, cat := range cats {
 		cv := CategoryView{ThemeCategory: cat}
+		cv.Labels = nil
 		for _, l := range cat.Labels {
-			cv.Uses += byKey[l.Label]
 			assigned[l.Label] = true
+			if hidden(l.Label) {
+				continue
+			}
+			cv.Labels = append(cv.Labels, l)
+			cv.Uses += byKey[l.Label]
+		}
+		if len(cat.Labels) > 0 && len(cv.Labels) == 0 {
+			continue
 		}
 		cvs = append(cvs, cv)
 	}

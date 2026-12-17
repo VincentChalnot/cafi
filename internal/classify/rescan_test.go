@@ -3,6 +3,7 @@ package classify
 import (
 	"context"
 	"fmt"
+	"github.com/VincentChalnot/cafi/internal/authz/authztest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -218,7 +219,7 @@ func TestAHumanDecisionIsNeverOverwrittenButFlaggedWhenItsFolderChangedALot(t *t
 	if f2, _ := s.d.FolderOf(ctx, s.src, "Docs/Gros"); f2.Class.NeedsReview {
 		t.Error("the small change was flagged")
 	}
-	list, total, err := s.d.ListReview(ctx, 1, db.ReviewFilter{Filter: db.ReviewNeedsReview}, 10, 0)
+	list, total, err := s.d.ListReview(ctx, authztest.Scope(t, s.d, 1), db.ReviewFilter{Filter: db.ReviewNeedsReview}, 10, 0)
 	if err != nil || total != 1 || list[0].Path != "Factures/EDF" {
 		t.Errorf("needs_review list: %v %d %v", list, total, err)
 	}
@@ -353,7 +354,7 @@ func TestDependencyDirsAreCountedNotShownAndNeverClassified(t *testing.T) {
 		t.Fatal("Archives/ancien was not classified")
 	}
 	var marker *db.Decision
-	hist, err := s.d.Decisions(ctx, s.src, db.NodeFolder, "Archives/ancien", 10)
+	hist, err := s.d.Decisions(ctx, authztest.Scope(t, s.d, 1), s.src, db.NodeFolder, "Archives/ancien", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +462,7 @@ func TestAChangedTableCorrectsTheVerdictsWithoutARescan(t *testing.T) {
 	if err := s.d.Pool.QueryRow(ctx, `SELECT user_id FROM sources WHERE id = $1`, s.src).Scan(&uid); err != nil {
 		t.Fatal(err)
 	}
-	list, _, err := s.d.ListReview(ctx, uid, db.ReviewFilter{Filter: db.ReviewAll}, 50, 0)
+	list, _, err := s.d.ListReview(ctx, authztest.Scope(t, s.d, uid), db.ReviewFilter{Filter: db.ReviewAll}, 50, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

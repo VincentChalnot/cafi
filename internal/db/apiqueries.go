@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -19,31 +20,57 @@ type SourceWithStats struct {
 	LastSeenAt     *time.Time
 	IndexChangedAt *time.Time
 	FoldersBuiltAt *time.Time
+	// Roots are the folders the visible tree of this source starts at when the
+	// caller sees only part of it (prefix grants, holes); nil: the whole source.
+	Roots []string
+	// Owner is the username of the owner of the source.
+	Owner string
 }
 
-// ListSourcesWithStats returns the user's sources ordered by code. Counters
+// ListSourcesWithStats returns the sources the scope shows, ordered by code. Counters
 // come from the root folder, so they are as fresh as the folders (see
-// FoldersBuiltAt and IndexChangedAt).
-func (d *DB) ListSourcesWithStats(ctx context.Context, userID int) ([]SourceWithStats, error) {
+// FoldersBuiltAt and IndexChangedAt); for a source seen in part they are the totals
+// of what is visible. The server-side path is shown to administrators of the source only.
+func (d *DB) ListSourcesWithStats(ctx context.Context, sc authz.Scope) ([]SourceWithStats, error) {
+	var a sqlArgs
 	rows, err := d.Pool.Query(ctx,
 		`SELECT s.id, s.code, s.strategy, s.path, coalesce(f.file_count, 0), coalesce(f.total_size, 0),
-		        s.last_seen_at, s.index_changed_at, s.folders_built_at
-		   FROM sources s LEFT JOIN folders f ON f.source_id = s.id AND f.depth = 0
-		  WHERE s.user_id = $1 ORDER BY s.code`, userID)
+		        s.last_seen_at, s.index_changed_at, s.folders_built_at, u.username
+		   FROM sources s JOIN users u ON u.id = s.user_id LEFT JOIN folders f ON f.source_id = s.id AND f.depth = 0
+		  WHERE `+sc.SourceCond(authz.Browse, a.add, "s.id")+` ORDER BY s.code, (s.user_id = `+a.add(sc.UserID)+`) DESC, s.id`, a.vals...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []SourceWithStats
 	for rows.Next() {
 		var s SourceWithStats
 		if err := rows.Scan(&s.ID, &s.Code, &s.Strategy, &s.Path, &s.FileCount, &s.TotalSize,
-			&s.LastSeenAt, &s.IndexChangedAt, &s.FoldersBuiltAt); err != nil {
+			&s.LastSeenAt, &s.IndexChangedAt, &s.FoldersBuiltAt, &s.Owner); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, s)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		s := &out[i]
+		if !sc.Can(authz.Admin, s.ID, "") {
+			s.Path = nil
+		}
+		if sc.Full(authz.Browse, s.ID) {
+			continue
+		}
+		if roots := sc.Roots(authz.Browse, s.ID); len(roots) != 1 || roots[0] != "" {
+			s.Roots = roots
+		}
+		if s.FileCount, s.TotalSize, err = d.visibleTotals(ctx, sc, s.ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // IndexStats are index-wide counters.
@@ -57,22 +84,38 @@ type IndexStats struct {
 	FoldersStaleCount int
 }
 
-// GetIndexStats returns index-wide counters for the user's sources. Path and
-// byte totals come from the root folders; blob totals from blobs.
-func (d *DB) GetIndexStats(ctx context.Context, userID int) (*IndexStats, error) {
+// GetIndexStats returns index-wide counters for what the scope shows. Path and
+// byte totals come from the root folders (less the holes); blob totals from the
+// blobs that have a visible path.
+func (d *DB) GetIndexStats(ctx context.Context, sc authz.Scope) (*IndexStats, error) {
 	var st IndexStats
-	if err := d.Pool.QueryRow(ctx,
-		`SELECT coalesce(sum(f.file_count), 0)::bigint, coalesce(sum(f.total_size), 0)::bigint
-		   FROM folders f JOIN sources s ON s.id = f.source_id
-		  WHERE s.user_id = $1 AND f.depth = 0`, userID).Scan(&st.Paths, &st.TotalBytes); err != nil {
+	srcs := sc.Sources(authz.Browse)
+	for _, id := range srcs {
+		files, size, err := d.visibleTotals(ctx, sc, id)
+		if err != nil {
+			return nil, err
+		}
+		st.Paths, st.TotalBytes = st.Paths+files, st.TotalBytes+size
+	}
+	global, err := d.allSourcesVisible(ctx, sc)
+	if err != nil {
 		return nil, err
 	}
+	// A blob is visible when one of its paths is. With every source entirely
+	// visible that is every blob, and the counters stay one cheap scan.
+	var a sqlArgs
+	visible := "TRUE"
+	if !global {
+		visible = `EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND ` +
+			sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder") + `)`
+	}
 	if err := d.Pool.QueryRow(ctx,
-		`SELECT count(*), coalesce(sum(size), 0)::bigint FROM blobs`).Scan(&st.Blobs, &st.DedupBytes); err != nil {
+		`SELECT count(*), coalesce(sum(b.size), 0)::bigint FROM blobs b WHERE `+visible, a.vals...).Scan(&st.Blobs, &st.DedupBytes); err != nil {
 		return nil, err
 	}
 	st.QueueByStatus = map[string]int64{}
-	rows, err := d.Pool.Query(ctx, `SELECT status, count(*) FROM index_queue GROUP BY status`)
+	rows, err := d.Pool.Query(ctx,
+		`SELECT q.status, count(*) FROM index_queue q JOIN blobs b ON b.id = q.blob_id WHERE `+visible+` GROUP BY q.status`, a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -89,12 +132,14 @@ func (d *DB) GetIndexStats(ctx context.Context, userID int) (*IndexStats, error)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := d.Pool.QueryRow(ctx, `SELECT count(DISTINCT blob_id) FROM blob_content`).Scan(&st.BlobsWithContent); err != nil {
+	if err := d.Pool.QueryRow(ctx,
+		`SELECT count(DISTINCT c.blob_id) FROM blob_content c JOIN blobs b ON b.id = c.blob_id WHERE `+visible, a.vals...).Scan(&st.BlobsWithContent); err != nil {
 		return nil, err
 	}
+	var b sqlArgs
 	if err := d.Pool.QueryRow(ctx,
 		`SELECT count(*) FROM sources s
-		  WHERE s.user_id = $1 AND (s.folders_built_at IS NULL OR s.index_changed_at > s.folders_built_at)`, userID).
+		  WHERE `+sc.SourceCond(authz.Browse, b.add, "s.id")+` AND (s.folders_built_at IS NULL OR s.index_changed_at > s.folders_built_at)`, b.vals...).
 		Scan(&st.FoldersStaleCount); err != nil {
 		return nil, err
 	}
@@ -140,17 +185,19 @@ type BlobContentSummary struct {
 	Length int
 }
 
-// GetBlobDetail returns a blob that has at least one non-deleted path in the
-// user's sources.
-func (d *DB) GetBlobDetail(ctx context.Context, userID int, blake3 string) (*BlobDetail, error) {
+// GetBlobDetail returns a blob that has at least one non-deleted path the scope
+// shows, with only the paths it shows. Extracted metadata and content summaries
+// need the content permission on one of those paths.
+func (d *DB) GetBlobDetail(ctx context.Context, sc authz.Scope, blake3 string) (*BlobDetail, error) {
 	var b BlobDetail
 	var blobID int
+	var a sqlArgs
 	err := d.Pool.QueryRow(ctx,
 		`SELECT b.id, b.blake3, b.size, b.mime_type, b.first_seen_at FROM blobs b
-		  WHERE b.blake3 = $1
-		    AND EXISTS (SELECT 1 FROM file_paths fp JOIN sources s ON s.id = fp.source_id
-		                 WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND s.user_id = $2)`,
-		blake3, userID).Scan(&blobID, &b.Blake3, &b.Size, &b.MimeType, &b.FirstSeenAt)
+		  WHERE b.blake3 = `+a.add(blake3)+`
+		    AND EXISTS (SELECT 1 FROM file_paths fp
+		                 WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND `+sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder")+`)`,
+		a.vals...).Scan(&blobID, &b.Blake3, &b.Size, &b.MimeType, &b.FirstSeenAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -158,11 +205,12 @@ func (d *DB) GetBlobDetail(ctx context.Context, userID int, blake3 string) (*Blo
 		return nil, err
 	}
 
+	var pa sqlArgs
 	rows, err := d.Pool.Query(ctx,
 		`SELECT s.code, s.strategy, fp.folder, fp.filename, fp.mtime
 		   FROM file_paths fp JOIN sources s ON s.id = fp.source_id
-		  WHERE fp.blob_id = $1 AND fp.deleted_at IS NULL AND s.user_id = $2
-		  ORDER BY s.code, fp.folder COLLATE "C", fp.filename COLLATE "C"`, blobID, userID)
+		  WHERE fp.blob_id = `+pa.add(blobID)+` AND fp.deleted_at IS NULL AND `+sc.Cond(authz.Browse, pa.add, "fp.source_id", "fp.folder")+`
+		  ORDER BY s.code, fp.folder COLLATE "C", fp.filename COLLATE "C"`, pa.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +235,16 @@ func (d *DB) GetBlobDetail(ctx context.Context, userID int, blake3 string) (*Blo
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+
+	var ca sqlArgs
+	var contentOK bool
+	if err := d.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = `+ca.add(blobID)+` AND fp.deleted_at IS NULL AND `+
+		sc.Cond(authz.Content, ca.add, "fp.source_id", "fp.folder")+`)`, ca.vals...).Scan(&contentOK); err != nil {
+		return nil, err
+	}
+	if !contentOK {
+		return d.blobIndexStatus(ctx, &b, blobID)
 	}
 
 	mrows, err := d.Pool.Query(ctx, `SELECT code, value, processor_code FROM blob_metadata WHERE blob_id = $1 ORDER BY code, processor_code`, blobID)
@@ -224,15 +282,19 @@ func (d *DB) GetBlobDetail(ctx context.Context, userID int, blake3 string) (*Blo
 		return nil, err
 	}
 
+	return d.blobIndexStatus(ctx, &b, blobID)
+}
+
+func (d *DB) blobIndexStatus(ctx context.Context, b *BlobDetail, blobID int) (*BlobDetail, error) {
 	var status string
-	err = d.Pool.QueryRow(ctx, `SELECT status FROM index_queue WHERE blob_id = $1`, blobID).Scan(&status)
+	err := d.Pool.QueryRow(ctx, `SELECT status FROM index_queue WHERE blob_id = $1`, blobID).Scan(&status)
 	switch {
 	case err == nil:
 		b.IndexStatus = &status
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, err
 	}
-	return &b, nil
+	return b, nil
 }
 
 // Ping checks that the database answers.

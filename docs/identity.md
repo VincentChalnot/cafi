@@ -38,8 +38,7 @@ cafi-server auth adopt --user vincent --email vincent@example.net
 The next login with that subject, or that e-mail **if the provider says it is verified** (or if
 `trust_email = true`), *is* that user, once: the link is consumed. Other first logins create
 a user (`provisioning = "jit"`) or are refused (`pre_provisioned_only`); `login_groups` decides
-who may sign in at all. Rights over the sources are the next milestone: until then a signed-in user
-has the same access a web token of that user has, and a new user owns nothing.
+who may sign in at all. A new user owns nothing and sees nothing until they are granted something (below).
 
 ## What the server guarantees
 
@@ -63,3 +62,51 @@ has the same access a web token of that user has, and a new user owns nothing.
 - Refresh tokens are stored encrypted (AES-GCM, `CAFI_SESSION_KEY`); session ids are stored hashed.
 
 `cafi-server auth purge-sessions` deletes what has expired (the server also does it hourly).
+
+## Who may see what
+
+The owner of a source is its administrator, with no grant. Everyone else gets **grants**
+on a source or on a subtree of it, for themselves or for a group.
+
+```
+cafi-server group add household
+cafi-server group join household partner
+cafi-server grant add  --group household --source home --role curator
+cafi-server grant add  --user partner --source home --path Perso --deny --all      # a hidden subtree
+cafi-server grant list --source home
+cafi-server grant list --effective --user partner      # what she can do, per source, and why
+cafi-server grant rm 7
+```
+
+| permission | allows |
+|---|---|
+| `browse` | folder tree, file names and paths, statistics, verdicts, projects, duplicate clusters, search over names |
+| `content` | extracted text and metadata, search inside content (implies `browse` on the same subtree) |
+| `decide` | human decisions on folders, validations, priorities, taxonomy edits |
+| `plan`, `approve` | tidy plans and their approval (spec 09; nothing implies `approve`) |
+| `admin` | sources, grants, groups, tokens; the server-side path of a source; theme consolidation |
+
+Roles are presets: `viewer` = browse; `reader` = browse+content; `curator` = reader+decide+plan;
+`approver` = curator+approve; `admin` = all.
+
+- **Deny always wins.** A deny on `Perso` hides `Perso/**` from that user whatever they are granted,
+  directly or through a group (so deny the *user*, not the group both people belong to). A deny of
+  `content` alone hides what is inside files and keeps their names; a deny of `browse` hides both.
+- **A hidden subtree is not shown at all**: it is "not found" like a folder that does not exist, it is
+  missing from every list, search and facet, and the figures of the folders above it (file and folder
+  counts, sizes, file types, modification dates, project counts), the dashboard, the review counts
+  and the duplicate figures leave it out. Nothing tells the viewer that something is hidden.
+  (Provisional: D150.)
+- **A grant on a subtree shows that subtree as the whole tree** (`roots` in `GET /api/v1/sources`),
+  with no parent above it and totals of its own.
+- A web token can be narrowed, and can only reduce what its user has:
+  `cafi-server webtoken create partner --narrow home:Documents:browse,content`. A `read` token never
+  exceeds browse and content. Disabling a user stops their tokens within a minute.
+- **Groups** come from the provider: `[[auth.group_map]]` maps provider groups to Cafi groups, kept
+  exactly in step at every login and revalidation; groups and members an administrator made by hand are
+  never touched.
+
+Known limits: a subtree's visibility is decided by its folder path, so a file is hidden with its folder;
+search scores (BM25) are computed over the whole index, so two copies of the same corpus with and without
+the hidden files can rank differently; the classification pipeline works on every source as the system, and
+the model's few-shot examples may come from decisions on other sources (D152).

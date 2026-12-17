@@ -274,7 +274,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) *authn.Pri
 			return nil
 		}
 		return &authn.Principal{UserID: wp.UserID, OrgID: 1, Username: wp.Username, Scope: wp.Scope, Via: "web_token", Name: "",
-			JTI: wp.JTI, TokenID: wp.TokenID, ExpiresAt: wp.ExpiresAt}
+			JTI: wp.JTI, TokenID: wp.TokenID, ExpiresAt: wp.ExpiresAt, Narrow: wp.Narrow}
 	}
 	if oidc {
 		if c, err := r.Cookie(s.cfg.Auth.SessionCookieName()); err == nil && c.Value != "" {
@@ -310,6 +310,13 @@ func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, *authn
 		if p == nil {
 			return
 		}
+		access, err := s.cfg.DB.LoadScope(r.Context(), p.UserID, p.Narrow, p.Scope == ScopeRead)
+		if err != nil {
+			s.log.Error("loading the caller's access", "err", err)
+			writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+			return
+		}
+		p.Access = access
 		if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
 			info.jti = p.JTI
 		}
@@ -477,7 +484,7 @@ func (s *Server) duplicateRoutes() []route {
 	for _, rt := range api.Routes() {
 		out = append(out, route{pattern: rt.Pattern, h: func(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 			// The store is built per request: Routes() is also called with no database (OpenAPI test).
-			(&dupapi.Server{Store: &duplicates.Store{Pool: s.cfg.DB.Pool}}).ServeRoute(rt.Pattern, w, r, p.UserID)
+			(&dupapi.Server{Store: &duplicates.Store{Pool: s.cfg.DB.Pool}}).ServeRoute(rt.Pattern, w, r, p.Access)
 			return nil
 		}})
 	}

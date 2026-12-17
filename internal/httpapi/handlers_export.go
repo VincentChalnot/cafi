@@ -29,7 +29,7 @@ func (s *Server) exportFolder(w http.ResponseWriter, r *http.Request, p *authn.P
 	if e != nil {
 		return e
 	}
-	nodes, err := s.cfg.DB.DescendantsForExport(r.Context(), f, depth, exportMaxNodes)
+	nodes, err := s.cfg.DB.DescendantsForExport(r.Context(), p.Access, f, depth, exportMaxNodes)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -45,7 +45,7 @@ func (s *Server) exportFolder(w http.ResponseWriter, r *http.Request, p *authn.P
 				ids = append(ids, n.Class.DecisionID)
 			}
 		}
-		if reasonsOf, err = s.cfg.DB.DecisionReasons(r.Context(), ids); err != nil {
+		if reasonsOf, err = s.cfg.DB.DecisionReasons(r.Context(), p.Access, ids); err != nil {
 			return internalErr(err)
 		}
 	}
@@ -168,25 +168,25 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 	source := q.str("source")
 	ctx := r.Context()
 	if source != "" {
-		if _, err := s.cfg.DB.GetSourceFolderState(ctx, p.UserID, source); err != nil {
+		if _, err := s.cfg.DB.GetSourceFolderState(ctx, p.Access, source); err != nil {
 			return errf(http.StatusNotFound, CodeSourceNotFound, "no such source").with("source", source)
 		}
 	}
-	st, err := s.cfg.DB.GetIndexStats(ctx, p.UserID)
+	st, err := s.cfg.DB.GetIndexStats(ctx, p.Access)
 	if err != nil {
 		return internalErr(err)
 	}
-	cp, err := s.cfg.DB.ClassificationProgress(ctx, p.UserID, source)
+	cp, err := s.cfg.DB.ClassificationProgress(ctx, p.Access, source)
 	if err != nil {
 		return internalErr(err)
 	}
-	folders, err := s.cfg.DB.CountFolders(ctx, p.UserID, source)
+	folders, err := s.cfg.DB.CountFolders(ctx, p.Access, source)
 	if err != nil {
 		return internalErr(err)
 	}
 	embedding := map[string]any{"enabled": false}
 	if m, err := s.cfg.DB.ActiveModel(ctx); err == nil && m != nil {
-		queue, vectors, err := s.cfg.DB.EmbedCounts(ctx, m.ID)
+		queue, vectors, err := s.cfg.DB.EmbedCounts(ctx, p.Access, m.ID)
 		if err != nil {
 			return internalErr(err)
 		}
@@ -206,7 +206,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 	}
 	eligible := cp.Eligible
 	var rescan any
-	if lr, err := s.cfg.DB.LastRescan(ctx, p.UserID, source); err != nil {
+	if lr, err := s.cfg.DB.LastRescan(ctx, p.Access, source); err != nil {
 		return internalErr(err)
 	} else if lr != nil {
 		rescan = map[string]any{"at": lr.At.UTC().Format(time.RFC3339), "changed": lr.Changed, "requeued": lr.Requeued, "flagged": lr.Flagged, "baselined": lr.Baseline}

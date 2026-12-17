@@ -343,6 +343,28 @@ needs no Authentik.
 - `internal/db`: users, identities, adoption links, sessions and login flows.
 - `web`: the API client sends the CSRF token for sessions only, the bearer token alone otherwise.
 
+## Identity: access control (I2)
+
+- `internal/authz`: evaluation (allow and deny, whole path elements: `Perso` is not `Personal`, content
+  implies browse, a deny of browse denies content, narrowing only reduces, `read` cap), roots and holes, the
+  SQL condition (empty scope is FALSE, whole sources collapse to one `= ANY`, prefixes are escaped).
+- `internal/db/scope_lint_test.go`: every exported method of `DB` takes an `authz.Scope` or is listed with
+  the reason it does not; a new method fails until classified. The same for `duplicates.Store`.
+- `internal/httpapi/authz_test.go` is the leak matrix. Two worlds are built from the same files, one with two
+  hidden subtrees (one of them under a visible folder, with a copy of a visible photo and a visible document
+  inside, the newest file of the source, a project, a classification and a taxonomy label of their own) and
+  one that never had them. The partner (group grant plus two user denies) sees of the first exactly what the
+  owner sees of the second, on every data endpoint with every order, filter and facet (about 90 requests:
+  sources, stats, dashboard, folders, children, files, export, classification, review, projects, taxonomy,
+  duplicates, blobs, search by name and by content), and no answer contains a word that exists only in the
+  hidden part. Also: hidden folders, blobs, categories and labels are "not found" for reading and acting and
+  nothing is recorded; a stranger sees nothing; viewer, reader and curator get what their permissions open;
+  a content-only deny keeps names; a prefix grant shows a subtree as the tree (no parent); narrowed and
+  disabled tokens; the figures above a hole (counts, sizes, MIME types, dates, folder count).
+  Disabling the hole adjustment makes 18 of these fail.
+- Groups: membership follows the provider's claim at login and revalidation, hand-made members and groups are
+  left alone, and a grant to the group follows.
+
 ## Incremental rescan (C9)
 
 - `internal/classify/rescan_test.go`, on PostgreSQL with the fake model: a source

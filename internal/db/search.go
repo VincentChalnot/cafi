@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -90,10 +91,26 @@ func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-// SourceIDsByCode resolves the user's source codes (all of them when codes is
-// empty). Unknown codes are reported in missing.
-func (d *DB) SourceIDsByCode(ctx context.Context, userID int, codes []string) (ids []int, missing []string, err error) {
-	rows, err := d.Pool.Query(ctx, `SELECT id, code FROM sources WHERE user_id = $1 ORDER BY id`, userID)
+// searchScope is what one search may read: the sources it names (all the
+// visible ones by default), and the scope inside them.
+type searchScope struct {
+	ids []int
+	sc  authz.Scope
+}
+
+// cond is the SQL condition "this path is in a searched source and visible for p".
+func (ss searchScope) cond(p authz.Perm, a *sqlArgs, src, path string) string {
+	return src + " = ANY(" + a.add(ss.ids) + ") AND " + ss.sc.Cond(p, a.add, src, path)
+}
+
+// SourceIDsByCode resolves source codes among the sources the scope shows (all of
+// them when codes is empty). Unknown codes, and codes of sources the scope does not
+// show, are reported in missing: a hidden source is indistinguishable from an absent
+// one. When two shown sources share a code the caller's own is meant.
+func (d *DB) SourceIDsByCode(ctx context.Context, sc authz.Scope, codes []string) (ids []int, missing []string, err error) {
+	var a sqlArgs
+	rows, err := d.Pool.Query(ctx, `SELECT id, code FROM sources s WHERE `+sc.SourceCond(authz.Browse, a.add, "s.id")+
+		` ORDER BY (s.user_id = `+a.add(sc.UserID)+`) DESC, id`, a.vals...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -106,7 +123,9 @@ func (d *DB) SourceIDsByCode(ctx context.Context, userID int, codes []string) (i
 		if err := rows.Scan(&id, &code); err != nil {
 			return nil, nil, err
 		}
-		byCode[code] = id
+		if _, dup := byCode[code]; !dup {
+			byCode[code] = id
+		}
 		all = append(all, id)
 	}
 	if err := rows.Err(); err != nil {
@@ -127,9 +146,9 @@ func (d *DB) SourceIDsByCode(ctx context.Context, userID int, codes []string) (i
 
 // buildCTE returns the "hits"/"best" CTEs for a search. fuzzy allows one typo
 // in terms of four letters or more.
-func buildCTE(p SearchParams, sourceIDs []int, terms []string, fuzzy bool, a *sqlArgs) string {
+func buildCTE(p SearchParams, ss searchScope, terms []string, fuzzy bool, a *sqlArgs) string {
 	var where []string
-	where = append(where, "fp.deleted_at IS NULL", "fp.source_id = ANY("+a.add(sourceIDs)+")")
+	where = append(where, "fp.deleted_at IS NULL", ss.cond(authz.Browse, a, "fp.source_id", "fp.folder"))
 	for _, t := range terms {
 		var m string
 		if fuzzy && len([]rune(t)) >= 4 && !strings.ContainsFunc(t, unicode.IsDigit) { // typos in words, never in numbers
@@ -205,8 +224,8 @@ func orderClause(terms []string) string {
 
 // Search runs a filename (or, without terms, browse) search and returns blobs,
 // not paths: each blob once, with its best-matching paths.
-func (d *DB) Search(ctx context.Context, userID int, p SearchParams) (*SearchResult, error) {
-	sourceIDs, missing, err := d.SourceIDsByCode(ctx, userID, p.Sources)
+func (d *DB) Search(ctx context.Context, sc authz.Scope, p SearchParams) (*SearchResult, error) {
+	sourceIDs, missing, err := d.SourceIDsByCode(ctx, sc, p.Sources)
 	if err != nil {
 		return nil, err
 	}
@@ -214,13 +233,14 @@ func (d *DB) Search(ctx context.Context, userID int, p SearchParams) (*SearchRes
 		return nil, &UnknownSourcesError{Codes: missing}
 	}
 	terms := SearchTerms(p.Q)
+	ss := searchScope{ids: sourceIDs, sc: sc}
 
-	res, err := d.searchOnce(ctx, userID, p, sourceIDs, terms, false)
+	res, err := d.searchOnce(ctx, ss, p, terms, false)
 	if err != nil {
 		return nil, err
 	}
 	if res.Total == 0 && len(terms) > 0 && p.Offset == 0 {
-		fuzzy, err := d.searchOnce(ctx, userID, p, sourceIDs, terms, true)
+		fuzzy, err := d.searchOnce(ctx, ss, p, terms, true)
 		if err != nil {
 			return nil, err
 		}
@@ -238,7 +258,7 @@ func (e *UnknownSourcesError) Error() string {
 	return "unknown source(s): " + strings.Join(e.Codes, ", ")
 }
 
-func (d *DB) searchOnce(ctx context.Context, userID int, p SearchParams, sourceIDs []int, terms []string, fuzzy bool) (*SearchResult, error) {
+func (d *DB) searchOnce(ctx context.Context, ss searchScope, p SearchParams, terms []string, fuzzy bool) (*SearchResult, error) {
 	tx, err := d.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -259,7 +279,7 @@ func (d *DB) searchOnce(ctx context.Context, userID int, p SearchParams, sourceI
 	// The page and the (capped) total come from one pass over the matches: the
 	// best path of every blob is computed once (best is materialised).
 	var a sqlArgs
-	cte := buildCTE(p, sourceIDs, terms, fuzzy, &a)
+	cte := buildCTE(p, ss, terms, fuzzy, &a)
 	lim, off := a.add(p.Limit), a.add(p.Offset)
 	rows, err := tx.Query(ctx, cte+` SELECT best.blob_id, best.path_id, best.score,
 	       (SELECT count(*) FROM (SELECT 1 FROM best LIMIT `+fmt.Sprint(SearchTotalCap+1)+`) c) AS total
@@ -287,7 +307,7 @@ func (d *DB) searchOnce(ctx context.Context, userID int, p SearchParams, sourceI
 	if len(blobIDs) == 0 && p.Offset > 0 {
 		// A page past the end: the total is still wanted.
 		var b sqlArgs
-		c := buildCTE(p, sourceIDs, terms, fuzzy, &b)
+		c := buildCTE(p, ss, terms, fuzzy, &b)
 		if err := tx.QueryRow(ctx, c+` SELECT count(*) FROM (SELECT 1 FROM best LIMIT `+fmt.Sprint(SearchTotalCap+1)+`) t`, b.vals...).Scan(&total); err != nil {
 			return nil, err
 		}
@@ -300,7 +320,7 @@ func (d *DB) searchOnce(ctx context.Context, userID int, p SearchParams, sourceI
 		return res, nil
 	}
 
-	hits, err := hydrateHits(ctx, tx, blobIDs, bestPathIDs, scores, sourceIDs, p.MaxPaths)
+	hits, err := hydrateHits(ctx, tx, blobIDs, bestPathIDs, scores, ss, p.MaxPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +329,7 @@ func (d *DB) searchOnce(ctx context.Context, userID int, p SearchParams, sourceI
 	}
 
 	if len(p.Facets) > 0 {
-		if err := facets(ctx, tx, p, sourceIDs, terms, fuzzy, order, res); err != nil {
+		if err := facets(ctx, tx, p, ss, terms, fuzzy, order, res); err != nil {
 			return nil, err
 		}
 	}
@@ -317,9 +337,9 @@ func (d *DB) searchOnce(ctx context.Context, userID int, p SearchParams, sourceI
 }
 
 // facets computes the requested facets over the FacetWindow best blobs.
-func facets(ctx context.Context, tx pgx.Tx, p SearchParams, sourceIDs []int, terms []string, fuzzy bool, order string, res *SearchResult) error {
+func facets(ctx context.Context, tx pgx.Tx, p SearchParams, ss searchScope, terms []string, fuzzy bool, order string, res *SearchResult) error {
 	var a sqlArgs
-	cte := buildCTE(p, sourceIDs, terms, fuzzy, &a)
+	cte := buildCTE(p, ss, terms, fuzzy, &a)
 	var parts []string
 	for _, f := range p.Facets {
 		switch f {
@@ -359,7 +379,7 @@ func facets(ctx context.Context, tx pgx.Tx, p SearchParams, sourceIDs []int, ter
 // hydrateHits loads the blobs, their best paths and whether they have content,
 // for the blobs of a result page. bestPathIDs (optional, parallel to blobIDs)
 // puts the path that matched first.
-func hydrateHits(ctx context.Context, tx pgx.Tx, blobIDs, bestPathIDs []int64, scores map[int64]float64, sourceIDs []int, maxPaths int) (map[int64]*SearchHit, error) {
+func hydrateHits(ctx context.Context, tx pgx.Tx, blobIDs, bestPathIDs []int64, scores map[int64]float64, ss searchScope, maxPaths int) (map[int64]*SearchHit, error) {
 	hits := make(map[int64]*SearchHit, len(blobIDs))
 	brows, err := tx.Query(ctx, `SELECT id, blake3, size, mime_type FROM blobs WHERE id = ANY($1)`, blobIDs)
 	if err != nil {
@@ -383,14 +403,17 @@ func hydrateHits(ctx context.Context, tx pgx.Tx, blobIDs, bestPathIDs []int64, s
 	if maxPaths <= 0 {
 		maxPaths = 5
 	}
+	var pa sqlArgs
+	pBlobs, pBest := pa.add(blobIDs), pa.add(bestPathIDs)
+	pCond := ss.cond(authz.Browse, &pa, "fp.source_id", "fp.folder")
 	prows, err := tx.Query(ctx,
 		`SELECT blob_id, code, folder, filename, mtime, cnt FROM (
 		   SELECT fp.blob_id, s.code, fp.folder, fp.filename, fp.mtime,
-		          row_number() OVER (PARTITION BY fp.blob_id ORDER BY (fp.id = ANY($2)) DESC, fp.mtime DESC, fp.id) AS rn,
+		          row_number() OVER (PARTITION BY fp.blob_id ORDER BY (fp.id = ANY(`+pBest+`)) DESC, fp.mtime DESC, fp.id) AS rn,
 		          count(*) OVER (PARTITION BY fp.blob_id) AS cnt
 		     FROM file_paths fp JOIN sources s ON s.id = fp.source_id
-		    WHERE fp.blob_id = ANY($1) AND fp.deleted_at IS NULL AND fp.source_id = ANY($3)) x
-		  WHERE rn <= $4 ORDER BY blob_id, rn`, blobIDs, bestPathIDs, sourceIDs, maxPaths)
+		    WHERE fp.blob_id = ANY(`+pBlobs+`) AND fp.deleted_at IS NULL AND `+pCond+`) x
+		  WHERE rn <= `+pa.add(maxPaths)+` ORDER BY blob_id, rn`, pa.vals...)
 	if err != nil {
 		return nil, err
 	}

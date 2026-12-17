@@ -4,28 +4,68 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/phash"
 )
 
 // ErrNotFound: the cluster or blob does not exist, or is not visible to the user.
 var ErrNotFound = errors.New("not found")
 
-// Store reads the clusters of the last build. Every query is scoped to the
-// sources of one user: a cluster is visible when one of its blobs has a live
-// path in one of the user's sources, and only those paths are returned.
+// Store reads the clusters of the last build. Every query takes the caller's
+// authz.Scope: a cluster is visible when one of its members has a live path the scope
+// shows, a member when it has such a path, and every figure of a cluster (member
+// count, reclaimable bytes, the original shown) is computed over the visible members
+// only, so a hidden copy neither appears nor weighs on what is shown.
 type Store struct{ Pool *pgxpool.Pool }
 
-// visible is the SQL condition "cluster $alias is visible to user $1 (and source code $2 when set)".
-const visible = `EXISTS (SELECT 1 FROM duplicate_members vm
-	JOIN file_paths vfp ON vfp.blob_id = vm.blob_id AND vfp.deleted_at IS NULL AND (vm.file_path_id IS NULL OR vfp.id = vm.file_path_id)
-	JOIN sources vs ON vs.id = vfp.source_id
-	WHERE vm.cluster_id = c.id AND vs.user_id = $1 AND ($2 = '' OR vs.code = $2))`
+type args struct{ vals []any }
+
+func (a *args) add(v any) string {
+	a.vals = append(a.vals, v)
+	return fmt.Sprintf("$%d", len(a.vals))
+}
 
 const lastBuild = `c.build_id = (SELECT max(id) FROM duplicate_builds)`
+
+// scopedClusters is the SQL prefix "WITH vis AS (...), agg AS (...)": vis are the
+// visible members of the clusters of the last build (optionally of one kind, one
+// cluster, one source code), agg the clusters they make up with their visible figures.
+func scopedClusters(sc authz.Scope, a *args, source, kind string, clusterID int64) string {
+	where := lastBuild
+	if kind != "" {
+		where += " AND c.kind = " + a.add(kind)
+	}
+	if clusterID > 0 {
+		where += " AND c.id = " + a.add(clusterID)
+	}
+	pathCond := sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder")
+	if source != "" {
+		pathCond += " AND fp.source_id IN (SELECT id FROM sources WHERE code = " + a.add(source) + ")"
+	}
+	return `WITH vis AS (
+  SELECT m.id AS mid, m.cluster_id, m.blob_id, m.file_path_id, m.is_original, m.score, c.kind, c.member_count AS stored_count, c.max_distance AS stored_distance, b.size,
+         row_number() OVER (PARTITION BY m.cluster_id ORDER BY m.is_original DESC, m.score DESC NULLS LAST, m.id) AS rn
+    FROM duplicate_clusters c JOIN duplicate_members m ON m.cluster_id = c.id JOIN blobs b ON b.id = m.blob_id
+   WHERE ` + where + `
+     AND EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = m.blob_id AND fp.deleted_at IS NULL
+                  AND (m.file_path_id IS NULL OR fp.id = m.file_path_id) AND ` + pathCond + `)
+), agg AS (
+  SELECT v.cluster_id, v.kind, count(*)::int AS member_count,
+         CASE WHEN v.kind = 'exact' THEN (count(*) - 1) * max(v.size)
+              ELSE coalesce(sum(v.size) FILTER (WHERE v.rn > 1), 0) END::bigint AS reclaimable,
+         CASE WHEN count(*) = max(v.stored_count) THEN max(v.stored_distance) END AS max_distance,
+         (array_agg(v.blob_id ORDER BY v.rn))[1] AS original_blob
+    FROM vis v GROUP BY v.cluster_id, v.kind
+  -- Fewer than two visible members is not a group of duplicates from where the caller
+  -- stands: showing it would tell them that a copy exists where they cannot look.
+  HAVING count(*) >= 2
+)`
+}
 
 // Summary is the overview of the clusters visible to a user.
 type Summary struct {
@@ -42,7 +82,7 @@ type KindSummary struct {
 }
 
 // Summary returns the counts per kind (zero-valued kinds included).
-func (s *Store) Summary(ctx context.Context, userID int, source string) (*Summary, error) {
+func (s *Store) Summary(ctx context.Context, sc authz.Scope, source string) (*Summary, error) {
 	out := &Summary{Kinds: map[string]KindSummary{"exact": {}, "near": {}, "visual": {}}}
 	var built *string
 	var params []byte
@@ -54,9 +94,9 @@ func (s *Store) Summary(ctx context.Context, userID int, source string) (*Summar
 		out.BuiltAt = *built
 		out.Params = jsonMap(params)
 	}
-	rows, err := s.Pool.Query(ctx, `
-SELECT c.kind, count(*), sum(c.member_count), sum(c.reclaimable_bytes)
-  FROM duplicate_clusters c WHERE `+lastBuild+` AND `+visible+` GROUP BY c.kind`, userID, source)
+	var a args
+	rows, err := s.Pool.Query(ctx, scopedClusters(sc, &a, source, "", 0)+`
+SELECT kind, count(*), sum(member_count), sum(reclaimable) FROM agg GROUP BY kind`, a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +114,7 @@ SELECT c.kind, count(*), sum(c.member_count), sum(c.reclaimable_bytes)
 
 // ClusterFilter selects clusters.
 type ClusterFilter struct {
-	UserID int
+	Scope  authz.Scope
 	Source string // source code, "" for all
 	Kind   string // exact, near, visual, "" for all
 	Order  string // "reclaimable" (default), "members"
@@ -101,19 +141,20 @@ type Blobby struct {
 
 // Clusters lists the visible clusters and their total.
 func (s *Store) Clusters(ctx context.Context, f ClusterFilter) ([]ClusterRow, int, error) {
-	order := "c.reclaimable_bytes DESC, c.id"
+	order := "a.reclaimable DESC, a.cluster_id"
 	if f.Order == "members" {
-		order = "c.member_count DESC, c.id"
+		order = "a.member_count DESC, a.cluster_id"
 	}
-	where := lastBuild + ` AND ($3 = '' OR c.kind = $3) AND ` + visible
+	var a args
+	cte := scopedClusters(f.Scope, &a, f.Source, f.Kind, 0)
 	var total int
-	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM duplicate_clusters c WHERE `+where, f.UserID, f.Source, f.Kind).Scan(&total); err != nil {
+	if err := s.Pool.QueryRow(ctx, cte+` SELECT count(*) FROM agg`, a.vals...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.Pool.Query(ctx, `
-SELECT c.id, c.kind, c.member_count, c.reclaimable_bytes, c.max_distance::int, ob.blake3, ob.size, ob.mime_type
-  FROM duplicate_clusters c LEFT JOIN blobs ob ON ob.id = c.original_blob_id
- WHERE `+where+` ORDER BY `+order+` LIMIT $4 OFFSET $5`, f.UserID, f.Source, f.Kind, f.Limit, f.Offset)
+	rows, err := s.Pool.Query(ctx, cte+`
+SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type
+  FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob
+ ORDER BY `+order+` LIMIT `+a.add(f.Limit)+` OFFSET `+a.add(f.Offset), a.vals...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -163,12 +204,14 @@ type ClusterDetail struct {
 
 const maxPathsPerMember = 50
 
-// Cluster returns one cluster of the last build.
-func (s *Store) Cluster(ctx context.Context, userID int, id int64) (*ClusterDetail, error) {
-	rows, err := s.Pool.Query(ctx, `
-SELECT c.id, c.kind, c.member_count, c.reclaimable_bytes, c.max_distance::int, ob.blake3, ob.size, ob.mime_type
-  FROM duplicate_clusters c LEFT JOIN blobs ob ON ob.id = c.original_blob_id
- WHERE c.id = $3 AND `+lastBuild+` AND `+visible, userID, "", id)
+// Cluster returns one cluster of the last build, with the members and paths the
+// scope shows.
+func (s *Store) Cluster(ctx context.Context, sc authz.Scope, id int64) (*ClusterDetail, error) {
+	var a args
+	cte := scopedClusters(sc, &a, "", "", id)
+	rows, err := s.Pool.Query(ctx, cte+`
+SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type
+  FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob`, a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -195,10 +238,12 @@ SELECT c.id, c.kind, c.member_count, c.reclaimable_bytes, c.max_distance::int, o
 		return nil, ErrNotFound
 	}
 
-	mrows, err := s.Pool.Query(ctx, `
-SELECT m.id, m.blob_id, m.file_path_id, m.is_original, m.score, m.details, b.blake3, b.size, b.mime_type, p.width, p.height
-  FROM duplicate_members m JOIN blobs b ON b.id = m.blob_id LEFT JOIN blob_phash p ON p.blob_id = m.blob_id
- WHERE m.cluster_id = $1 ORDER BY m.is_original DESC, m.score DESC NULLS LAST, m.id`, id)
+	var ma args
+	mcte := scopedClusters(sc, &ma, "", "", id)
+	mrows, err := s.Pool.Query(ctx, mcte+`
+SELECT v.mid, v.blob_id, v.file_path_id, v.is_original, v.score, m.details, b.blake3, b.size, b.mime_type, p.width, p.height
+  FROM vis v JOIN duplicate_members m ON m.id = v.mid JOIN blobs b ON b.id = v.blob_id LEFT JOIN blob_phash p ON p.blob_id = v.blob_id
+ ORDER BY v.rn`, ma.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -226,14 +271,13 @@ SELECT m.id, m.blob_id, m.file_path_id, m.is_original, m.score, m.details, b.bla
 		return nil, err
 	}
 	for i, k := range keys {
+		var pa args
 		q := `SELECT s.code, fp.folder, fp.filename, fp.mtime FROM file_paths fp JOIN sources s ON s.id = fp.source_id
-		       WHERE fp.blob_id = $1 AND fp.deleted_at IS NULL AND s.user_id = $2`
-		args := []any{k.blob, userID}
+		       WHERE fp.blob_id = ` + pa.add(k.blob) + ` AND fp.deleted_at IS NULL AND ` + sc.Cond(authz.Browse, pa.add, "fp.source_id", "fp.folder")
 		if k.path != nil {
-			q += ` AND fp.id = $3`
-			args = append(args, *k.path)
+			q += ` AND fp.id = ` + pa.add(*k.path)
 		}
-		prow, err := s.Pool.Query(ctx, q+` ORDER BY fp.mtime, fp.id`, args...)
+		prow, err := s.Pool.Query(ctx, q+` ORDER BY fp.mtime, fp.id`, pa.vals...)
 		if err != nil {
 			return nil, err
 		}
@@ -277,13 +321,14 @@ type BlobDuplicates struct {
 }
 
 // ForBlob returns the clusters of a blob and its live near neighbours. The blob
-// must have a live path in one of the user's sources.
-func (s *Store) ForBlob(ctx context.Context, userID int, blake3 string, threshold, limit int) (*BlobDuplicates, error) {
+// must have a live path the scope shows; clusters and neighbours are those it shows.
+func (s *Store) ForBlob(ctx context.Context, sc authz.Scope, blake3 string, threshold, limit int) (*BlobDuplicates, error) {
 	var blobID int
+	var ba args
 	err := s.Pool.QueryRow(ctx, `
-SELECT b.id FROM blobs b WHERE b.blake3 = $1 AND EXISTS (
-  SELECT 1 FROM file_paths fp JOIN sources s ON s.id = fp.source_id
-   WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND s.user_id = $2)`, blake3, userID).Scan(&blobID)
+SELECT b.id FROM blobs b WHERE b.blake3 = `+ba.add(blake3)+` AND EXISTS (
+  SELECT 1 FROM file_paths fp
+   WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND `+sc.Cond(authz.Browse, ba.add, "fp.source_id", "fp.folder")+`)`, ba.vals...).Scan(&blobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -292,11 +337,12 @@ SELECT b.id FROM blobs b WHERE b.blake3 = $1 AND EXISTS (
 	}
 	out := &BlobDuplicates{Blake3: blake3, Clusters: []ClusterRow{}, Near: []Neighbour{}, NearThreshold: threshold}
 
-	rows, err := s.Pool.Query(ctx, `
-SELECT c.id, c.kind, c.member_count, c.reclaimable_bytes, c.max_distance::int, ob.blake3, ob.size, ob.mime_type
-  FROM duplicate_clusters c LEFT JOIN blobs ob ON ob.id = c.original_blob_id
- WHERE `+lastBuild+` AND `+visible+` AND EXISTS (SELECT 1 FROM duplicate_members m WHERE m.cluster_id = c.id AND m.blob_id = $3)
- ORDER BY c.kind, c.id`, userID, "", blobID)
+	var ca args
+	rows, err := s.Pool.Query(ctx, scopedClusters(sc, &ca, "", "", 0)+`
+SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type
+  FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob
+ WHERE EXISTS (SELECT 1 FROM vis v WHERE v.cluster_id = a.cluster_id AND v.blob_id = `+ca.add(blobID)+`)
+ ORDER BY a.kind, a.cluster_id`, ca.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -337,15 +383,16 @@ SELECT c.id, c.kind, c.member_count, c.reclaimable_bytes, c.max_distance::int, o
 	b1 := phash.BandNeighbours(uint16(uint64(h)>>32), r)
 	b2 := phash.BandNeighbours(uint16(uint64(h)>>16), r)
 	b3 := phash.BandNeighbours(uint16(uint64(h)), r)
+	var na args
 	nrows, err := s.Pool.Query(ctx, `
-SELECT b.blake3, b.size, b.mime_type, p.width, p.height, bit_count((p.phash # $2)::bit(64))::int AS dist
+SELECT b.blake3, b.size, b.mime_type, p.width, p.height, bit_count((p.phash # `+na.add(h)+`)::bit(64))::int AS dist
   FROM blob_phash p JOIN blobs b ON b.id = p.blob_id
- WHERE p.blob_id <> $1 AND NOT p.flat
-   AND (p.band0 = ANY($3) OR p.band1 = ANY($4) OR p.band2 = ANY($5) OR p.band3 = ANY($6))
-   AND bit_count((p.phash # $2)::bit(64)) <= $7
-   AND EXISTS (SELECT 1 FROM file_paths fp JOIN sources s ON s.id = fp.source_id
-                WHERE fp.blob_id = p.blob_id AND fp.deleted_at IS NULL AND s.user_id = $8)
- ORDER BY dist, b.id LIMIT $9`, blobID, h, b0, b1, b2, b3, threshold, userID, limit)
+ WHERE p.blob_id <> `+na.add(blobID)+` AND NOT p.flat
+   AND (p.band0 = ANY(`+na.add(b0)+`) OR p.band1 = ANY(`+na.add(b1)+`) OR p.band2 = ANY(`+na.add(b2)+`) OR p.band3 = ANY(`+na.add(b3)+`))
+   AND bit_count((p.phash # $1)::bit(64)) <= `+na.add(threshold)+`
+   AND EXISTS (SELECT 1 FROM file_paths fp
+                WHERE fp.blob_id = p.blob_id AND fp.deleted_at IS NULL AND `+sc.Cond(authz.Browse, na.add, "fp.source_id", "fp.folder")+`)
+ ORDER BY dist, b.id LIMIT `+na.add(limit), na.vals...)
 	if err != nil {
 		return nil, err
 	}

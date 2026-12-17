@@ -152,21 +152,21 @@ func TestRebuildFolders(t *testing.T) {
 	}
 
 	// The source is now "built", and staleness follows index changes.
-	st, err := d.GetSourceFolderState(ctx, 1, "home")
+	st, err := d.GetSourceFolderState(ctx, ownerScope(t, d, 1), "home")
 	if err != nil || st.FoldersBuiltAt == nil {
 		t.Fatalf("folders_built_at not set: %+v %v", st, err)
 	}
 	if err := d.MarkIndexChanged(ctx, sourceID); err != nil {
 		t.Fatal(err)
 	}
-	list, _ := d.ListSourcesWithStats(ctx, 1)
+	list, _ := d.ListSourcesWithStats(ctx, ownerScope(t, d, 1))
 	if len(list) != 1 || !list[0].FoldersStale() || list[0].FileCount != 9 {
 		t.Errorf("after an index change: %+v", list)
 	}
 	if _, err := d.RebuildFolders(ctx, sourceID); err != nil {
 		t.Fatal(err)
 	}
-	list, _ = d.ListSourcesWithStats(ctx, 1)
+	list, _ = d.ListSourcesWithStats(ctx, ownerScope(t, d, 1))
 	if list[0].FoldersStale() {
 		t.Error("still stale after a rebuild")
 	}

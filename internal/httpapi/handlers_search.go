@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/VincentChalnot/cafi/internal/authn"
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"net/http"
 	"strings"
 	"time"
@@ -95,10 +96,13 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *authn.Princip
 		return errf(http.StatusUnprocessableEntity, CodeModeUnavailable, fmt.Sprintf("search mode %q is not available on this server", mode)).
 			with("mode", mode).with("available", s.advertisedModes())
 	}
+	if (mode == "content" || mode == "semantic") && !p.Access.CanSomewhere(authz.Content) {
+		return errf(http.StatusForbidden, CodeForbidden, "the "+mode+" search needs the content permission on at least one source").with("permission", string(authz.Content))
+	}
 	if mode == "auto" {
-		// The best the server can do: hybrid when it has embeddings, the
-		// filename search of before otherwise.
-		if s.cfg.Embedder != nil && strings.TrimSpace(req.Q) != "" {
+		// The best the server can do: hybrid when it has embeddings and the caller may
+		// read content, the filename search of before otherwise.
+		if s.cfg.Embedder != nil && strings.TrimSpace(req.Q) != "" && p.Access.CanSomewhere(authz.Content) {
 			mode = "hybrid"
 		} else {
 			mode = "filename"
@@ -161,7 +165,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *authn.Princip
 	if fused {
 		return s.searchFused(w, r, p, req, mode, text, prefix, from, to, limit, offset, start)
 	}
-	res, err := s.cfg.DB.Search(r.Context(), p.UserID, db.SearchParams{
+	res, err := s.cfg.DB.Search(r.Context(), p.Access, db.SearchParams{
 		Q: text, Sources: req.Filters.Sources, MimePrefixes: req.Filters.MimePrefixes, PathPrefix: prefix,
 		SizeMin: req.Filters.Size.Min, SizeMax: req.Filters.Size.Max, MtimeFrom: from, MtimeTo: to,
 		HasContent: req.Filters.HasContent, Facets: req.Facets, MaxPaths: 5,
@@ -274,7 +278,7 @@ func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *authn.Pr
 			fp.QueryVec, fp.Model = vec, model
 		}
 	}
-	res, err := s.cfg.DB.SearchFused(r.Context(), p.UserID, fp)
+	res, err := s.cfg.DB.SearchFused(r.Context(), p.Access, fp)
 	var unknown *db.UnknownSourcesError
 	switch {
 	case errors.As(err, &unknown):

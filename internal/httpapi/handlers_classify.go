@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/VincentChalnot/cafi/internal/authn"
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"math"
 	"net/http"
 	"sort"
@@ -21,7 +23,27 @@ import (
 // need any scope; every action needs the "admin" scope.
 
 // ScopeAdmin may change things; any valid web token may read.
-const ScopeAdmin = "admin"
+const (
+	ScopeAdmin = "admin"
+	ScopeRead  = "read"
+)
+
+// requirePerm checks that the caller holds a permission on a folder it can already see.
+func requirePerm(p *authn.Principal, perm authz.Perm, f *db.Folder) *apiError {
+	if !p.Access.Can(perm, f.SourceID, f.Path) {
+		return errf(http.StatusForbidden, CodeForbidden, "you do not have the "+string(perm)+" permission on this folder").with("permission", string(perm))
+	}
+	return nil
+}
+
+// requireSomewhere checks a permission held on at least one source: for the
+// instance-wide taxonomy, which has no folder to hold it on.
+func requireSomewhere(p *authn.Principal, perm authz.Perm) *apiError {
+	if !p.Access.CanSomewhere(perm) {
+		return errf(http.StatusForbidden, CodeForbidden, "you do not have the "+string(perm)+" permission on any source").with("permission", string(perm))
+	}
+	return nil
+}
 
 func requireAdmin(p *authn.Principal) *apiError {
 	if p.Scope != ScopeAdmin {
@@ -124,7 +146,7 @@ func (s *Server) folderClassification(w http.ResponseWriter, r *http.Request, p 
 		return e
 	}
 	ctx := r.Context()
-	hist, err := s.cfg.DB.Decisions(ctx, f.SourceID, db.NodeFolder, f.Path, 50)
+	hist, err := s.cfg.DB.Decisions(ctx, p.Access, f.SourceID, db.NodeFolder, f.Path, 50)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -147,12 +169,12 @@ func (s *Server) folderClassification(w http.ResponseWriter, r *http.Request, p 
 			Candidate: c.Candidate, SameThemeChildren: c.SameThemeChildren, Disagreement: c.Disagreement, ComputedAt: c.ComputedAt.UTC().Format(time.RFC3339)}
 	}
 	var queue *queueDTO
-	if q, err := s.cfg.DB.ClassifyQueueFor(ctx, f.SourceID, f.Path); err != nil {
+	if q, err := s.cfg.DB.ClassifyQueueFor(ctx, p.Access, f.SourceID, f.Path); err != nil {
 		return internalErr(err)
 	} else if q != nil {
 		queue = &queueDTO{Status: q.Status, Attempts: q.Attempts, Priority: q.Priority, AvailableAfter: q.AvailableAfter.UTC().Format(time.RFC3339), LastError: q.LastError}
 	}
-	fds, err := s.cfg.DB.FileDecisions(ctx, f.SourceID, f.Path, 200)
+	fds, err := s.cfg.DB.FileDecisions(ctx, p.Access, f.SourceID, f.Path, 200)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -185,6 +207,9 @@ func (s *Server) correctFolder(w http.ResponseWriter, r *http.Request, p *authn.
 	if e != nil {
 		return e
 	}
+	if e := requirePerm(p, authz.Decide, f); e != nil {
+		return e
+	}
 	body.Kind, body.Theme, body.Note = strings.TrimSpace(body.Kind), strings.TrimSpace(body.Theme), strings.TrimSpace(body.Note)
 	if len(body.Theme) > 80 || len(body.Note) > 1000 {
 		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "theme is limited to 80 characters and note to 1000")
@@ -209,6 +234,9 @@ func (s *Server) validateFolder(w http.ResponseWriter, r *http.Request, p *authn
 	}
 	f, e := s.folderFromID(r, p)
 	if e != nil {
+		return e
+	}
+	if e := requirePerm(p, authz.Decide, f); e != nil {
 		return e
 	}
 	id, err := s.curator.Validate(r.Context(), f.SourceID, f.Path, strings.TrimSpace(body.Note))
@@ -263,7 +291,10 @@ func (s *Server) prioritizeFolder(w http.ResponseWriter, r *http.Request, p *aut
 	if e != nil {
 		return e
 	}
-	queued, prioritized, err := s.curator.Prioritize(r.Context(), f.SourceID, f.Path, prio, body.Force)
+	if e := requirePerm(p, authz.Decide, f); e != nil {
+		return e
+	}
+	queued, prioritized, err := s.curator.Prioritize(r.Context(), p.Access, f.SourceID, f.Path, prio, body.Force)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -298,11 +329,11 @@ func (s *Server) classificationReview(w http.ResponseWriter, r *http.Request, p 
 	}
 	rf := db.ReviewFilter{Source: q.str("source"), Path: path, Filter: filter, Kind: kind, MaxConfidence: maxConf}
 	ctx := r.Context()
-	folders, total, err := s.cfg.DB.ListReview(ctx, p.UserID, rf, limit, offset)
+	folders, total, err := s.cfg.DB.ListReview(ctx, p.Access, rf, limit, offset)
 	if err != nil {
 		return internalErr(err)
 	}
-	counts, err := s.cfg.DB.ReviewCounts(ctx, p.UserID, rf, maxConf)
+	counts, err := s.cfg.DB.ReviewCounts(ctx, p.Access, rf, maxConf)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -337,13 +368,13 @@ func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *authn.Princ
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
-	cats, loose, err := s.curator.TaxonomyView(r.Context())
+	cats, loose, err := s.curator.TaxonomyView(r.Context(), p.Access)
 	if err != nil {
 		return internalErr(err)
 	}
-	// Uses per label come from the decisions of every user: the taxonomy is one for the instance.
+	// Uses per label are those of the folders the caller sees.
 	use := map[string]int64{}
-	if all, err := s.cfg.DB.ThemeUses(r.Context()); err == nil {
+	if all, err := s.cfg.DB.VisibleThemeUses(r.Context(), p.Access); err == nil {
 		for _, u := range all {
 			use[classify.Normalize(u.Display)] += u.Uses
 		}
@@ -361,13 +392,13 @@ func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *authn.Princ
 	for _, l := range loose {
 		un = append(un, labelDTO{Label: l.Label, Display: l.Display, Uses: l.Uses})
 	}
-	vocab, err := s.cfg.DB.Vocabulary(r.Context())
-	if err != nil {
-		return internalErr(err)
+	vocab := []string{}
+	for _, c := range cats {
+		if c.Status == db.CategoryValidated {
+			vocab = append(vocab, c.Canonical)
+		}
 	}
-	if vocab == nil {
-		vocab = []string{}
-	}
+	sort.Strings(vocab)
 	writeJSON(w, http.StatusOK, map[string]any{"categories": out, "unassigned": un, "vocabulary": vocab, "can_consolidate": s.curator.Embed != nil})
 	return nil
 }
@@ -375,6 +406,10 @@ func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *authn.Princ
 // POST /api/v1/taxonomy/consolidate
 func (s *Server) taxonomyConsolidate(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if e := requireAdmin(p); e != nil {
+		return e
+	}
+	// Consolidation reads every label of the instance and reports counts over all of them.
+	if e := requireSomewhere(p, authz.Admin); e != nil {
 		return e
 	}
 	if s.curator.Embed == nil {
@@ -386,6 +421,30 @@ func (s *Server) taxonomyConsolidate(w http.ResponseWriter, r *http.Request, p *
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"labels": rep.Labels, "attached": rep.Attached, "new_categories": rep.NewCategories, "unchanged": rep.Unchanged})
 	return nil
+}
+
+// taxonomyVisible returns the categories and labels the caller may see, after
+// checking the decide permission the taxonomy edits need: an id or a label outside
+// this view is "not found", as if it did not exist.
+func (s *Server) taxonomyVisible(ctx context.Context, p *authn.Principal) (cats map[int]bool, labels map[string]bool, e *apiError) {
+	if e := requireSomewhere(p, authz.Decide); e != nil {
+		return nil, nil, e
+	}
+	cvs, loose, err := s.curator.TaxonomyView(ctx, p.Access)
+	if err != nil {
+		return nil, nil, internalErr(err)
+	}
+	cats, labels = map[int]bool{}, map[string]bool{}
+	for _, c := range cvs {
+		cats[c.ID] = true
+		for _, l := range c.Labels {
+			labels[l.Label] = true
+		}
+	}
+	for _, l := range loose {
+		labels[l.Label] = true
+	}
+	return cats, labels, nil
 }
 
 func categoryID(r *http.Request) (int, *apiError) {
@@ -414,6 +473,13 @@ func (s *Server) patchCategory(w http.ResponseWriter, r *http.Request, p *authn.
 	id, e := categoryID(r)
 	if e != nil {
 		return e
+	}
+	visible, _, e := s.taxonomyVisible(r.Context(), p)
+	if e != nil {
+		return e
+	}
+	if !visible[id] {
+		return taxonomyError(db.ErrNotFound)
 	}
 	var body struct {
 		Canonical *string `json:"canonical"`
@@ -468,6 +534,13 @@ func (s *Server) mergeCategory(w http.ResponseWriter, r *http.Request, p *authn.
 	if body.Into < 1 || body.Into == id {
 		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "into must be the id of another category")
 	}
+	visible, _, e := s.taxonomyVisible(r.Context(), p)
+	if e != nil {
+		return e
+	}
+	if !visible[id] || !visible[body.Into] {
+		return taxonomyError(db.ErrNotFound)
+	}
 	if err := s.cfg.DB.MergeCategories(r.Context(), id, body.Into); err != nil {
 		return taxonomyError(err)
 	}
@@ -493,6 +566,13 @@ func (s *Server) moveLabel(w http.ResponseWriter, r *http.Request, p *authn.Prin
 	}
 	if strings.TrimSpace(body.Label) == "" || cat < 0 {
 		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "label is required; category_id is a category id or null")
+	}
+	visibleCats, visibleLabels, e := s.taxonomyVisible(r.Context(), p)
+	if e != nil {
+		return e
+	}
+	if !visibleLabels[classify.Normalize(body.Label)] || (cat > 0 && !visibleCats[cat]) {
+		return taxonomyError(db.ErrNotFound)
 	}
 	if err := s.curator.MoveLabel(r.Context(), body.Label, cat); err != nil {
 		return taxonomyError(err)

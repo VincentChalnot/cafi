@@ -133,7 +133,7 @@ func embedCmd() *cobra.Command {
 				}
 				return err
 			}
-			q, vectors, err := database.EmbedCounts(ctx, m.ID)
+			q, vectors, err := database.EmbedCountsAll(ctx, m.ID)
 			if err != nil {
 				return err
 			}

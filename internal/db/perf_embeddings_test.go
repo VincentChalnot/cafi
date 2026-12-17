@@ -137,7 +137,7 @@ func TestPerfSemanticSearch(t *testing.T) {
 		for i := 0; i < runs; i++ {
 			p.QueryVec = unit()
 			t0 := time.Now()
-			res, err := d.SearchFused(ctx, uid, p)
+			res, err := d.SearchFused(ctx, ownerScope(t, d, uid), p)
 			if err != nil {
 				t.Fatal(err)
 			}

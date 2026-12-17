@@ -88,6 +88,11 @@ type sourceDTO struct {
 	// FoldersStale is true while file_count, total_size and the folder
 	// statistics do not yet reflect the latest sync.
 	FoldersStale bool `json:"folders_stale"`
+	// Owner is the user the source belongs to.
+	Owner string `json:"owner"`
+	// Roots are the folders the visible tree starts at when the caller sees only
+	// part of the source; null when it sees all of it.
+	Roots []string `json:"roots"`
 }
 
 // GET /api/v1/sources
@@ -95,7 +100,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *authn.Princi
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
-	list, err := s.cfg.DB.ListSourcesWithStats(r.Context(), p.UserID)
+	list, err := s.cfg.DB.ListSourcesWithStats(r.Context(), p.Access)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -107,6 +112,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *authn.Princi
 			LastSeenAt: timePtr(src.LastSeenAt), Online: false,
 			FoldersBuiltAt: timePtr(src.FoldersBuiltAt),
 			FoldersStale:   src.FoldersStale(),
+			Owner:          src.Owner, Roots: src.Roots,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
@@ -118,7 +124,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request, p *authn.Principa
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
-	st, err := s.cfg.DB.GetIndexStats(r.Context(), p.UserID)
+	st, err := s.cfg.DB.GetIndexStats(r.Context(), p.Access)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -162,7 +168,7 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request, p *authn.Principal
 		return q.err
 	}
 	hash := r.PathValue("blake3")
-	b, err := s.cfg.DB.GetBlobDetail(r.Context(), p.UserID, hash)
+	b, err := s.cfg.DB.GetBlobDetail(r.Context(), p.Access, hash)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		return errf(http.StatusNotFound, CodeBlobNotFound, "no such blob").with("blake3", hash)

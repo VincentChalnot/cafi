@@ -26,10 +26,13 @@
       try {
         // The effect must only depend on source and path, not on the tree it fills.
         const current = untrack(() => root);
-        if (!current || current.folder.source !== src) {
+        // A caller who sees part of a source gets that part as the whole tree.
+        const roots = app.sources.find((s) => s.code === src)?.roots ?? [];
+        const rootPath = roots.find((r) => target === r || target.startsWith(r + '/')) ?? roots[0] ?? '';
+        if (!current || current.folder.source !== src || current.folder.path !== rootPath) {
           const f = unwrap(
             await app.api.GET('/api/v1/sources/{code}/folder', {
-              params: { path: { code: src }, query: { path: '' } },
+              params: { path: { code: src }, query: { path: rootPath } },
               signal: ctrl.signal,
             }),
           );
