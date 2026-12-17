@@ -14,7 +14,8 @@ import (
 
 // Config is the authentication configuration (CAFI_AUTH_FILE, spec 11 §2.1).
 // Secrets are read from the environment variables the file names, never from
-// the file itself.
+// the file itself. Any other string may reference an environment variable as
+// ${NAME}, expanded when the file is loaded (see expandConfig).
 type Config struct {
 	Auth struct {
 		// PublicURL is the origin users see: redirect URIs and cookies derive from it.
@@ -101,7 +102,8 @@ func LoadConfig(path string, getenv func(string) string) (*Settings, error) {
 	return ParseConfig(data, path, getenv)
 }
 
-// ParseConfig validates configuration text.
+// ParseConfig validates configuration text. getenv resolves the secrets and
+// the ${NAME} references.
 func ParseConfig(data []byte, name string, getenv func(string) string) (*Settings, error) {
 	var c Config
 	dec := toml.NewDecoder(bytes.NewReader(data))
@@ -111,6 +113,9 @@ func ParseConfig(data []byte, name string, getenv func(string) string) (*Setting
 		if errors.As(err, &strict) {
 			return nil, fmt.Errorf("auth file %s: unknown settings:\n%s", name, strict.String())
 		}
+		return nil, fmt.Errorf("auth file %s: %w", name, err)
+	}
+	if err := expandConfig(&c, getenv); err != nil {
 		return nil, fmt.Errorf("auth file %s: %w", name, err)
 	}
 	a := c.Auth

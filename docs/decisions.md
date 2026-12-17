@@ -2236,3 +2236,12 @@ record the design of the three specs; nothing is implemented by them.
 - **Folder-wide send needs the count.** `folder_id` takes `expected`, the number the person confirmed, and fails with 409 when it changed: no document the person
   has not seen is sent in bulk.
 - **Not done.** The "already in Paperless" check (open question 1: another hash), editable title and tags, the executor. Merging categories keeps the target's flag.
+
+### D230. `${NAME}` references in the auth file
+
+- **One generic mechanism, not per-field `*_env` settings.** Any string in `CAFI_AUTH_FILE` (`public_url`, `issuer`, `client_id`, `login_groups`, `audiences`, group-map entries...) may contain `${NAME}`;
+  it is replaced by the environment variable when the file is loaded, so one file serves every deployment and the instance's address and provider live in its environment.
+- **Never silently empty.** An unset or empty variable, an unterminated `${` or a `${...}` that is not a variable name is a load error naming the variable (or the setting, for a malformed
+  reference): the server and `cafi-server auth check` refuse to start rather than run with a blank issuer. `$NAME` and a lone `$` are literal.
+- **Secrets stay out of it.** The `*_env` settings name a variable and are not expanded; the client secret and the session key are read only from those variables, and neither they nor a
+  referenced variable's value appear in an error, a log line or `auth check`.

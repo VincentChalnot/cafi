@@ -168,3 +168,68 @@ func TestIDTokenValidation(t *testing.T) {
 		t.Error("discovery accepted a document of another issuer")
 	}
 }
+
+func TestConfigExpandsEnvironmentReferences(t *testing.T) {
+	text := `
+[auth]
+public_url = "${CAFI_PUBLIC_URL}"
+[auth.oidc]
+issuer = "${IDP}/application/o/cafi/"
+client_id = "${CLIENT}"
+client_secret_env = "S"
+audiences = ["${CLIENT}", "literal-$NAME", "costs $5"]
+login_groups = ["${GROUP}", "x-${GROUP}-y"]
+[[auth.group_map]]
+claim_group = "${GROUP}"
+group = "admins"
+`
+	e := map[string]string{
+		"CAFI_PUBLIC_URL": "https://cafi.example.net", "IDP": "https://auth.example.net", "CLIENT": "cafi-prod",
+		"GROUP": "cafi-users", "S": "s3cret-value", "CAFI_SESSION_KEY": key32,
+	}
+	st, err := authn.ParseConfig([]byte(text), "t", env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := st.OIDC
+	if st.PublicURL != "https://cafi.example.net" || o.Issuer != "https://auth.example.net/application/o/cafi/" || o.ClientID != "cafi-prod" {
+		t.Errorf("expanded: %q %q %q", st.PublicURL, o.Issuer, o.ClientID)
+	}
+	if got := strings.Join(o.Audiences, "|"); got != "cafi-prod|literal-$NAME|costs $5" {
+		t.Errorf("audiences: %s", got)
+	}
+	if got := strings.Join(o.LoginGroups, "|"); got != "cafi-users|x-cafi-users-y" {
+		t.Errorf("login_groups: %s", got)
+	}
+	if st.GroupMap[0].ClaimGroup != "cafi-users" {
+		t.Errorf("group_map: %+v", st.GroupMap)
+	}
+	// A *_env setting names a variable: it is not expanded, so a variable's value never becomes a variable name.
+	e["ENVNAME"] = "OTHER"
+	t2 := strings.Replace(text, `client_secret_env = "S"`, `client_secret_env = "${ENVNAME}"`, 1)
+	if _, err := authn.ParseConfig([]byte(t2), "t", env(e)); err == nil || !strings.Contains(err.Error(), "${ENVNAME}") {
+		t.Errorf("client_secret_env must stay literal: %v", err)
+	}
+}
+
+func TestConfigRefusesUnsetEmptyOrMalformedReferences(t *testing.T) {
+	base := func(issuer string) string {
+		return "[auth]\npublic_url = \"https://cafi.example.net\"\n[auth.oidc]\nissuer = \"" + issuer + "\"\nclient_id = \"c\"\nclient_secret_env = \"S\"\n"
+	}
+	e := map[string]string{"S": "s3cret-value", "CAFI_SESSION_KEY": key32, "EMPTY": ""}
+	for name, c := range map[string]struct{ text, want string }{
+		"unset":      {base("https://${NOPE}/"), "NOPE"},
+		"empty":      {base("https://${EMPTY}/"), "EMPTY"},
+		"unclosed":   {base("https://${NOPE/"), "unterminated"},
+		"not a name": {base("https://${s3cret-value}/"), "environment variable name"},
+	} {
+		_, err := authn.ParseConfig([]byte(c.text), "t", env(e))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want an error mentioning %q", name, err, c.want)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cret-value") {
+			t.Errorf("%s: the error leaks a value: %v", name, err)
+		}
+	}
+}
