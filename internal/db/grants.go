@@ -148,6 +148,14 @@ func (d *DB) SyncProviderGroups(ctx context.Context, userID int, want map[string
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	changes, err := syncProviderGroups(ctx, tx, userID, want)
+	if err != nil {
+		return nil, err
+	}
+	return changes, tx.Commit(ctx)
+}
+
+func syncProviderGroups(ctx context.Context, tx pgx.Tx, userID int, want map[string]bool) ([]string, error) {
 	var changes []string
 	for name, in := range want {
 		var gid int
@@ -157,6 +165,7 @@ func (d *DB) SyncProviderGroups(ctx context.Context, userID int, want map[string
 			return nil, err
 		}
 		var tag pgconn.CommandTag
+		var err error
 		if in {
 			tag, err = tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, origin) VALUES ($1, $2, 'idp') ON CONFLICT DO NOTHING`, gid, userID)
 			if err == nil && tag.RowsAffected() > 0 {
@@ -173,7 +182,7 @@ func (d *DB) SyncProviderGroups(ctx context.Context, userID int, want map[string
 		}
 	}
 	sort.Strings(changes)
-	return changes, tx.Commit(ctx)
+	return changes, nil
 }
 
 // ---- grants ----

@@ -504,6 +504,127 @@ func TestRevalidationBitesWithinTheDelay(t *testing.T) {
 	}
 }
 
+const mappedHousehold = "[[auth.group_map]]\nclaim_group = \"cafi-family\"\ngroup = \"household\"\n"
+
+func TestRefreshRejectsAnotherIdentity(t *testing.T) {
+	for _, via := range []string{"id_token", "userinfo", "changed issuer"} {
+		t.Run(via, func(t *testing.T) {
+			e := newOIDCEnv(t, oidcOpts{tail: mappedHousehold})
+			e.idp.AddUser(oidctest.User{Sub: "other", Groups: []string{"cafi-users", "cafi-family"}})
+			b := e.browser()
+			b.login("")
+			before := e.idp.TokenHits()
+			switch via {
+			case "id_token":
+				e.idp.IDTokenGroups = true
+				e.idp.RefreshSubject = "other"
+			case "userinfo":
+				e.idp.UserInfoSubject = "other"
+			case "changed issuer":
+				e.auth.St.OIDC.Issuer = "https://different.example.org"
+			}
+			e.clock.Advance(16 * time.Minute)
+			if code, _ := b.session(); code != http.StatusUnauthorized {
+				t.Fatalf("mismatched identity accepted: %d", code)
+			}
+			if via == "changed issuer" && e.idp.TokenHits() != before {
+				t.Error("sent a refresh token after the issuer changed")
+			}
+			var n int
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM group_members) + (SELECT count(*) FROM sessions)`).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("foreign membership or live session: count=%d, err=%v", n, err)
+			}
+		})
+	}
+}
+
+func sessionFreshness(t *testing.T, e *oidcEnv) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := e.d.Pool.QueryRow(t.Context(), `SELECT revalidated_at FROM sessions`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func TestRefreshRotationSurvivesUserInfoOutage(t *testing.T) {
+	e := newOIDCEnv(t, oidcOpts{})
+	b := e.browser()
+	b.login("")
+	before := sessionFreshness(t, e)
+	e.clock.Advance(16 * time.Minute)
+	e.idp.FailUserInfo = true
+	if code, _ := b.session(); code != http.StatusOK || !sessionFreshness(t, e).Equal(before) {
+		t.Fatalf("userinfo outage: status=%d, want live session with unchanged freshness", code)
+	}
+	e.idp.FailUserInfo = false
+	e.clock.Advance(time.Minute)
+	if code, _ := b.session(); code != http.StatusOK || !sessionFreshness(t, e).After(before) {
+		t.Fatalf("retry with rotated credential failed: %d", code)
+	}
+}
+
+func TestRefreshRotationSurvivesGroupFailure(t *testing.T) {
+	e := newOIDCEnv(t, oidcOpts{tail: mappedHousehold})
+	b := e.browser()
+	b.login("")
+	e.idp.SetUser(oidctest.User{Sub: "sub-alice", Groups: []string{"cafi-users", "cafi-family"}})
+	before := sessionFreshness(t, e)
+	e.clock.Advance(16 * time.Minute)
+	if _, err := e.d.Pool.Exec(t.Context(), `ALTER TABLE group_members ADD CONSTRAINT reject_sync CHECK (origin <> 'idp')`); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := b.session(); code != http.StatusInternalServerError || !sessionFreshness(t, e).Equal(before) {
+		t.Fatalf("failed refresh: status=%d, want 500 and unchanged freshness", code)
+	}
+	if _, err := e.d.Pool.Exec(t.Context(), `ALTER TABLE group_members DROP CONSTRAINT reject_sync`); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := b.session(); code != http.StatusOK || !sessionFreshness(t, e).After(before) {
+		t.Fatalf("retry with rotated credential failed: %d", code)
+	}
+	if auditCount(t, e, "group_synced") != 1 {
+		t.Fatal("retry did not apply the new membership exactly once")
+	}
+}
+
+func TestConcurrentRefreshUsesOneRotatingToken(t *testing.T) {
+	e := newOIDCEnv(t, oidcOpts{})
+	b := e.browser()
+	b.login("")
+	value := b.sessionCookie()
+	before := e.idp.TokenHits()
+	e.clock.Advance(16 * time.Minute)
+	// FromSession reads the clock immediately after loading the row. Stop
+	// each server there so both observe the same overdue one-use credential.
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	done := make(chan error, 2)
+	for range 2 {
+		s := authn.NewService(e.auth.St, e.d, e.auth.Log)
+		var once sync.Once
+		s.Now = func() time.Time {
+			once.Do(func() { ready <- struct{}{}; <-release })
+			return e.clock.Now()
+		}
+		go func() {
+			_, err := s.FromSession(t.Context(), value)
+			done <- err
+		}()
+	}
+	<-ready
+	<-ready
+	close(release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Errorf("concurrent authentication: %v", err)
+		}
+	}
+	if code, _ := b.session(); code != http.StatusOK || e.idp.TokenHits() != before+1 {
+		t.Fatalf("status=%d, refreshes=%d", code, e.idp.TokenHits()-before)
+	}
+}
+
 func TestRefreshTokensAreEncryptedAtRest(t *testing.T) {
 	e := newOIDCEnv(t, oidcOpts{})
 	b := e.browser()

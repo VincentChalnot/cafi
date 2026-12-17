@@ -77,6 +77,10 @@ type Provider struct {
 	AccessScope string
 	// NoRefreshToken suppresses refresh tokens.
 	NoRefreshToken bool
+	// RefreshSubject and UserInfoSubject simulate a provider mixing up identities.
+	RefreshSubject, UserInfoSubject string
+	// FailUserInfo simulates a provider outage after rotating a refresh token.
+	FailUserInfo bool
 	// NoEndSession removes end_session_endpoint from discovery.
 	NoEndSession bool
 
@@ -438,6 +442,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	case "refresh_token":
 		p.mu.Lock()
 		s, ok := p.refresh[r.PostForm.Get("refresh_token")]
+		delete(p.refresh, r.PostForm.Get("refresh_token"))
 		revoked := p.revokedSub[s]
 		p.mu.Unlock()
 		if !ok || revoked {
@@ -445,6 +450,9 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sub = s
+		if p.RefreshSubject != "" {
+			sub = p.RefreshSubject
+		}
 	default:
 		tokenError(w, "unsupported_grant_type")
 		return
@@ -473,6 +481,10 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Provider) userinfo(w http.ResponseWriter, r *http.Request) {
+	if p.FailUserInfo {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
@@ -483,6 +495,9 @@ func (p *Provider) userinfo(w http.ResponseWriter, r *http.Request) {
 	var c map[string]any
 	_ = json.Unmarshal(pb, &c)
 	sub, _ := c["sub"].(string)
+	if p.UserInfoSubject != "" {
+		sub = p.UserInfoSubject
+	}
 	p.mu.Lock()
 	u, ok := p.users[sub]
 	p.mu.Unlock()
