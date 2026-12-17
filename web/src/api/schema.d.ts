@@ -2987,7 +2987,7 @@ export interface paths {
                 400: components["responses"]["Error"];
                 401: components["responses"]["Error"];
                 403: components["responses"]["Error"];
-                /** @description No readable bytes, or a format previews are not made of: details.reason is not_local, changed, unsupported or disabled */
+                /** @description No readable bytes, or a format previews are not made of: details.reason is pending (asked for: pulled at the next session of the file's client, Retry-After), not_local, changed, unsupported or disabled */
                 404: {
                     headers: {
                         [name: string]: unknown;
