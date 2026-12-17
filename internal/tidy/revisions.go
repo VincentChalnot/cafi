@@ -15,8 +15,14 @@ import (
 	"github.com/VincentChalnot/cafi/internal/authz"
 )
 
+// RevisionFormat is the format of the revisions approved now. Format 2 hashes the verification basis of
+// each operation (the folder signature and complete snapshot it was proposed for); revisions approved
+// before carry no format (0) and no basis: they verify against their hash but are review-only.
+const RevisionFormat = 2
+
 // RevScope is what a revision covers.
 type RevScope struct {
+	Format   int      `json:"format,omitempty"`
 	Path     string   `json:"path"`
 	Side     string   `json:"side"`
 	Sources  []string `json:"sources"`
@@ -43,6 +49,8 @@ type RevOp struct {
 	Rationale   map[string]any `json:"rationale"`
 	Warnings    []Conflict     `json:"warnings"`
 	Note        string         `json:"note,omitempty"`
+	// Basis is the immutable verification basis the operation was proposed and approved for (format 2).
+	Basis *Basis `json:"basis,omitempty"`
 }
 
 // hashed is what the sha256 of a revision covers.
@@ -68,6 +76,9 @@ type Revision struct {
 	ApprovedAt time.Time `json:"approved_at"`
 	// Partial: the caller sees only some of the operations; the hash covers them all.
 	Partial bool `json:"partial,omitempty"`
+	// ReviewOnly: approved before revisions carried their verification basis; it can be read and its
+	// hash verified, but an executor must not run it.
+	ReviewOnly bool `json:"review_only,omitempty"`
 }
 
 func digest(h hashed) string {
@@ -179,7 +190,7 @@ func (s *Store) Approve(ctx context.Context, sc authz.Scope, userID int, planID 
 	if err := tx.QueryRow(ctx, `SELECT coalesce(max(rev), 0) + 1 FROM tidy_revisions WHERE plan_id = $1`, planID).Scan(&rev); err != nil {
 		return nil, err
 	}
-	scope := RevScope{Path: authz.Clean(req.Path), Side: side, Sources: p.Scope.Sources}
+	scope := RevScope{Format: RevisionFormat, Path: authz.Clean(req.Path), Side: side, Sources: p.Scope.Sources}
 	scope.Taxonomy = p.TaxonomyVer
 	ops := make([]RevOp, 0, len(picked))
 	for _, o := range picked {
@@ -221,7 +232,8 @@ func describe(m map[string]int) string {
 }
 
 func revOp(o OpRow) RevOp {
-	r := RevOp{ID: o.ID, Seq: o.Seq, Kind: o.Kind, NodeType: o.NodeType, SourceID: o.SrcSourceID, Source: o.SrcSource, SrcPath: o.SrcPath, Bytes: o.ImpactBytes, Files: o.ImpactFiles,
+	basis := o.Basis
+	r := RevOp{Basis: &basis, ID: o.ID, Seq: o.Seq, Kind: o.Kind, NodeType: o.NodeType, SourceID: o.SrcSourceID, Source: o.SrcSource, SrcPath: o.SrcPath, Bytes: o.ImpactBytes, Files: o.ImpactFiles,
 		DependsOn: append([]int64{}, o.DependsOn...), Rationale: o.Rationale, Warnings: []Conflict{}, Note: o.Note}
 	if r.Rationale == nil {
 		r.Rationale = map[string]any{}
@@ -260,6 +272,7 @@ func scanRevision(row pgx.Row) (*Revision, error) {
 	}
 	_ = json.Unmarshal(scope, &r.Scope)
 	_ = json.Unmarshal(ops, &r.Ops)
+	r.ReviewOnly = r.Scope.Format < RevisionFormat
 	return &r, nil
 }
 

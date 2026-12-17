@@ -63,6 +63,9 @@ func RenderMarkdown(r *Revision) []byte {
 	if r.Note != "" {
 		fmt.Fprintf(&b, "- Note: %s\n", r.Note)
 	}
+	if r.ReviewOnly {
+		b.WriteString("- **Review only**: approved before revisions carried their verification basis; it cannot be exported for execution.\n")
+	}
 	if r.Partial {
 		b.WriteString("- **Partial view**: you see only the operations on folders you may browse; the hash covers them all.\n")
 	}

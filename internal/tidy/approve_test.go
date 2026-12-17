@@ -9,6 +9,7 @@ import (
 
 	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/testdb"
 )
 
 // accepted puts the operations of the household that can be accepted in that state.
@@ -190,4 +191,97 @@ func insertDeleteCopy(t *testing.T, w *world, planID int64, path, kept, blake3 s
 		t.Fatal(err)
 	}
 	return id
+}
+
+func TestApprovalWaitsForTheValidatedEditOfAnAcceptedOperation(t *testing.T) {
+	w := household(t)
+	p, _ := w.plan(CreateRequest{})
+	ctx := context.Background()
+	acceptAll(t, w, p)
+	edited := w.op(p.ID, "Downloads/Impots 2023")
+	if edited.State != StateAccepted && edited.State != StateEdited {
+		t.Fatalf("%s", edited.State)
+	}
+	// Hold the edit of the destination after it was written and before its conflicts are recomputed.
+	barrier := testdb.Hold(t, w.d.Pool, `BEFORE UPDATE ON tidy_ops FOR EACH ROW WHEN (NEW.dst_path IS DISTINCT FROM OLD.dst_path)`)
+	patched := make(chan error, 1)
+	go func() {
+		_, err := w.store.PatchOp(ctx, w.sc, w.vincent, p.ID, edited.ID, OpPatch{DstPath: str("Documents/Factures")}) // a folder that exists
+		patched <- err
+	}()
+	barrier.Wait(1)
+	type approval struct {
+		res *ApproveResult
+		err error
+	}
+	approved := make(chan approval, 1)
+	go func() {
+		res, err := w.store.Approve(ctx, w.sc, w.vincent, p.ID, ApproveRequest{})
+		approved <- approval{res, err}
+	}()
+	barrier.Wait(2) // approval is waiting for the plan lock the edit holds
+	barrier.Release()
+	if err := <-patched; err != nil {
+		t.Fatal(err)
+	}
+	a := <-approved
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+	if a.res.Excluded["blocked"]+a.res.Excluded["stale"] != 1 { // an accepted operation that meets a blocking conflict is flagged stale
+		t.Fatalf("the edited operation froze with the validation of its previous target: %+v", a.res.Excluded)
+	}
+	for _, o := range a.res.Revision.Ops {
+		if o.ID == edited.ID {
+			t.Fatalf("a revision holds an operation whose target conflicts: %+v", o)
+		}
+	}
+}
+
+func TestRevisionsAttestTheFolderBasisOfEachOperation(t *testing.T) {
+	w := household(t)
+	p, _ := w.plan(CreateRequest{})
+	ctx := context.Background()
+	acceptAll(t, w, p)
+	res, err := w.store.Approve(ctx, w.sc, w.vincent, p.ID, ApproveRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := w.store.GetRevision(ctx, w.sc, p.ID, 1)
+	if err != nil || r.ReviewOnly || r.Scope.Format != RevisionFormat || !VerifyRevision(r) {
+		t.Fatalf("%+v %v", r, err)
+	}
+	sigs := map[string]bool{}
+	for _, o := range r.Ops {
+		if o.Basis == nil || o.Basis.FolderSig == "" || o.Basis.DecisionID == 0 || o.Basis.Layout == "" || o.Basis.Rule == "" {
+			t.Fatalf("an operation without its verification basis: %+v", o)
+		}
+		sigs[o.Basis.FolderSig] = true
+	}
+	if len(sigs) != len(r.Ops) {
+		t.Fatalf("%d signatures for %d folders", len(sigs), len(r.Ops))
+	}
+	// The basis is part of the hashed payload: changing one signature breaks the digest.
+	forged := *res.Revision
+	forged.Ops = append([]RevOp(nil), r.Ops...)
+	b := *forged.Ops[0].Basis
+	b.FolderSig = "forged"
+	forged.Ops[0].Basis = &b
+	if VerifyRevision(&forged) {
+		t.Fatal("the hash does not cover the basis")
+	}
+	// A revision approved before the basis was recorded verifies against its hash but is review-only.
+	legacyOps := append([]RevOp(nil), r.Ops...)
+	for i := range legacyOps {
+		legacyOps[i].Basis = nil
+	}
+	legacyScope := r.Scope
+	legacyScope.Format = 0
+	sum := digest(hashed{Scope: legacyScope, Layout: r.Layout, Ops: legacyOps})
+	w.exec(`ALTER TABLE tidy_revisions DISABLE TRIGGER USER`)
+	w.exec(`UPDATE tidy_revisions SET scope = $1, ops = $2, sha256 = $3 WHERE rev = 1`, jsonb(legacyScope), jsonb(legacyOps), sum)
+	old, err := w.store.GetRevision(ctx, w.sc, p.ID, 1)
+	if err != nil || !old.ReviewOnly || !VerifyRevision(old) {
+		t.Fatalf("%+v %v", old, err)
+	}
 }

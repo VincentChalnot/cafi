@@ -262,6 +262,9 @@ func tidyCmd() *cobra.Command {
 			if r.Partial {
 				return fmt.Errorf("this user does not see every operation of the revision")
 			}
+			if r.ReviewOnly && !md {
+				return fmt.Errorf("this revision was approved before revisions carried their verification basis: it is review-only (use --md)")
+			}
 			if md {
 				_, err = os.Stdout.Write(tidy.RenderMarkdown(r))
 				return err

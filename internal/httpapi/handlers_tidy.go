@@ -582,10 +582,11 @@ func (s *Server) listRevisions(w http.ResponseWriter, r *http.Request, p *authn.
 		Note       string `json:"note"`
 		Operations int    `json:"operations"`
 		Partial    bool   `json:"partial"`
+		ReviewOnly bool   `json:"review_only"`
 	}
 	out := make([]item, 0, len(revs))
 	for _, v := range revs {
-		out = append(out, item{Rev: v.Rev, SHA256: v.SHA256, ApprovedBy: v.ApprovedBy, ApprovedAt: isoTime(v.ApprovedAt), Note: v.Note, Operations: len(v.Ops), Partial: v.Partial})
+		out = append(out, item{Rev: v.Rev, SHA256: v.SHA256, ApprovedBy: v.ApprovedBy, ApprovedAt: isoTime(v.ApprovedAt), Note: v.Note, Operations: len(v.Ops), Partial: v.Partial, ReviewOnly: v.ReviewOnly})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revisions": out})
 	return nil
@@ -631,6 +632,9 @@ func (s *Server) exportRevision(w http.ResponseWriter, r *http.Request, p *authn
 	}
 	if v.Partial {
 		return errf(http.StatusForbidden, CodeForbidden, "exporting a revision needs access to all of its operations")
+	}
+	if v.ReviewOnly {
+		return errf(http.StatusConflict, CodeConflict, "this revision was approved before revisions carried their verification basis: it is review-only; approve the plan again to export it")
 	}
 	s.audit(r, p, "plan_export", 0, "", map[string]any{"plan_id": v.PlanID, "rev": v.Rev, "sha256": v.SHA256})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
