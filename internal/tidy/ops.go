@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/VincentChalnot/cafi/internal/authz"
+	"github.com/VincentChalnot/cafi/internal/db"
 )
 
 // OpFilter selects operations. Path is a prefix on the source side (Side "source", the default) or the
@@ -433,8 +434,8 @@ func (s *Store) PatchOp(ctx context.Context, sc authz.Scope, userID int, planID,
 			return nil, invalid("state must be accepted, rejected or proposed")
 		}
 	}
-	// Step 1: the edit and the cheap transitions, in one transaction.
-	tx, err := s.Pool.Begin(ctx)
+	// Edit, validate and optionally accept without releasing the plan lock.
+	tx, err := s.beginPlan(ctx, planID)
 	if err != nil {
 		return nil, err
 	}
@@ -460,7 +461,7 @@ func (s *Store) PatchOp(ctx context.Context, sc authz.Scope, userID int, planID,
 		newDst = &d
 	}
 	if patch.Collision != nil {
-		facts, err := s.newFacts(ctx, []int{o.SrcSourceID})
+		facts, err := s.newFacts(ctx, db.Queries{Conn: tx}, []int{o.SrcSourceID})
 		if err != nil {
 			return nil, err
 		}
@@ -520,23 +521,23 @@ func (s *Store) PatchOp(ctx context.Context, sc authz.Scope, userID int, planID,
 			return nil, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := s.recomputeTx(ctx, tx, planID); err != nil {
 		return nil, err
 	}
-	if err := s.recompute(ctx, planID); err != nil {
-		return nil, err
-	}
-	// Step 2: accepting, once the conflicts are those of the edited operation.
+	// Refusing acceptance still returns the validated edit.
 	res := &PatchResult{}
 	if want == StateAccepted {
-		refused, err := s.accept(ctx, planID, opID, userID, nil)
+		refused, err := accept(ctx, tx, planID, opID, userID, nil)
 		if err != nil {
 			return nil, err
 		}
 		res.AcceptRefused = refused
 	}
-	out, err := s.queryOps(ctx, `SELECT `+opColumns+` `+opFrom+` WHERE o.id = $1`, opID)
+	out, err := queryOpsTx(ctx, tx, `SELECT `+opColumns+` `+opFrom+` WHERE o.id = $1`, opID)
 	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	res.Op = &out[0]
@@ -570,12 +571,7 @@ func sameRationale(a, b map[string]any) bool { return string(jsonb(a)) == string
 
 // accept moves an operation to accepted (or edited when its target is the person's), unless it is stale
 // or blocked; the reason is returned when it is refused.
-func (s *Store) accept(ctx context.Context, planID, opID int64, userID int, batch *int64) (string, error) {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+func accept(ctx context.Context, tx pgx.Tx, planID, opID int64, userID int, batch *int64) (string, error) {
 	rows, err := queryOpsTx(ctx, tx, `SELECT `+opColumns+` `+opFrom+` WHERE o.id = $1 AND o.plan_id = $2 FOR UPDATE OF o`, opID, planID)
 	if err != nil || len(rows) == 0 {
 		return "", err
@@ -601,7 +597,7 @@ func (s *Store) accept(ctx context.Context, planID, opID int64, userID int, batc
 	if err := event(ctx, tx, o.ID, userID, "accepted", before.State, to, map[string]any{"before": before, "after": snap(&o)}, batch); err != nil {
 		return "", err
 	}
-	return "", tx.Commit(ctx)
+	return "", nil
 }
 
 // takenTargets are the targets of the plan's other active operations, folded, and the folded names
@@ -680,11 +676,16 @@ func (s *Store) Bulk(ctx context.Context, sc authz.Scope, userID int, planID int
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.queryOps(ctx, `SELECT `+opColumns+` `+opFrom+` WHERE `+w+` AND o.state IN ('proposed', 'accepted', 'edited', 'rejected') ORDER BY o.seq, o.id`, a.vals...)
+	batch, err := s.nextBatch(ctx)
 	if err != nil {
 		return nil, err
 	}
-	batch, err := s.nextBatch(ctx)
+	tx, err := s.beginPlan(ctx, planID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := queryOpsTx(ctx, tx, `SELECT `+opColumns+` `+opFrom+` WHERE `+w+` AND o.state IN ('proposed', 'accepted', 'edited', 'rejected') ORDER BY o.seq, o.id`, a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -696,7 +697,7 @@ func (s *Store) Bulk(ctx context.Context, sc authz.Scope, userID int, planID int
 				res.Skipped["already_accepted"]++
 				continue
 			}
-			why, err := s.accept(ctx, planID, o.ID, userID, &batch)
+			why, err := accept(ctx, tx, planID, o.ID, userID, &batch)
 			if err != nil {
 				return nil, err
 			}
@@ -713,7 +714,7 @@ func (s *Store) Bulk(ctx context.Context, sc authz.Scope, userID int, planID int
 			if o.State == to {
 				continue
 			}
-			if err := s.setState(ctx, planID, o, to, userID, batch); err != nil {
+			if err := setState(ctx, tx, o, to, userID, batch); err != nil {
 				if err == ErrConflict {
 					res.Skipped["another_operation_covers_it"]++
 					continue
@@ -725,16 +726,13 @@ func (s *Store) Bulk(ctx context.Context, sc authz.Scope, userID int, planID int
 			if !hasCode(o.Conflicts, CodeDstExists) && !hasCode(o.Conflicts, CodeDstTakenByOp) && !hasCode(o.Conflicts, CodeDstCaseCollision) {
 				continue
 			}
-			if err := s.suffix(ctx, planID, o, userID, batch); err != nil {
-				return nil, err
-			}
-			if err := s.recompute(ctx, planID); err != nil {
+			if err := s.suffix(ctx, tx, planID, o, userID, batch); err != nil {
 				return nil, err
 			}
 			res.Changed++
 		}
 	}
-	if err := s.recompute(ctx, planID); err != nil {
+	if err := s.publish(ctx, tx, planID); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -755,8 +753,8 @@ func (s *Store) nextBatch(ctx context.Context) (int64, error) {
 	return id, err
 }
 
-func (s *Store) setState(ctx context.Context, planID int64, o OpRow, to string, userID int, batch int64) error {
-	tx, err := s.Pool.Begin(ctx)
+func setState(ctx context.Context, parent pgx.Tx, o OpRow, to string, userID int, batch int64) error {
+	tx, err := parent.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -779,16 +777,11 @@ func (s *Store) setState(ctx context.Context, planID int64, o OpRow, to string, 
 	return tx.Commit(ctx)
 }
 
-func (s *Store) suffix(ctx context.Context, planID int64, o OpRow, userID int, batch int64) error {
+func (s *Store) suffix(ctx context.Context, tx pgx.Tx, planID int64, o OpRow, userID int, batch int64) error {
 	if o.DstPath == nil {
 		return nil
 	}
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	facts, err := s.newFacts(ctx, []int{o.SrcSourceID})
+	facts, err := s.newFacts(ctx, db.Queries{Conn: tx}, []int{o.SrcSourceID})
 	if err != nil {
 		return err
 	}
@@ -818,7 +811,7 @@ func (s *Store) suffix(ctx context.Context, planID int64, o OpRow, userID int, b
 	if err := event(ctx, tx, o.ID, userID, "edited", before.State, state, map[string]any{"before": before, "after": snap(&o), "collision": CollisionSuffix}, &batch); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 // UndoBatch reverses a bulk action: every operation it changed that nobody touched since goes back to
@@ -835,6 +828,11 @@ func (s *Store) UndoBatch(ctx context.Context, sc authz.Scope, userID int, planI
 	if len(evs) == 0 {
 		return 0, 0, ErrNotFound
 	}
+	parent, err := s.beginPlan(ctx, planID)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = parent.Rollback(ctx) }()
 	seen := map[int64]bool{}
 	for _, e := range evs { // newest first: the first event of an operation is the last thing the batch did to it
 		if seen[e.OpID] {
@@ -848,7 +846,7 @@ func (s *Store) UndoBatch(ctx context.Context, sc authz.Scope, userID int, planI
 		if af, ok := e.Patch["after"]; ok {
 			_ = json.Unmarshal(jsonb(af), &after)
 		}
-		tx, err := s.Pool.Begin(ctx)
+		tx, err := parent.Begin(ctx)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -881,7 +879,7 @@ func (s *Store) UndoBatch(ctx context.Context, sc authz.Scope, userID int, planI
 		}
 		restored++
 	}
-	return restored, left, s.recompute(ctx, planID)
+	return restored, left, s.publish(ctx, parent, planID)
 }
 
 // ---- trees -------------------------------------------------------------------------------

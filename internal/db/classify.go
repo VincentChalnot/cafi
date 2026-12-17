@@ -67,16 +67,16 @@ func scanDecision(row pgx.Row) (*Decision, error) {
 // source, prompt, model and input already on record is not added again (the
 // work is idempotent): inserted is false and the existing id is returned. A
 // "to review" mark (kind unknown) is not a verdict and never conflicts.
-func (d *DB) InsertDecision(ctx context.Context, x Decision) (id int64, inserted bool, err error) {
+func (d Queries) InsertDecision(ctx context.Context, x Decision) (id int64, inserted bool, err error) {
 	reasons, _ := json.Marshal(nonNilStrings(x.Reasons))
-	err = d.Pool.QueryRow(ctx, `
+	err = d.Conn.QueryRow(ctx, `
 		INSERT INTO decisions (source_id, node_type, path, kind, theme, confidence, reasons, source, needs_review, prompt_version, model, input_hash, summary_version, note, decided_by, batch_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		ON CONFLICT (source_id, node_type, path, source, prompt_version, model, input_hash) WHERE source <> 'human' AND kind <> 'unknown' DO NOTHING
 		RETURNING id`, x.SourceID, x.NodeType, x.Path, x.Kind, x.Theme, x.Confidence, reasons, x.Source, x.NeedsReview,
 		x.PromptVersion, x.Model, x.InputHash, x.SummaryVersion, x.Note, x.DecidedBy, x.BatchID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = d.Pool.QueryRow(ctx, `SELECT id FROM decisions WHERE source_id = $1 AND node_type = $2 AND path = $3 AND source = $4
+		err = d.Conn.QueryRow(ctx, `SELECT id FROM decisions WHERE source_id = $1 AND node_type = $2 AND path = $3 AND source = $4
 			AND prompt_version = $5 AND model = $6 AND input_hash = $7 AND kind <> 'unknown'`, x.SourceID, x.NodeType, x.Path, x.Source, x.PromptVersion, x.Model, x.InputHash).Scan(&id)
 		return id, false, err
 	}
@@ -92,8 +92,8 @@ func nonNilStrings(s []string) []string {
 
 // CurrentDecision returns the effective decision of a node (nil if none): a
 // human one beats anything, otherwise the latest.
-func (d *DB) CurrentDecision(ctx context.Context, sourceID int, nodeType, path string) (*Decision, error) {
-	x, err := scanDecision(d.Pool.QueryRow(ctx, `SELECT `+decisionColumns+` FROM current_decisions WHERE source_id = $1 AND node_type = $2 AND path = $3`, sourceID, nodeType, path))
+func (d Queries) CurrentDecision(ctx context.Context, sourceID int, nodeType, path string) (*Decision, error) {
+	x, err := scanDecision(d.Conn.QueryRow(ctx, `SELECT `+decisionColumns+` FROM current_decisions WHERE source_id = $1 AND node_type = $2 AND path = $3`, sourceID, nodeType, path))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -504,8 +504,8 @@ func (d *DB) GetCoherence(ctx context.Context, sourceID int, path string) (*Cohe
 
 // SaveSignature stores the embedding of the folder signature of a human
 // decision, for the few-shot lookup.
-func (d *DB) SaveSignature(ctx context.Context, decisionID int64, modelID int, signature string, vec []float32) error {
-	_, err := d.Pool.Exec(ctx, `
+func (d Queries) SaveSignature(ctx context.Context, decisionID int64, modelID int, signature string, vec []float32) error {
+	_, err := d.Conn.Exec(ctx, `
 		INSERT INTO decision_signatures (decision_id, model_id, signature, embedding) VALUES ($1, $2, $3, $4::public.halfvec)
 		ON CONFLICT (decision_id) DO UPDATE SET model_id = EXCLUDED.model_id, signature = EXCLUDED.signature, embedding = EXCLUDED.embedding`,
 		decisionID, modelID, signature, VecText(vec))

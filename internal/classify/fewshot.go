@@ -100,57 +100,79 @@ func (s *Curator) examples(ctx context.Context, f *db.Folder, sum *Summary) ([]E
 // now on and, for a folder, feeds the few-shot examples of similar folders. An
 // empty kind for a file node defaults to "file".
 func (s *Curator) Correct(ctx context.Context, by int, sourceID int, nodeType, p, kind, theme, note string) (int64, error) {
-	return s.CorrectBatch(ctx, by, nil, sourceID, nodeType, p, kind, theme, note)
+	c, err := s.PrepareCorrection(ctx, by, sourceID, nodeType, p, kind, theme, note)
+	if err != nil {
+		return 0, err
+	}
+	return c.Record(ctx, s.DB.Queries, nil)
 }
 
-// CorrectBatch is Correct as part of a bulk action: the decision carries the batch id, so the
-// whole action can be undone at once.
-func (s *Curator) CorrectBatch(ctx context.Context, by int, batch *int64, sourceID int, nodeType, p, kind, theme, note string) (int64, error) {
+// Correction holds a validated human decision and its optional few-shot example.
+type Correction struct {
+	decision  db.Decision
+	modelID   int
+	signature string
+	vector    []float32
+}
+
+// PrepareCorrection does the expensive work (including any embedding request)
+// before the decision transaction begins.
+func (s *Curator) PrepareCorrection(ctx context.Context, by int, sourceID int, nodeType, p, kind, theme, note string) (*Correction, error) {
 	if nodeType == db.NodeFileNode {
 		kind = db.KindFile
 	}
 	switch kind {
 	case db.KindProject, db.KindBlock, db.KindMixed, db.KindFile:
 	default:
-		return 0, fmt.Errorf("kind %q is not one of project, thematic_block, mixed", kind)
+		return nil, fmt.Errorf("kind %q is not one of project, thematic_block, mixed", kind)
 	}
 	theme = strings.TrimSpace(theme)
 	if kind == db.KindMixed {
 		theme = "" // a mixed folder has no theme
 	}
 	if kind != db.KindMixed && theme == "" {
-		return 0, fmt.Errorf("a %s needs a theme", kind)
+		return nil, fmt.Errorf("a %s needs a theme", kind)
 	}
-	id, _, err := s.DB.InsertDecision(ctx, db.Decision{
+	c := &Correction{decision: db.Decision{
 		SourceID: sourceID, NodeType: nodeType, Path: p, Kind: kind, Theme: theme, Confidence: 1, Source: db.SrcHuman, Note: note,
-		Reasons: nonEmpty(note), DecidedBy: authorOf(by), BatchID: batch,
-	})
-	if err != nil || nodeType != db.NodeFolder {
-		return id, err
+		Reasons: nonEmpty(note), DecidedBy: authorOf(by),
+	}}
+	if nodeType != db.NodeFolder || s.Embed == nil || s.Embed.ActiveModel() == nil {
+		return c, nil
 	}
-	// The baseline of the next rescan: what the folder held when the human decided.
-	if err := s.DB.SnapshotFolder(ctx, sourceID, p); err != nil {
-		return id, err
-	}
-	if s.Embed == nil || s.Embed.ActiveModel() == nil {
-		return id, nil
-	}
-	f, ferr := s.DB.FolderOf(ctx, sourceID, p)
-	if ferr != nil {
-		return id, nil
+	f, err := s.DB.FolderOf(ctx, sourceID, p)
+	if err != nil {
+		return c, nil
 	}
 	sum, err := s.builder.Build(ctx, f)
 	if err != nil {
-		return id, err
+		return nil, err
 	}
 	sig := Signature(sum)
 	vec, err := s.Embed.QueryVector(ctx, sig)
 	if err != nil {
-		// The correction stands; it will be matched by tree proximity only.
 		s.Log.Warn("classification: no signature stored for a correction (embedder unavailable)", "path", p, "error", err)
-		return id, nil
+		return c, nil
 	}
-	return id, s.DB.SaveSignature(ctx, id, s.Embed.ActiveModel().ID, sig, vec)
+	c.modelID, c.signature, c.vector = s.Embed.ActiveModel().ID, sig, vec
+	return c, nil
+}
+
+// Record stores the correction, baseline and example on the caller's connection.
+func (c *Correction) Record(ctx context.Context, q db.Queries, batch *int64) (int64, error) {
+	d := c.decision
+	d.BatchID = batch
+	id, _, err := q.InsertDecision(ctx, d)
+	if err != nil || d.NodeType != db.NodeFolder {
+		return id, err
+	}
+	if err := q.SnapshotFolder(ctx, d.SourceID, d.Path); err != nil {
+		return id, err
+	}
+	if c.vector != nil {
+		err = q.SaveSignature(ctx, id, c.modelID, c.signature, c.vector)
+	}
+	return id, err
 }
 
 // authorOf is the author column of a decision: nil when nobody (0) took it.

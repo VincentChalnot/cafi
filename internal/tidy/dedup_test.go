@@ -227,3 +227,42 @@ func TestNearClustersNeedAnExplicitChoice(t *testing.T) {
 		t.Fatalf("%+v %v", kept, err)
 	}
 }
+
+func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
+	w, dups := dupWorld(t)
+	ctx := context.Background()
+	id := clusterOf(t, w, dups, w.sc)
+	first, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(q string) int {
+		var n int
+		if err := w.d.Pool.QueryRow(ctx, q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	ops, reviews, events := count(`SELECT count(*) FROM tidy_ops`), count(`SELECT count(*) FROM dedup_reviews`), count(`SELECT count(*) FROM tidy_op_events`)
+	// Contradicts the first decision: the path it keeps is quarantined by the first, the others by this one.
+	_, err = w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep, PlanID: first.PlanID, Keep: []string{"home:Downloads/facture.pdf"}})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("a contradictory decision: %v", err)
+	}
+	if got := count(`SELECT count(*) FROM tidy_ops`); got != ops {
+		t.Fatalf("operations %d -> %d: a refused decision left rows behind", ops, got)
+	}
+	if count(`SELECT count(*) FROM dedup_reviews`) != reviews || count(`SELECT count(*) FROM tidy_op_events`) != events {
+		t.Fatal("a refused decision left a review or history behind")
+	}
+	// What the plan holds is still exactly the first decision and still approvable.
+	res, err := w.store.Approve(ctx, w.sc, w.vincent, first.PlanID, ApproveRequest{})
+	if err != nil || len(res.Revision.Ops) != 2 || len(res.Excluded) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for _, o := range res.Revision.Ops {
+		if o.SrcPath == "Documents/Factures/facture.pdf" {
+			t.Fatalf("the exported revision quarantines the path the first decision kept")
+		}
+	}
+}

@@ -107,9 +107,9 @@ func (ss searchScope) cond(p authz.Perm, a *sqlArgs, src, path string) string {
 // them when codes is empty). Unknown codes, and codes of sources the scope does not
 // show, are reported in missing: a hidden source is indistinguishable from an absent
 // one. When two shown sources share a code the caller's own is meant.
-func (d *DB) SourceIDsByCode(ctx context.Context, sc authz.Scope, codes []string) (ids []int, missing []string, err error) {
+func (d Queries) SourceIDsByCode(ctx context.Context, sc authz.Scope, codes []string) (ids []int, missing []string, err error) {
 	var a sqlArgs
-	rows, err := d.Pool.Query(ctx, `SELECT id, code FROM sources s WHERE `+sc.SourceCond(authz.Browse, a.add, "s.id")+
+	rows, err := d.Conn.Query(ctx, `SELECT id, code FROM sources s WHERE `+sc.SourceCond(authz.Browse, a.add, "s.id")+
 		` ORDER BY (s.user_id = `+a.add(sc.UserID)+`) DESC, id`, a.vals...)
 	if err != nil {
 		return nil, nil, err

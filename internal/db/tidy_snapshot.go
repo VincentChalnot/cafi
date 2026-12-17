@@ -77,8 +77,8 @@ type TidyCategory struct {
 // TidyTaxonomy maps every normalised theme label that belongs to a category to that category,
 // and returns a version of the validated part (it changes when a category is validated, renamed
 // or loses or gains a label). The canonical names are also keys of themselves.
-func (d *DB) TidyTaxonomy(ctx context.Context) (map[string]TidyCategory, string, error) {
-	rows, err := d.Pool.Query(ctx, `
+func (d Queries) TidyTaxonomy(ctx context.Context) (map[string]TidyCategory, string, error) {
+	rows, err := d.Conn.Query(ctx, `
 		SELECT l.label, c.canonical, c.status = 'validated', c.paperless
 		  FROM theme_labels l JOIN theme_categories c ON c.id = l.category_id
 		 ORDER BY c.canonical, l.label`)
@@ -102,7 +102,7 @@ func (d *DB) TidyTaxonomy(ctx context.Context) (map[string]TidyCategory, string,
 	if err := rows.Err(); err != nil {
 		return nil, "", err
 	}
-	cats, err := d.Pool.Query(ctx, `SELECT canonical FROM theme_categories WHERE status = 'validated' ORDER BY canonical`)
+	cats, err := d.Conn.Query(ctx, `SELECT canonical FROM theme_categories WHERE status = 'validated' ORDER BY canonical`)
 	if err != nil {
 		return nil, "", err
 	}
@@ -121,8 +121,8 @@ func (d *DB) TidyTaxonomy(ctx context.Context) (map[string]TidyCategory, string,
 
 // ImmichFolders lists the distinct folders Immich imported files from in a source: they are
 // managed by Immich and never the source nor the target of a tidy operation.
-func (d *DB) ImmichFolders(ctx context.Context, sourceID int) ([]string, error) {
-	rows, err := d.Pool.Query(ctx, `
+func (d Queries) ImmichFolders(ctx context.Context, sourceID int) ([]string, error) {
+	rows, err := d.Conn.Query(ctx, `
 		SELECT DISTINCT i.folder FROM imported_files i JOIN imports im ON im.id = i.import_id
 		 WHERE im.kind = 'immich' AND im.source_id = $1 ORDER BY 1`, sourceID)
 	if err != nil {
@@ -141,8 +141,8 @@ func (d *DB) ImmichFolders(ctx context.Context, sourceID int) ([]string, error) 
 }
 
 // SourceSeen is when each source last spoke to the server.
-func (d *DB) SourceSeen(ctx context.Context, sourceIDs []int) (map[int]*time.Time, error) {
-	rows, err := d.Pool.Query(ctx, `SELECT id, last_seen_at FROM sources WHERE id = ANY($1)`, sourceIDs)
+func (d Queries) SourceSeen(ctx context.Context, sourceIDs []int) (map[int]*time.Time, error) {
+	rows, err := d.Conn.Query(ctx, `SELECT id, last_seen_at FROM sources WHERE id = ANY($1)`, sourceIDs)
 	if err != nil {
 		return nil, err
 	}

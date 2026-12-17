@@ -6,9 +6,11 @@ import "context"
 // verdicts, the layout or the taxonomy, and records why in the operation's history. It is set-based:
 // one statement for any number of operations. planID 0 sweeps every plan that is not archived.
 // It returns how many operations became stale.
-func (d *DB) MarkTidyStale(ctx context.Context, planID int64, layoutHash, taxonomyVer string) (int, error) {
-	tag, err := d.Pool.Exec(ctx, `
-		WITH checked AS (
+func (d Queries) MarkTidyStale(ctx context.Context, planID int64, layoutHash, taxonomyVer string) (int, error) {
+	tag, err := d.Conn.Exec(ctx, `
+		WITH plans AS MATERIALIZED (
+            SELECT id FROM tidy_plans WHERE status <> 'archived' AND ($1 = 0 OR id = $1) ORDER BY id FOR UPDATE
+        ), checked AS (
 		    SELECT o.id, o.state,
 		           CASE
 		             WHEN o.node_type = 'folder' AND (f.id IS NULL OR f.file_count = 0) THEN 'src_gone'
@@ -28,7 +30,7 @@ func (d *DB) MarkTidyStale(ctx context.Context, planID int64, layoutHash, taxono
 		             WHEN o.node_type = 'folder' AND o.basis->>'taxonomy' <> $3 THEN 'taxonomy_changed'
 		           END AS reason
 		      FROM tidy_ops o
-		      JOIN tidy_plans p ON p.id = o.plan_id AND p.status <> 'archived'
+		      JOIN plans p ON p.id = o.plan_id
 		      JOIN sources s ON s.id = o.src_source_id
 		      LEFT JOIN folders f ON o.node_type = 'folder' AND f.source_id = o.src_source_id AND f.path = o.src_path
 		      `+FolderDecisionLateral+`
