@@ -24,7 +24,7 @@ func TestTidyPlanCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob, _ := d.UpsertBlob(ctx, "b1", "application/pdf", 100)
+	blob, _ := d.UpsertBlob(ctx, src, "b1", "application/pdf", 100)
 	if err := d.UpsertFilePath(ctx, src, "Downloads/Impots", "a.pdf", blob, 1700000000); err != nil {
 		t.Fatal(err)
 	}

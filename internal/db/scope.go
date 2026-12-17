@@ -21,17 +21,6 @@ func below(prefix, path string) bool {
 	return prefix == "" || strings.HasPrefix(path, prefix+"/")
 }
 
-// allSourcesVisible reports whether the scope shows every source of the database
-// entirely, so that global counters are the user's own (the single-user case keeps
-// its cheap queries).
-func (d *DB) allSourcesVisible(ctx context.Context, sc authz.Scope) (bool, error) {
-	var n int
-	if err := d.Pool.QueryRow(ctx, `SELECT count(*) FROM sources`).Scan(&n); err != nil {
-		return false, err
-	}
-	return n == len(sc.FullSources(authz.Browse)), nil
-}
-
 type folderTotals struct {
 	files, size int64
 	mime        map[string]int64
@@ -111,7 +100,8 @@ func (d *DB) adjustFolders(ctx context.Context, sc authz.Scope, fs []Folder) err
 			return err
 		}
 		for _, h := range under {
-			t := totals[h]
+			t, exists := totals[h]
+			if !exists { continue }
 			f.FileCount -= t.files
 			f.TotalSize -= t.size
 			for k, n := range t.mime {

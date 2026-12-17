@@ -68,7 +68,7 @@ func (s *stack) service(cfg aiconfig.Embedder) *Service {
 func (s *stack) content(name, processor string, texts ...string) int {
 	s.t.Helper()
 	ctx := context.Background()
-	id, err := s.d.UpsertBlob(ctx, "hash-"+name, "text/plain", int64(len(name)))
+	id, err := s.d.UpsertBlob(ctx, s.src, "hash-"+name, "text/plain", int64(len(name)))
 	if err != nil {
 		s.t.Fatal(err)
 	}

@@ -73,7 +73,7 @@ func newStackOn(t *testing.T, local bool) *stack {
 		if f.Excluded || f.MimeSniffed != "application/pdf" {
 			continue
 		}
-		id, err := d.UpsertBlob(ctx, f.Blake3, f.MimeSniffed, f.Size)
+		id, err := d.UpsertBlob(ctx, src, f.Blake3, f.MimeSniffed, f.Size)
 		if err != nil {
 			t.Fatal(err)
 		}

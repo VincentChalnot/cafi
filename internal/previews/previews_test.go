@@ -200,7 +200,7 @@ func (w *world) index(folder, name string, data []byte, mime string) string {
 	w.t.Helper()
 	h := blake3.Sum256(data)
 	b3 := fmt.Sprintf("%x", h[:])
-	id, err := w.d.UpsertBlob(context.Background(), b3, mime, int64(len(data)))
+	id, err := w.d.UpsertBlob(context.Background(), w.src, b3, mime, int64(len(data)))
 	if err != nil {
 		w.t.Fatal(err)
 	}

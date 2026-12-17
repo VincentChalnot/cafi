@@ -76,7 +76,7 @@ func (w *world) scopeOf(user int) authz.Scope {
 func (w *world) file(folder, name string, size int64, mime string) {
 	w.t.Helper()
 	w.seq++
-	b, err := w.d.UpsertBlob(context.Background(), fmt.Sprintf("blob-%d", w.seq), mime, size)
+	b, err := w.d.UpsertBlob(context.Background(), w.home, fmt.Sprintf("blob-%d", w.seq), mime, size)
 	if err != nil {
 		w.t.Fatal(err)
 	}

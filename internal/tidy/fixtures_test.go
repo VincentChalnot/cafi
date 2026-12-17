@@ -27,7 +27,7 @@ func TestPlanOverTheFixtureTree(t *testing.T) {
 		if f.Excluded {
 			continue
 		}
-		id, err := w.d.UpsertBlob(ctx, f.Blake3, f.MimeSniffed, f.Size)
+		id, err := w.d.UpsertBlob(ctx, w.home, f.Blake3, f.MimeSniffed, f.Size)
 		if err != nil {
 			t.Fatal(err)
 		}

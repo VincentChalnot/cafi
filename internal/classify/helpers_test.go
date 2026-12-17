@@ -114,7 +114,7 @@ func (s *stack) add(files ...seed) {
 		if mime == "" {
 			mime = "text/plain"
 		}
-		id, err := s.d.UpsertBlob(ctx, fmt.Sprintf("h-%s-%s", f.folder, f.name), mime, max(f.size, 10))
+		id, err := s.d.UpsertBlob(ctx, s.src, fmt.Sprintf("h-%s-%s", f.folder, f.name), mime, max(f.size, 10))
 		if err != nil {
 			s.t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func newFixtures(t *testing.T, extra string, withEmb bool, opts ...fakellm.Optio
 		if f.Excluded {
 			continue
 		}
-		id, err := s.d.UpsertBlob(ctx, f.Blake3, f.MimeSniffed, f.Size)
+		id, err := s.d.UpsertBlob(ctx, s.src, f.Blake3, f.MimeSniffed, f.Size)
 		if err != nil {
 			t.Fatal(err)
 		}

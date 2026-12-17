@@ -62,7 +62,7 @@ func addFiles(t *testing.T, d *db.DB, sourceID int, files []file) {
 	t.Helper()
 	ctx := context.Background()
 	for _, f := range files {
-		blob, err := d.UpsertBlob(ctx, f.hash, f.mime, f.size)
+		blob, err := d.UpsertBlob(ctx, sourceID, f.hash, f.mime, f.size)
 		if err != nil {
 			t.Fatal(err)
 		}

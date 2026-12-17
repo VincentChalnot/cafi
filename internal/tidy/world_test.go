@@ -97,7 +97,7 @@ func (w *world) fileBlob(f wfile, hash string) {
 	if f.mtime == 0 {
 		f.mtime = wMtime
 	}
-	blob, err := w.d.UpsertBlob(ctx, hash, "application/pdf", f.size)
+	blob, err := w.d.UpsertBlob(ctx, w.home, hash, "application/pdf", f.size)
 	if err != nil {
 		w.t.Fatal(err)
 	}

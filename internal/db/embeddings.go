@@ -415,13 +415,9 @@ func (d *DB) ResetEmbedInFlight(ctx context.Context) (int64, error) {
 
 // EmbedCounts returns the embed queue by status for a model, and the number of
 // vectors, over the blobs the scope shows: counters of other people's files are not a
-// user's to see. With every source entirely visible that is every blob.
+// user's to see.
 func (d *DB) EmbedCounts(ctx context.Context, sc authz.Scope, modelID int) (queue map[string]int64, vectors int64, err error) {
-	global, err := d.allSourcesVisible(ctx, sc)
-	if err != nil {
-		return nil, 0, err
-	}
-	return d.embedCounts(ctx, sc, modelID, global)
+	return d.embedCounts(ctx, sc, modelID, false)
 }
 
 // EmbedCountsAll is EmbedCounts for the operator (the CLI), over everything.

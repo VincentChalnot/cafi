@@ -19,7 +19,7 @@ func TestPreviewOnlyRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	blob := func(name, mime string) int {
-		id, err := d.UpsertBlob(ctx, name, mime, 100)
+		id, err := d.UpsertBlob(ctx, src, name, mime, 100)
 		if err != nil {
 			t.Fatal(err)
 		}
