@@ -15,7 +15,7 @@ function csp(): Plugin {
           tag: 'meta',
           attrs: {
             'http-equiv': 'Content-Security-Policy',
-            content: "default-src 'self'; connect-src 'self' https: http:; img-src 'self' data:",
+            content: "default-src 'self'; connect-src 'self' https: http:; img-src 'self' data: blob:",
           },
           injectTo: 'head-prepend',
         },

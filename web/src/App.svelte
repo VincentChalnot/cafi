@@ -9,17 +9,37 @@
   import Dashboard from './lib/Dashboard.svelte';
   import Duplicates from './lib/Duplicates.svelte';
   import Triage from './lib/Triage.svelte';
+  import Search from './lib/Search.svelte';
+  import Spaces from './lib/Spaces.svelte';
 
   onMount(() => app.init());
 
   const sourceID = $derived(app.route.params.get('source_id'));
   const source = $derived(sourceID === null ? app.sources[0] : app.sources.find((s) => String(s.id) === sourceID));
   const path = $derived(app.route.params.get('path') ?? '');
-  const projectsEnabled = $derived(app.has('projects'));
-  const classification = $derived(app.has('classification'));
-  const duplicates = $derived(app.has('duplicates'));
-  const triage = $derived(app.has('triage'));
+  const personal = $derived(app.personalSources.length > 0);
+  const projectsEnabled = $derived(personal && app.has('projects'));
+  const classification = $derived(personal && app.has('classification'));
+  const duplicates = $derived(personal && app.has('duplicates'));
+  const triage = $derived(personal && app.has('triage'));
+  const spaces = $derived(app.has('spaces'));
+  const search = $derived(app.has('search.filename'));
+  const view = $derived(app.route.view === 'tree' && !app.sources.length && search ? 'search' : app.route.view);
+  let refresh = $state(0);
+
+  $effect(() => {
+    refresh;
+    if (!spaces || !(view === 'search' || view === 'spaces' || (view === 'tree' && app.canShare))) return;
+    const ctrl = new AbortController();
+    void app.loadSpaces(ctrl.signal);
+    return () => ctrl.abort();
+  });
 </script>
+
+<svelte:window onpageshow={(e) => { if (e.persisted) location.reload(); }} />
+<svelte:document onvisibilitychange={() => {
+  if (!document.hidden && view === 'search' && spaces) refresh++;
+}} />
 
 {#if !app.ready}
   <p class="loading">Loading…</p>
@@ -39,6 +59,8 @@
   <header>
     <strong>Cafi</strong>
     <nav>
+      {#if search}<a href="#/search" class:active={view === 'search'}>Search</a>{/if}
+      {#if spaces}<a href="#/spaces" class:active={view === 'spaces'}>Spaces</a>{/if}
       {#if app.sources.length}
         <a href={source ? `#/tree?source_id=${source.id}` : '#/tree'} class:active={app.route.view === 'tree'}>Tree</a>
       {/if}
@@ -72,7 +94,22 @@
     <button onclick={() => app.signOut()}>Sign out</button>
   </header>
   <main>
-    {#if app.sources.length === 0}
+    {#if app.spacesError && spaces && (view === 'spaces' || view === 'search' || view === 'tree')}
+      <p class="error" role="alert">Could not load spaces. {app.spacesError} <button onclick={() => refresh++}>Retry</button></p>
+    {/if}
+    {#if view === 'search' && search}
+      {#if !spaces || app.spaces}
+        <Search />
+      {:else if !app.spacesError}
+        <p>Loading spaces…</p>
+      {/if}
+    {:else if view === 'spaces' && spaces}
+      {#if app.spaces}
+        <Spaces />
+      {:else if !app.spacesError}
+        <p>Loading spaces…</p>
+      {/if}
+    {:else if app.sources.length === 0}
       <p>No source yet: run a scan first.</p>
     {:else if app.route.view === 'projects' && projectsEnabled}
       <Projects />

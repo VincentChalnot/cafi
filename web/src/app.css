@@ -133,3 +133,15 @@ th .sort.active { text-decoration: underline; color: var(--accent); }
 .score-parts meter { width: 100%; }
 .score-parts .num { text-align: right; font-variant-numeric: tabular-nums; }
 .paths li { word-break: break-all; margin: 0.15rem 0; }
+
+/* Spaces and search. */
+.library .workspace { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: 1.5rem; align-items: start; }
+.library .panel { border-left: 1px solid var(--line); padding-left: 1.5rem; min-width: 0; }
+.library aside h2 { font-size: 1rem; margin: 1rem 0 0.25rem; }
+.inline { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.error { color: var(--warn); border-color: var(--warn); }
+@media (max-width: 48rem) {
+  .library .workspace { grid-template-columns: minmax(0, 1fr); }
+  .library .panel { border-left: 0; padding-left: 0; }
+}

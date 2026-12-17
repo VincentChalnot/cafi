@@ -7,6 +7,10 @@ export type ProjectList = components['schemas']['ProjectList'];
 export type Source = components['schemas']['Source'];
 export type Session = components['schemas']['Session'];
 export type AuthConfig = components['schemas']['AuthConfig'];
+export type Space = components['schemas']['Space'];
+export type FilePath = components['schemas']['BlobPath'];
+export type SearchRequest = components['schemas']['SearchRequest'];
+export type SearchResponse = components['schemas']['SearchResponse'];
 
 export type Classification = NonNullable<components['schemas']['Classification']>;
 export type Decision = components['schemas']['Decision'];

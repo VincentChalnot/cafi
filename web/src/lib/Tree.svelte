@@ -5,6 +5,7 @@
   import { app, messageOf } from './state.svelte';
   import { TreeNode } from './tree.svelte';
   import TreeRow from './TreeRow.svelte';
+  import AddToSpace from './AddToSpace.svelte';
   import Badges from './Badges.svelte';
   import ClassificationPanel from './ClassificationPanel.svelte';
   import { KIND_LABEL } from './classification';
@@ -134,6 +135,7 @@
         <ClassificationPanel node={selected} />
         <p><a href={buildHash('review', { source_id: source.id, path: f.path, filter: 'all' })}>Review this subtree</a></p>
       {/if}
+      {#if personal && app.canShare}{#key f.id}<AddToSpace item={{ folder_id: f.id }} />{/key}{/if}
       {#if f.stale}<p class="note">The source changed since these statistics were computed.</p>{/if}
     {:else}
       <p>Select a folder.</p>

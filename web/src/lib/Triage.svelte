@@ -3,6 +3,7 @@
   import { ApiError, unwrap, type TriageCard, type TriageQueue, type TriageSibling } from './api';
   import { app, messageOf } from './state.svelte';
   import { formatCount, formatSize } from './format';
+  import PrivateImage from './PrivateImage.svelte';
   import { KEY_HELP, decisionBody, keyAction, type TriageAction } from './triage';
 
   let queue = $state<TriageQueue | null>(null);
@@ -176,7 +177,7 @@
           {#if card.previews.some((x) => x.preview_url)}
             <p class="previews">
               {#each card.previews as pv (pv.blake3)}
-                {#if pv.preview_url}<img src={pv.preview_url} alt="" loading="lazy" />{/if}
+                {#if pv.preview_url}<PrivateImage src={pv.preview_url} height={96} />{/if}
               {/each}
             </p>
           {/if}
@@ -225,5 +226,5 @@
   .error { color: #b00020; }
   .note { opacity: 0.8; }
   .next { opacity: 0.7; }
-  .previews img { height: 96px; margin-right: 0.3rem; border-radius: 3px; }
+  .previews :global(img) { height: 96px; margin-right: 0.3rem; border-radius: 3px; }
 </style>

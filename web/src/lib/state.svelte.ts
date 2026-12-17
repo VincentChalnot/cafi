@@ -1,4 +1,4 @@
-import { ApiError, CSRF_HEADER, TOKEN_KEY, createApi, unwrap, type Api, type AuthConfig, type Session, type Source } from './api';
+import { ApiError, CSRF_HEADER, TOKEN_KEY, createApi, unwrap, type Api, type AuthConfig, type Session, type Source, type Space } from './api';
 import { loadConfig } from './config';
 import { buildHash, parseHash, type Route } from './query';
 
@@ -16,6 +16,9 @@ class AppState {
   session = $state<Session | null>(null);
   sources = $state<Source[]>([]);
   personalSources = $derived(this.sources.filter((s) => s.owner === this.session?.user.username));
+  spaces = $state<{ owned: Space[]; received: Space[] } | null>(null);
+  spacesError = $state('');
+  canShare = $derived(this.has('spaces') && !!this.session?.can_manage_spaces);
   route = $state<Route>(parseHash(typeof location === 'undefined' ? '' : location.hash));
   /** How this server lets users in; null until /api/v1/auth/config answered. */
   authConfig = $state<AuthConfig | null>(null);
@@ -58,7 +61,8 @@ class AppState {
   /** Leaves for the identity provider; the page the user was on is restored after the login. */
   startLogin() {
     sessionStorage.setItem(RETURN_KEY, location.hash);
-    location.assign(`${this.baseUrl}/auth/login`);
+    const login = this.authConfig?.oidc?.login_url ?? '/auth/login';
+    location.assign(/^[a-z][a-z0-9+.-]*:/i.test(login) ? login : `${this.baseUrl}${login}`);
   }
 
   /** Validates a pasted token against the server; the error message is the server's, verbatim. */
@@ -93,6 +97,8 @@ class AppState {
     this.token = null;
     this.session = null;
     this.sources = [];
+    this.spaces = null;
+    this.spacesError = '';
   }
 
   /**
@@ -136,6 +142,41 @@ class AppState {
 
   has(capability: string): boolean {
     return this.session?.server.capabilities.includes(capability) ?? false;
+  }
+
+  /**
+   * Fetches private bytes (previews, originals) with the session's credential. Never read
+   * from or written to the HTTP cache, so a revoked grant or a sign-out takes effect at once.
+   * The credential is only sent to the API's own origin.
+   */
+  async fetchPrivate(url: string, signal?: AbortSignal): Promise<Response> {
+    const absolute = /^[a-z][a-z0-9+.-]*:/i.test(url);
+    const target = absolute ? url : `${this.baseUrl}${url}`;
+    const origin = new URL(this.baseUrl || location.origin, location.href).origin;
+    const sameOrigin = new URL(target, location.href).origin === origin;
+    const res = await fetch(target, {
+      cache: 'no-store',
+      credentials: sameOrigin ? 'include' : 'omit',
+      headers: this.token && sameOrigin ? { Authorization: `Bearer ${this.token}` } : {},
+      signal,
+    });
+    if (res.status === 401) this.reset();
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new ApiError(res.status, body?.error?.code ?? 'unknown', body?.error?.message ?? `HTTP ${res.status}`);
+    }
+    return res;
+  }
+
+  async loadSpaces(signal: AbortSignal) {
+    this.spaces = null;
+    this.spacesError = '';
+    try {
+      const result = unwrap(await this.api.GET('/api/v1/spaces', { cache: 'no-store', signal }));
+      if (!signal.aborted && this.session) this.spaces = result;
+    } catch (e) {
+      if (!signal.aborted && this.session) this.spacesError = messageOf(e);
+    }
   }
 
   /** The organization APIs return codes in the current owner's namespace only. */
