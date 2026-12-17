@@ -109,6 +109,7 @@ admin = all. The owner of a source is its administrator without any grant.
 			if err != nil {
 				return err
 			}
+			cliAudit(ctx, database, "grant_added", sid, map[string]any{"grant_id": id, "principal": firstNonEmpty(user, group), "deny": deny, "permissions": ps, "path": path})
 			fmt.Printf("grant %d recorded\n", id)
 			return nil
 		},
@@ -200,6 +201,7 @@ admin = all. The owner of a source is its administrator without any grant.
 			if err := database.DeleteGrant(ctx, id); err != nil {
 				return fmt.Errorf("grant %d: %w", id, err)
 			}
+			cliAudit(ctx, database, "grant_removed", 0, map[string]any{"grant_id": id})
 			fmt.Printf("grant %d removed\n", id)
 			return nil
 		},
@@ -359,4 +361,11 @@ func groupCmd() *cobra.Command {
 	}
 	c.AddCommand(add, member("join", true), member("leave", false), list)
 	return c
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

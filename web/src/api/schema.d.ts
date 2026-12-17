@@ -926,6 +926,234 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/classification/conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Folders two people decided differently (the latest decision of each author) */
+        get: {
+            parameters: {
+                query?: {
+                    source?: string;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The disputed folders */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            total: number;
+                            conflicts: components["schemas"]["Conflict"][];
+                        };
+                    };
+                };
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/decisions/{id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo a human decision (history is kept; the previous verdict is effective again)
+         * @description For the author, or an administrator of the source, while the decision is still the effective one of its node.
+         *     `409` when the node was decided again since or the decision is already undone.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Undone */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/decision-batches/{id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Undo a bulk action, except the nodes someone decided since */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description How many were undone and the ones left alone */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            undone: number;
+                            refused: {
+                                path: string;
+                                reason: string;
+                            }[];
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The audit log, as far as the caller administers (newest first)
+         * @description Rows about a source are read by those who administer the whole of it, rows about no source (sign-ins, accounts)
+         *     by those who administer any source. `format=jsonl` streams JSON lines for a log collector.
+         *     No file content, excerpt, query text or token is ever in a row.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    action?: string;
+                    /** @description Username */
+                    actor?: string;
+                    since?: string;
+                    until?: string;
+                    format?: "json" | "jsonl";
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description A page */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AuditList"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/audit/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the caller did */
+        get: {
+            parameters: {
+                query?: {
+                    action?: string;
+                    since?: string;
+                    until?: string;
+                    format?: "json" | "jsonl";
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description A page */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AuditList"];
+                    };
+                };
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/taxonomy": {
         parameters: {
             query?: never;
@@ -1709,6 +1937,51 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             summary_version: number;
+            /** @description The author of a human decision */
+            decided_by?: string | null;
+            /**
+             * Format: int64
+             * @description The bulk action the decision belongs to
+             */
+            batch_id?: number | null;
+        };
+        Conflict: {
+            source: string;
+            path: string;
+            /** @description The latest decision of each author, oldest first */
+            sides: {
+                /** Format: int64 */
+                decision_id: number;
+                user: string;
+                display_name: string;
+                kind: string;
+                theme: string;
+                note: string;
+                /** Format: date-time */
+                at: string;
+            }[];
+        };
+        AuditList: {
+            total: number;
+            entries: {
+                /** Format: int64 */
+                id: number;
+                /** Format: date-time */
+                at: string;
+                actor: string | null;
+                /** @description session:<id prefix>, idp_token, web_token:<name>, cli, system */
+                via: string;
+                action: string;
+                source: string | null;
+                path_prefix: string | null;
+                subject: {
+                    [key: string]: unknown;
+                };
+                ip: string | null;
+                request_id: string | null;
+                /** @enum {string} */
+                outcome: "ok" | "denied" | "error";
+            }[];
         };
         Correction: {
             /** @enum {string} */
@@ -1733,6 +2006,8 @@ export interface components {
         ClassificationDetail: {
             /** Format: int64 */
             folder_id: number;
+            /** @description Set when two people decided this folder differently */
+            conflict: components["schemas"]["Conflict"] | null;
             current: components["schemas"]["Decision"] | null;
             /** @description Every decision on the folder */
             history: components["schemas"]["Decision"][];

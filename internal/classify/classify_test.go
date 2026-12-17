@@ -292,10 +292,10 @@ func TestAHumanDecisionWinsAndTeachesSimilarFolders(t *testing.T) {
 	ctx := context.Background()
 	s.fake.SetDefault(folderOnly(func(*fakellm.ChatRequest) fakellm.Reply { return answer("mixed", "", 0.6) }))
 
-	if _, err := s.svc.Correct(ctx, s.src, db.NodeFolder, "Factures/EDF", db.KindBlock, "Factures d'énergie", "the owner keeps energy bills together"); err != nil {
+	if _, err := s.svc.Correct(ctx, 1, s.src, db.NodeFolder, "Factures/EDF", db.KindBlock, "Factures d'énergie", "the owner keeps energy bills together"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.svc.Correct(ctx, s.src, db.NodeFolder, "Factures/EDF", "nonsense", "x", ""); err == nil {
+	if _, err := s.svc.Correct(ctx, 1, s.src, db.NodeFolder, "Factures/EDF", "nonsense", "x", ""); err == nil {
 		t.Error("an invalid kind was accepted")
 	}
 	s.enqueue("", false)
@@ -324,7 +324,7 @@ func TestAHumanDecisionWinsAndTeachesSimilarFolders(t *testing.T) {
 	// Without embeddings the tree still provides the example (nearest by path).
 	s2 := newEmpty(t, "", false)
 	smallTree(s2)
-	if _, err := s2.svc.Correct(ctx, s2.src, db.NodeFolder, "Factures/EDF", db.KindBlock, "Factures", ""); err != nil {
+	if _, err := s2.svc.Correct(ctx, 1, s2.src, db.NodeFolder, "Factures/EDF", db.KindBlock, "Factures", ""); err != nil {
 		t.Fatal(err)
 	}
 	s2.fake.SetDefault(folderOnly(func(*fakellm.ChatRequest) fakellm.Reply { return answer("mixed", "", 0.6) }))

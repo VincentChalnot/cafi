@@ -198,6 +198,11 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/v1/folders/{id}/export", h: s.exportFolder},
 		{pattern: "GET /api/v1/classification/review", h: s.classificationReview},
 		{pattern: "GET /api/v1/taxonomy", h: s.taxonomy},
+		{pattern: "GET /api/v1/classification/conflicts", h: s.conflicts},
+		{pattern: "POST /api/v1/decisions/{id}/undo", h: s.undoDecision},
+		{pattern: "POST /api/v1/decision-batches/{id}/undo", h: s.undoBatch},
+		{pattern: "GET /api/v1/audit", h: s.audits},
+		{pattern: "GET /api/v1/audit/mine", h: s.auditMine},
 		{pattern: "POST /api/v1/taxonomy/consolidate", h: s.taxonomyConsolidate},
 		{pattern: "PATCH /api/v1/taxonomy/categories/{id}", h: s.patchCategory},
 		{pattern: "POST /api/v1/taxonomy/categories/{id}/merge", h: s.mergeCategory},
@@ -252,6 +257,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) *authn.Pri
 				}
 				if class := authn.ClassOf(err); class != "" {
 					s.log.Warn("bearer token rejected", "class", class)
+					s.audit(r, nil, "bearer_rejected", 0, "", map[string]any{"class": class})
 					w.Header().Set("WWW-Authenticate", `Bearer realm="cafi", error="invalid_token"`)
 					writeAPIError(w, errf(http.StatusUnauthorized, CodeInvalidToken, "invalid token"))
 					return nil
@@ -273,7 +279,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) *authn.Pri
 			writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
 			return nil
 		}
-		return &authn.Principal{UserID: wp.UserID, OrgID: 1, Username: wp.Username, Scope: wp.Scope, Via: "web_token", Name: "",
+		return &authn.Principal{UserID: wp.UserID, OrgID: 1, Username: wp.Username, Scope: wp.Scope, Via: "web_token", Name: wp.Name,
 			JTI: wp.JTI, TokenID: wp.TokenID, ExpiresAt: wp.ExpiresAt, Narrow: wp.Narrow}
 	}
 	if oidc {

@@ -95,7 +95,7 @@ func TestReviewFiltersAndCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Photos/2020/Corse is decided by a human: out of every filter.
-	if _, err := e.curatorFor(t).Correct(ctx, e.home, db.NodeFolder, "Photos/2020/Corse", db.KindBlock, "Voyage", ""); err != nil {
+	if _, err := e.curatorFor(t).Correct(ctx, e.userID, e.home, db.NodeFolder, "Photos/2020/Corse", db.KindBlock, "Voyage", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -421,7 +421,7 @@ func TestDashboardShowsTheWholePipeline(t *testing.T) {
 	e := newEnv(t, nil)
 	ctx := context.Background()
 	e.decide("docs/2024", "thematic_block", "Factures", 0.9, "a")
-	_, _ = e.curatorFor(t).Correct(ctx, e.home, db.NodeFolder, "docs/2023", db.KindBlock, "Factures", "")
+	_, _ = e.curatorFor(t).Correct(ctx, e.userID, e.home, db.NodeFolder, "docs/2023", db.KindBlock, "Factures", "")
 	if _, err := e.d.EnqueueClassification(ctx, e.home, "docs", false); err != nil {
 		t.Fatal(err)
 	}

@@ -263,6 +263,9 @@ func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *authn.Pr
 	default:
 		fp.Arms = []string{db.ArmFilename, db.ArmContent, db.ArmSemantic}
 	}
+	if p.Access.CanSomewhere(authz.Content) {
+		s.audit(r, p, "content_read", 0, "", map[string]any{"mode": mode, "query_hash": hashOf(text)})
+	}
 	if contains(fp.Arms, db.ArmSemantic) {
 		model := s.cfg.Embedder.ActiveModel()
 		vec, err := s.cfg.Embedder.QueryVector(r.Context(), text)

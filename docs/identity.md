@@ -110,3 +110,35 @@ Known limits: a subtree's visibility is decided by its folder path, so a file is
 search scores (BM25) are computed over the whole index, so two copies of the same corpus with and without
 the hidden files can rank differently; the classification pipeline works on every source as the system, and
 the model's few-shot examples may come from decisions on other sources (D152).
+
+## Who decided, disagreements, undo and the audit log
+
+- Every **human** decision records its author (`decided_by`, shown as `decided_by` in the API; markers and
+  models have none) and, for a bulk action, its `batch_id`. Decisions made before there were several users
+  are the source owner's.
+- **Two people deciding the same folder.** The latest human decision is the effective one (`last_writer`, the
+  default) and the disagreement is shown: `GET /api/v1/classification/conflicts` lists the folders where the
+  latest decision of each author differs in kind or theme (case, accents and a plural *s* do not count), and the
+  folder's classification detail carries the same under `conflict`. A new decision by either side closes it;
+  both stay in the history. `cafi-server policy owner_priority --source home` makes a decision of the owner (or of
+  an administrator of the source) outrank the others until they change it; theirs are then shown as the other
+  side of a conflict. (`quorum` is v2.) Tidy operations built on a disputed decision will be blocked (spec 09).
+- **Undo** never rewrites history: `POST /api/v1/decisions/{id}/undo` appends an undo, the decision stops being the
+  effective one and the previous verdict, human or not, is effective again. Only its author or an administrator of
+  the source can undo it, only while it is still the folder's effective decision (`409` otherwise), and a model's decision
+  cannot be undone. `POST /api/v1/decision-batches/{id}/undo` undoes a bulk action node by node and reports the
+  ones it left alone because someone decided them since.
+- **Audit log.** The server records, in an append-only table (`UPDATE` and `DELETE` are refused by a trigger), the
+  security-relevant actions: `login`, `login_denied`, `logout`, `session_revoked`, `bearer_rejected` (a failure class),
+  `user_provisioned`, `identity_linked`, `group_synced`, `grant_added`, `grant_removed`, `user_disabled`,
+  `user_enabled`, `source_added`, `policy_changed`, `token_created`, `token_revoked`, `decision`, `undo`,
+  `conflict_resolved`, `content_read` (a search that reads content: its mode and a digest of the query).
+  Each row says when, who, how (`session:<id prefix>`, `idp_token`, `web_token:<name>`, `cli`, `system`), the source and
+  the path prefix concerned, the address of the connection, and a small subject of identifiers and counts. **Never file
+  content, an excerpt, a query text, a theme or a token.** Read it with `GET /api/v1/audit` (as an administrator: rows
+  about the sources one administers entirely, and the rows that concern no source) or `?format=jsonl` for a collector;
+  everyone reads their own with `GET /api/v1/audit/mine`. Rows leave only through `cafi-server audit purge --older-than
+  400d`, which refuses a shorter retention unless told (`--allow-short`) and records itself. The address is the
+  connection's; a proxy header is not trusted yet. A flood of invalid tokens writes one `bearer_rejected` row each:
+  rate-limit unauthenticated traffic at the proxy.
+- `cafi-server user disable|enable <name>` ends a user's sessions and stops their tokens.

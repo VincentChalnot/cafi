@@ -25,6 +25,7 @@ tags:
   - name: blobs
   - name: classification
   - name: taxonomy
+  - name: audit
   - name: dashboard
 paths:
   /healthz:
@@ -276,6 +277,74 @@ paths:
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
         "200": { description: A page, content: { application/json: { schema: { $ref: "#/components/schemas/ReviewList" } } } }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/classification/conflicts:
+    get:
+      tags: [classification]
+      summary: Folders two people decided differently (the latest decision of each author)
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: The disputed folders, content: { application/json: { schema: { type: object, required: [total, conflicts], properties: { total: { type: integer }, conflicts: { type: array, items: { $ref: "#/components/schemas/Conflict" } } } } } } }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/decisions/{id}/undo:
+    post:
+      tags: [classification]
+      summary: Undo a human decision (history is kept; the previous verdict is effective again)
+      description: |
+        For the author, or an administrator of the source, while the decision is still the effective one of its node.
+        `409` when the node was decided again since or the decision is already undone.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+      responses:
+        "204": { description: Undone }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/decision-batches/{id}/undo:
+    post:
+      tags: [classification]
+      summary: Undo a bulk action, except the nodes someone decided since
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+      responses:
+        "200": { description: How many were undone and the ones left alone, content: { application/json: { schema: { type: object, required: [undone, refused], properties: { undone: { type: integer }, refused: { type: array, items: { type: object, required: [path, reason], properties: { path: { type: string }, reason: { type: string } } } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/audit:
+    get:
+      tags: [audit]
+      summary: The audit log, as far as the caller administers (newest first)
+      description: |
+        Rows about a source are read by those who administer the whole of it, rows about no source (sign-ins, accounts)
+        by those who administer any source. `format=jsonl` streams JSON lines for a log collector.
+        No file content, excerpt, query text or token is ever in a row.
+      parameters:
+        - { name: action, in: query, schema: { type: string } }
+        - { name: actor, in: query, schema: { type: string }, description: Username }
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: until, in: query, schema: { type: string, format: date-time } }
+        - { name: format, in: query, schema: { type: string, enum: [json, jsonl], default: json } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: A page, content: { application/json: { schema: { $ref: "#/components/schemas/AuditList" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/audit/mine:
+    get:
+      tags: [audit]
+      summary: What the caller did
+      parameters:
+        - { name: action, in: query, schema: { type: string } }
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: until, in: query, schema: { type: string, format: date-time } }
+        - { name: format, in: query, schema: { type: string, enum: [json, jsonl], default: json } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: A page, content: { application/json: { schema: { $ref: "#/components/schemas/AuditList" } } } }
         "422": { $ref: "#/components/responses/Error" }
   /api/v1/taxonomy:
     get:
@@ -589,6 +658,50 @@ components:
         note: { type: string }
         created_at: { type: string, format: date-time }
         summary_version: { type: integer }
+        decided_by: { type: string, nullable: true, description: The author of a human decision }
+        batch_id: { type: integer, format: int64, nullable: true, description: The bulk action the decision belongs to }
+    Conflict:
+      type: object
+      required: [source, path, sides]
+      properties:
+        source: { type: string }
+        path: { type: string }
+        sides:
+          type: array
+          description: The latest decision of each author, oldest first
+          items:
+            type: object
+            required: [decision_id, user, display_name, kind, theme, note, at]
+            properties:
+              decision_id: { type: integer, format: int64 }
+              user: { type: string }
+              display_name: { type: string }
+              kind: { type: string }
+              theme: { type: string }
+              note: { type: string }
+              at: { type: string, format: date-time }
+    AuditList:
+      type: object
+      required: [total, entries]
+      properties:
+        total: { type: integer }
+        entries:
+          type: array
+          items:
+            type: object
+            required: [id, at, actor, via, action, source, path_prefix, subject, ip, request_id, outcome]
+            properties:
+              id: { type: integer, format: int64 }
+              at: { type: string, format: date-time }
+              actor: { type: string, nullable: true }
+              via: { type: string, description: "session:<id prefix>, idp_token, web_token:<name>, cli, system" }
+              action: { type: string }
+              source: { type: string, nullable: true }
+              path_prefix: { type: string, nullable: true }
+              subject: { type: object, additionalProperties: true }
+              ip: { type: string, nullable: true }
+              request_id: { type: string, nullable: true }
+              outcome: { type: string, enum: [ok, denied, error] }
     Correction:
       type: object
       required: [kind]
@@ -612,9 +725,10 @@ components:
         computed_at: { type: string, format: date-time }
     ClassificationDetail:
       type: object
-      required: [folder_id, current, history, coherence, queue, files]
+      required: [folder_id, current, history, coherence, queue, files, conflict]
       properties:
         folder_id: { type: integer, format: int64 }
+        conflict: { type: object, nullable: true, allOf: [{ $ref: "#/components/schemas/Conflict" }], description: Set when two people decided this folder differently }
         current: { type: object, nullable: true, allOf: [{ $ref: "#/components/schemas/Decision" }] }
         history: { type: array, description: Every decision on the folder, newest first (append-only), items: { $ref: "#/components/schemas/Decision" } }
         coherence: { $ref: "#/components/schemas/Coherence" }

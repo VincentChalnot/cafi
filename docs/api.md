@@ -59,6 +59,11 @@ and the dashboard are computed over what is visible. Acting needs the permission
 (`decide` for decisions, priorities and taxonomy edits; `admin` for theme consolidation; `content` for
 the content and semantic search modes): otherwise `403 forbidden` with `details.permission`.
 
+**Attribution and audit.** Human decisions carry their author (`decided_by`); folders two people decided differently are
+listed by `GET /api/v1/classification/conflicts` (and in the folder's classification detail, `conflict`); a decision is undone with
+`POST /api/v1/decisions/{id}/undo` (history is kept); the audit log is `GET /api/v1/audit` (administrators) and
+`GET /api/v1/audit/mine` ([docs/identity.md](identity.md)).
+
 Browser login (all outside the bearer scheme, never cached): `GET /auth/login[?return=/path]`
 starts the authorization-code flow with PKCE, `GET /auth/callback` finishes it and sets the
 session, `POST /auth/logout` ends it and returns the provider's logout URL,

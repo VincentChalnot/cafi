@@ -44,7 +44,7 @@ var ErrNothingToValidate = errors.New("the folder has no verdict to validate")
 // Validate confirms the current verdict of a folder as a human decision: it
 // stops being a guess, is never sent to the model again, and becomes a few-shot
 // example. It returns the new decision.
-func (c *Curator) Validate(ctx context.Context, sourceID int, folder, note string) (int64, error) {
+func (c *Curator) Validate(ctx context.Context, by int, sourceID int, folder, note string) (int64, error) {
 	cur, err := c.DB.CurrentDecision(ctx, sourceID, db.NodeFolder, folder)
 	if err != nil {
 		return 0, err
@@ -68,7 +68,7 @@ func (c *Curator) Validate(ctx context.Context, sourceID int, folder, note strin
 	if note == "" {
 		note = "validated"
 	}
-	return c.Correct(ctx, sourceID, db.NodeFolder, folder, cur.Kind, cur.Theme, note)
+	return c.Correct(ctx, by, sourceID, db.NodeFolder, folder, cur.Kind, cur.Theme, note)
 }
 
 // Prioritize queues the folders at or under prefix that are not decided yet (or

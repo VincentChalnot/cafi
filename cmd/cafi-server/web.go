@@ -125,6 +125,7 @@ func webtokenCmd() *cobra.Command {
 					return fmt.Errorf("narrowing the token: %w", err)
 				}
 			}
+			cliAudit(ctx, database, "token_created", 0, map[string]any{"kind": "web", "name": t.Name, "user": args[0], "scope": scope, "narrowed": len(narrow) > 0})
 			fmt.Fprintf(os.Stderr, "Web token %q created for %s (expires %s). It is shown once:\n", t.Name, args[0], t.ExpiresAt.UTC().Format(time.RFC3339))
 			fmt.Println(jwt)
 			return nil
@@ -188,6 +189,7 @@ func webtokenCmd() *cobra.Command {
 			if err := database.RevokeWebToken(ctx, userID, args[1]); err != nil {
 				return err
 			}
+			cliAudit(ctx, database, "token_revoked", 0, map[string]any{"kind": "web", "name": args[1], "user": args[0]})
 			fmt.Printf("Web token %q of %s revoked\n", args[1], args[0])
 			return nil
 		},

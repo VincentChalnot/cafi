@@ -365,6 +365,24 @@ needs no Authentik.
 - Groups: membership follows the provider's claim at login and revalidation, hand-made members and groups are
   left alone, and a grant to the group follows.
 
+## Identity: attribution, conflicts, audit (I3)
+
+- `internal/httpapi/attribution_test.go`: two people decide the same folder (both in the history with their names,
+  the latest effective, the disagreement listed with both sides and their notes, closed by either, `voyage` and `Voyages`
+  being the same theme, `conflict_resolved` audited); undo (the previous verdict returns, history keeps its rows,
+  author or administrator only, refused after a newer decision, once, for a model, for a hidden folder, without the decide
+  permission, and the model's verdict comes back when the last human one is undone); batch undo leaving alone the node
+  decided since; `owner_priority` (the owner's decision holds against a newer one, in the tree as in the detail, until he
+  changes it) and the default policy; the migration (existing human decisions become the owner's, model decisions keep no
+  author, decisions stay append-only); the audit log (who reads it, rows of administrators and one's own, filters, JSON
+  lines, no credential, query text, theme or content in any row, the query as a digest).
+- `TestAuthEventsAreAudited` (fake provider): login, second login, provisioning, group sync, `login_denied`,
+  `bearer_rejected`, `identity_linked`, `session_revoked`, `logout`, each exactly once, with no cookie, CSRF token or access token.
+- `cmd/cafi-server`: the operator's commands (`group`, `grant add|list|rm --effective`, `policy`, `user disable|enable`,
+  `webtoken create --narrow|revoke`, `audit purge`) against a database: the effective-rights report names the origin of
+  each right, bad input is refused, each action leaves one `cli` row without a secret, the log refuses `UPDATE` and `DELETE`,
+  a retention under 400 days is refused and the purge is itself logged.
+
 ## Incremental rescan (C9)
 
 - `internal/classify/rescan_test.go`, on PostgreSQL with the fake model: a source

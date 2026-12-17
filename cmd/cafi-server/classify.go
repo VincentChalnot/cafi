@@ -266,7 +266,11 @@ func classifyCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		did, err := svc.Correct(ctx, id, db.NodeFolder, prefix, kind, theme, note)
+		owner, err := database.SourceOwner(ctx, id)
+		if err != nil {
+			return err
+		}
+		did, err := svc.Correct(ctx, owner, id, db.NodeFolder, prefix, kind, theme, note)
 		if err == nil {
 			_, _ = fmt.Fprintf(out, "decision %d recorded\n", did)
 		}

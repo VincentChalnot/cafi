@@ -16,6 +16,11 @@ import (
 // test until it is put in one of the two lists: that is the point.
 
 var scopedMethods = []string{
+	"UndoDecision",
+	"UndoBatch",
+	"ListConflicts",
+	"ConflictOn",
+	"ListAudit",
 	"ClassificationProgress",
 	"ClassifyQueueFor",
 	"CountFolders",
@@ -48,6 +53,14 @@ var scopedMethods = []string{
 var scopedByFilter = []string{"ListProjects"}
 
 var unscopedMethods = map[string]string{
+	"UserNames":                    "accounts, identities, sessions and web tokens (who a caller is, not what they see)",
+	"NextBatchID":                  "administration: attribution plumbing, no rows",
+	"HasConflict":                  "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+	"SetDecisionPolicy":            "administration: sources, machine tokens, groups, grants (operator or administrator, no archive rows)",
+	"SourceOwner":                  "administration: sources, machine tokens, groups, grants (operator or administrator, no archive rows)",
+	"SetUserDisabled":              "accounts, identities, sessions and web tokens (who a caller is, not what they see)",
+	"Audit":                        "audit: appends a row",
+	"PurgeAudit":                   "audit: the explicit retention command",
 	"ActivateModel":                "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"ActiveModel":                  "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"AddGrant":                     "administration: sources, machine tokens, groups, grants (operator or administrator, no archive rows)",

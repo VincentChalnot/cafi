@@ -249,6 +249,8 @@ func (s *Service) StartLogin(ctx context.Context, returnTo string) (authURL, flo
 
 // LoginResult is a completed login.
 type LoginResult struct {
+	// SessionName is the short id of the session, as the audit log names it.
+	SessionName  string
 	SessionValue string
 	ReturnTo     string
 	User         *db.User
@@ -329,7 +331,7 @@ func (s *Service) CompleteLogin(ctx context.Context, q url.Values, flowCookie, i
 	if err := s.DB.CreateSession(ctx, sess, ip, userAgent); err != nil {
 		return nil, err
 	}
-	return &LoginResult{SessionValue: value, ReturnTo: flow.ReturnTo, User: u}, nil
+	return &LoginResult{SessionValue: value, SessionName: shortID(sess.IDHash), ReturnTo: flow.ReturnTo, User: u}, nil
 }
 
 // completeClaims adds what the ID token lacks (username, e-mail, groups) from the
@@ -394,14 +396,14 @@ func (s *Service) resolveUser(ctx context.Context, c Claims) (*db.User, error) {
 
 	// First login of this identity: an adoption link, or (bootstrap) the e-mail.
 	if u, err = s.DB.ConsumeIdentityLink(ctx, subject, email, emailOK && email != ""); err == nil {
-		return s.link(ctx, u, subject, name, emailPtr)
+		return s.linkAudited(ctx, u, subject, name, emailPtr, "adoption")
 	} else if !errors.Is(err, db.ErrNotFound) {
 		return nil, err
 	}
 	if o.LinkByEmail && emailOK && email != "" {
 		if byMail, err := s.userByEmail(ctx, email); err == nil {
 			s.Log.Warn("identity linked by e-mail (link_by_email is a bootstrap option: turn it off)", "user", byMail.Username)
-			return s.link(ctx, byMail, subject, name, emailPtr)
+			return s.linkAudited(ctx, byMail, subject, name, emailPtr, "link_by_email")
 		} else if !errors.Is(err, db.ErrNotFound) {
 			return nil, err
 		}
@@ -420,7 +422,27 @@ func (s *Service) resolveUser(ctx context.Context, c Claims) (*db.User, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.DB.ProvisionUser(ctx, username, name, emailPtr, o.Issuer, subject)
+	nu, err := s.DB.ProvisionUser(ctx, username, name, emailPtr, o.Issuer, subject)
+	if err != nil {
+		return nil, err
+	}
+	s.audit(ctx, db.AuditEntry{ActorUserID: &nu.ID, Via: "system", Action: "user_provisioned", Subject: map[string]any{"username": nu.Username}})
+	return nu, nil
+}
+
+// audit appends to the audit log; a failure is logged, never fatal.
+func (s *Service) audit(ctx context.Context, e db.AuditEntry) {
+	if err := s.DB.Audit(ctx, e); err != nil {
+		s.Log.Error("writing the audit log", "action", e.Action, "err", err)
+	}
+}
+
+func (s *Service) linkAudited(ctx context.Context, u *db.User, subject, name string, email *string, how string) (*db.User, error) {
+	u, err := s.link(ctx, u, subject, name, email)
+	if err == nil {
+		s.audit(ctx, db.AuditEntry{ActorUserID: &u.ID, Via: "system", Action: "identity_linked", Subject: map[string]any{"how": how, "username": u.Username}})
+	}
+	return u, err
 }
 
 func (s *Service) link(ctx context.Context, u *db.User, subject, name string, email *string) (*db.User, error) {
@@ -521,8 +543,9 @@ func (s *Service) revalidate(ctx context.Context, sess *db.Session, u *db.User) 
 		return nil
 	}
 	s.mu.Unlock()
-	end := func() error {
+	end := func(reason string) error {
 		_ = s.DB.DeleteSession(ctx, sess.IDHash)
+		s.audit(ctx, db.AuditEntry{ActorUserID: &u.ID, Via: "system", Action: "session_revoked", Subject: map[string]any{"reason": reason, "session": shortID(sess.IDHash)}})
 		return ErrUnauthenticated
 	}
 	p, err := s.Provider(ctx)
@@ -532,11 +555,11 @@ func (s *Service) revalidate(ctx context.Context, sess *db.Session, u *db.User) 
 	}
 	refresh, err := open(s.St.SessionKey, sess.RefreshTokenEnc)
 	if err != nil {
-		return end()
+		return end("unreadable refresh token")
 	}
 	tok, err := p.Refresh(ctx, refresh)
 	if errors.Is(err, ErrInvalidGrant) {
-		return end()
+		return end("the provider refused the refresh token")
 	}
 	if err != nil {
 		s.Log.Warn("session revalidation failed; keeping the session", "err", err)
@@ -551,7 +574,7 @@ func (s *Service) revalidate(ctx context.Context, sess *db.Session, u *db.User) 
 		var c Claims
 		if tok.IDToken != "" {
 			if c, err = p.VerifyIDToken(ctx, tok.IDToken, "", tok.AccessToken); err != nil {
-				return end()
+				return end("the refreshed ID token was rejected (" + ClassOf(err) + ")")
 			}
 			idEnc, _ = seal(s.St.SessionKey, tok.IDToken)
 		}
@@ -564,7 +587,7 @@ func (s *Service) revalidate(ctx context.Context, sess *db.Session, u *db.User) 
 			c = ui
 		}
 		if len(s.St.OIDC.LoginGroups) > 0 && !intersects(c.Strings(s.St.OIDC.GroupsClaim), s.St.OIDC.LoginGroups) {
-			return end()
+			return end("no longer in an allowed group")
 		}
 		if err := s.syncGroups(ctx, u.ID, c); err != nil {
 			s.Log.Warn("synchronising the groups of a session", "err", err)
@@ -585,7 +608,11 @@ func (s *Service) syncGroups(ctx context.Context, userID int, c Claims) error {
 	for _, m := range s.St.GroupMap {
 		want[m.Group] = want[m.Group] || slices.Contains(have, m.ClaimGroup)
 	}
-	return s.DB.SyncProviderGroups(ctx, userID, want)
+	changes, err := s.DB.SyncProviderGroups(ctx, userID, want)
+	if err == nil && len(changes) > 0 {
+		s.audit(ctx, db.AuditEntry{ActorUserID: &userID, Via: "system", Action: "group_synced", Subject: map[string]any{"changes": changes}})
+	}
+	return err
 }
 
 func (s *Service) markRevalFailed(key string) {
