@@ -337,3 +337,42 @@ func (e *env) hashOfFile(p string) string {
 	}
 	return h
 }
+
+// DBImported reads what the importers stored: only matched files, only text that is not empty.
+func TestDBImportedReadsMatchedImportTexts(t *testing.T) {
+	e := newEnv(t, "[content]\nskip_projects = false\n")
+	ctx := context.Background()
+	matched := e.index(e.write("a.txt", "one\n"))
+	stale := e.index(e.write("b.txt", "two\n"))
+	empty := e.index(e.write("c.txt", "three\n"))
+	never := e.index(e.write("d.txt", "four\n"))
+	var importID int
+	if err := e.d.Pool.QueryRow(ctx, `INSERT INTO imports (kind, source_id, label) VALUES ('sist2', $1, 'x') RETURNING id`, e.source).Scan(&importID); err != nil {
+		t.Fatal(err)
+	}
+	add := func(blob int, status, kind string, chars int) {
+		var id int64
+		if err := e.d.Pool.QueryRow(ctx, `INSERT INTO imported_files (import_id, external_id, folder, filename, size, mtime, status, reason, blob_id)
+			VALUES ($1, $2, '', 'f', 1, 1, $3, 'test', $4) RETURNING id`, importID, fmt.Sprint(blob), status, blob).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO imported_texts (imported_file_id, kind, content, char_count) VALUES ($1, $2, 'x', $3)`, id, kind, chars); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(matched, "matched", "ocr", 40)
+	add(stale, "stale", "ocr", 40)
+	add(empty, "matched", "ocr", 0)
+	imp := DBImported{DB: e.d}
+	for name, tc := range map[string]struct {
+		blob  int
+		kinds []string
+		want  bool
+	}{"matched ocr": {matched, []string{"text", "ocr"}, true}, "wrong kind": {matched, []string{"text"}, false},
+		"stale": {stale, []string{"ocr"}, false}, "empty text": {empty, []string{"ocr"}, false}, "no import": {never, []string{"ocr"}, false}} {
+		got, err := imp.Has(ctx, tc.blob, tc.kinds)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: Has = %v, %v; want %v", name, got, err, tc.want)
+		}
+	}
+}

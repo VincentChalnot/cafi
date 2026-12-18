@@ -44,6 +44,7 @@ func main() {
 	rootCmd.AddCommand(reindexCmd())
 	rootCmd.AddCommand(embedCmd())
 	rootCmd.AddCommand(classifyCmd())
+	rootCmd.AddCommand(importCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
