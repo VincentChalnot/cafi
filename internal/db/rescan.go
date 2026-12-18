@@ -111,7 +111,7 @@ func (d *DB) Rescan(ctx context.Context, sourceID int, humanChange float64) (*Re
 		 WHERE f.source_id = $1 AND cs.direct_sig IS DISTINCT FROM f.direct_sig
 		UNION
 		SELECT f.path FROM folders f
-		 WHERE f.source_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root')
+		 WHERE f.source_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL
 		   AND NOT EXISTS (SELECT 1 FROM decisions x WHERE x.source_id = f.source_id AND x.node_type = 'folder' AND x.path = f.path)
 		   AND NOT EXISTS (SELECT 1 FROM classify_queue q WHERE q.source_id = f.source_id AND q.path = f.path AND q.status IN ('pending', 'processing'))
 		UNION
@@ -158,7 +158,7 @@ func (d *DB) Rescan(ctx context.Context, sourceID int, humanChange float64) (*Re
 	tag, err = tx.Exec(ctx, `
 		INSERT INTO classify_queue (source_id, path, depth)
 		SELECT f.source_id, f.path, f.depth FROM folders f JOIN cafi_scope s ON s.path = f.path
-		 WHERE f.source_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root')
+		 WHERE f.source_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL
 		ON CONFLICT (source_id, path) DO UPDATE SET
 		   status = CASE WHEN classify_queue.status = 'processing' THEN classify_queue.status ELSE 'pending' END,
 		   attempts = 0, available_after = now(), depth = EXCLUDED.depth, last_error = NULL, updated_at = now()`, sourceID)

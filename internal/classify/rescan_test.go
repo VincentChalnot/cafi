@@ -2,12 +2,16 @@ package classify
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/fakellm"
+	"github.com/VincentChalnot/cafi/internal/markers"
 )
 
 func rescanTree(s *stack) {
@@ -263,6 +267,207 @@ func TestHumanChangeMeasure(t *testing.T) {
 	for _, c := range cases {
 		if got := db.HumanChange(c.oc, c.nc, c.os, c.ns, c.on, c.nn); got < c.min-1e-9 || got > c.max+1e-9 {
 			t.Errorf("%s: %.3f, want %.2f–%.2f", c.name, got, c.min, c.max)
+		}
+	}
+}
+
+// Dependency directories (D130): a vendor/ is named and counted in the summary of
+// its folder and nothing else of it reaches the model; it is never classified; a
+// folder known only by its vendor/ is a low-confidence project that says why.
+func TestDependencyDirsAreCountedNotShownAndNeverClassified(t *testing.T) {
+	s := newEmpty(t, "", false)
+	ctx := context.Background()
+	s.add(
+		seed{"Sites/app", "composer.json", 1600000000, 100, "application/json"},
+		seed{"Sites/app/src", "Shop.php", 1600000000, 100, "text/x-php"},
+		seed{"Sites/app/vendor/acme/lib", "composer.json", 1600000000, 100, "application/json"},
+		seed{"Sites/app/vendor/acme/lib/src", "Lib.php", 1600000000, 5000, "text/x-php"},
+		seed{"Sites/app/vendor/acme/lib/src", "Util.php", 1600000000, 5000, "text/x-php"},
+		seed{"Archives/ancien", "index.php", 1500000000, 100, "text/x-php"},
+		seed{"Archives/ancien/vendor/acme/forms", "composer.json", 1500000000, 100, "application/json"},
+		seed{"Archives/ancien/vendor/acme/forms", "Form.php", 1500000000, 4000, "text/x-php"},
+		seed{"Documents/Vendor", "commande.pdf", 1550000000, 3000, "application/pdf"},
+		seed{"Documents/packages", "offre.pdf", 1550000000, 3000, "application/pdf"},
+	)
+	s.fake.SetDefault(folderOnly(func(*fakellm.ChatRequest) fakellm.Reply { return answer("thematic_block", "Divers", 0.9) }))
+
+	// The summary of a folder with a vendor/ below: named and counted, out of the figures.
+	app, err := s.d.FolderOf(ctx, s.src, "Sites/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, err := s.svc.builder.Build(ctx, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.DependencyDirs) != 1 || sum.DependencyDirs[0] != (DependencyInfo{Name: "vendor", Directories: 1, Files: 3}) {
+		t.Errorf("dependency dirs: %+v", sum.DependencyDirs)
+	}
+	if sum.Stats.FilesTotal != 2 || sum.Stats.SizeMB != 0 || fmt.Sprint(sum.Stats.Types) != "[application/json: 1 text/x-php: 1]" {
+		t.Errorf("stats must leave the vendor files out: %+v", sum.Stats)
+	}
+	var vendorEntry *SubEntry
+	for i, e := range sum.Subfolders.Items {
+		if e.Name == "vendor" {
+			vendorEntry = &sum.Subfolders.Items[i]
+		}
+	}
+	if vendorEntry == nil || !vendorEntry.DependencyDir || vendorEntry.Files != 3 || vendorEntry.Decision != nil {
+		t.Errorf("the vendor sub-folder: %+v", vendorEntry)
+	}
+	if strings.Contains(sum.Render(), "acme") || strings.Contains(sum.Render(), "Lib.php") {
+		t.Errorf("what is in the vendor directory leaked into the summary: %s", sum.Render())
+	}
+	// Folders with nothing of the kind keep the summary they had (no new keys).
+	docs, _ := s.d.FolderOf(ctx, s.src, "Documents")
+	plain, _ := s.svc.builder.Build(ctx, docs)
+	if strings.Contains(plain.Render(), "dependency") {
+		t.Errorf("a summary without dependency directories grew a key: %s", plain.Render())
+	}
+
+	// A queue left over from before the table knew about vendor/ is not worked off.
+	if _, err := s.d.Pool.Exec(ctx, `INSERT INTO classify_queue (source_id, path, depth) VALUES ($1, 'Sites/app/vendor', 3)`, s.src); err != nil {
+		t.Fatal(err)
+	}
+	s.enqueue("", false)
+	s.drain()
+	for _, p := range []string{"Sites/app/vendor", "Sites/app/vendor/acme/lib", "Archives/ancien/vendor"} {
+		if d := s.current(p); d != nil {
+			t.Errorf("%s was classified: %+v", p, d)
+		}
+	}
+	for _, r := range s.fake.ChatRequests() {
+		if body := fmt.Sprint(r); strings.Contains(body, "acme") || strings.Contains(body, "Lib.php") || strings.Contains(body, "Form.php") {
+			t.Fatalf("a request mentions what is in a vendor directory: %.300s", body)
+		}
+	}
+	// The thematic folders with the names are classified like any other.
+	for _, p := range []string{"Documents/Vendor", "Documents/packages"} {
+		if s.current(p) == nil {
+			t.Errorf("%s holds documents and must be classified", p)
+		}
+	}
+	// The orphan: a project candidate with the reason, then the model's say.
+	old := s.current("Archives/ancien")
+	if old == nil {
+		t.Fatal("Archives/ancien was not classified")
+	}
+	var marker *db.Decision
+	hist, err := s.d.Decisions(ctx, s.src, db.NodeFolder, "Archives/ancien", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range hist {
+		if hist[i].Source == db.SrcMarker {
+			marker = &hist[i]
+		}
+	}
+	if marker == nil || marker.Kind != db.KindProject || !marker.NeedsReview || marker.Confidence >= 0.5 ||
+		len(marker.Reasons) != 1 || !strings.Contains(marker.Reasons[0], "dependency dir without manifest") || !strings.Contains(marker.Reasons[0], "vendor/") {
+		t.Errorf("marker decision of the orphan: %+v", marker)
+	}
+}
+
+// After a change of the marker table (the upgrade that brings dependency
+// directories), the folders are recomputed at startup and a rescan puts right
+// what changed, with no new scan: the packages of a vendor tree stop being projects,
+// the folder above them gets its verdict, and the stale verdicts are not counted.
+func TestAChangedTableCorrectsTheVerdictsWithoutARescan(t *testing.T) {
+	ctx := context.Background()
+	s := newEmpty(t, "", false)
+	s.add(
+		seed{"Archives/ancien", "index.php", 1500000000, 100, "text/x-php"},
+		seed{"Archives/ancien/vendor/acme/forms", "composer.json", 1500000000, 100, "application/json"},
+		seed{"Archives/ancien/vendor/acme/forms", "Form.php", 1500000000, 4000, "text/x-php"},
+		seed{"Archives/ancien/vendor/acme/orm", "composer.json", 1500000000, 100, "application/json"},
+		seed{"Archives/ancien/vendor/acme/orm", "Orm.php", 1500000000, 4000, "text/x-php"},
+		seed{"Documents", "lettre.txt", 1500000000, 100, "text/plain"},
+	)
+	upgraded := false
+	s.fake.SetDefault(folderOnly(func(r *fakellm.ChatRequest) fakellm.Reply {
+		p, _ := folderPathOf(r)
+		if strings.HasSuffix(p, "acme/forms") || strings.HasSuffix(p, "acme/orm") || (upgraded && p == "Archives/ancien") {
+			return answer("project", "Développement logiciel", 0.9)
+		}
+		return answer("thematic_block", "Divers", 0.9)
+	}))
+
+	// The table as it was: the packages of the vendor tree are projects.
+	var names []string
+	for _, d := range markers.Default().DependencyDirs() {
+		names = append(names, d.Name)
+	}
+	f := filepath.Join(t.TempDir(), "before.yaml")
+	if err := os.WriteFile(f, []byte("version: 1\nskip_dirs: [node_modules, .venv, venv]\ndisable_dependency_dirs: ["+strings.Join(names, ", ")+"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := markers.Load(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.d.Markers = before
+	if _, err := s.d.RebuildFolders(ctx, s.src); err != nil {
+		t.Fatal(err)
+	}
+	s.enqueue("", false)
+	s.drain()
+	for _, p := range []string{"Archives/ancien/vendor/acme/forms", "Archives/ancien/vendor/acme/orm"} {
+		if d := s.current(p); d == nil || d.Kind != db.KindProject {
+			t.Fatalf("before: %s should be a project: %+v", p, d)
+		}
+	}
+	if s.current("Archives/ancien") != nil && s.current("Archives/ancien").Kind == db.KindProject {
+		t.Fatalf("before: the folder above was not a project")
+	}
+	uses := func() int64 {
+		out, err := s.d.ThemeUses(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int64
+		for _, u := range out {
+			if u.Display == "Développement logiciel" {
+				n += u.Uses
+			}
+		}
+		return n
+	}
+	if n := uses(); n != 2 {
+		t.Fatalf("before: %d decisions on software development, want the 2 packages", n)
+	}
+
+	// The upgrade: the default table. The server finds the source stale at startup,
+	// rebuilds its folders, then rescans (what the folder worker's hook does).
+	s.d.Markers, upgraded = nil, true
+	if ids, _ := s.d.SourcesNeedingFolders(ctx); len(ids) != 1 {
+		t.Fatalf("the source must need a rebuild: %v", ids)
+	}
+	rep := s.rescan()
+	if rep.Skipped || rep.Requeued == 0 {
+		t.Fatalf("rescan: %+v", rep)
+	}
+	if got := strings.Join(s.pending(), "|"); got != "|Archives|Archives/ancien" {
+		t.Errorf("queued: %q (the new root and its ancestors, not the vendor folders)", got)
+	}
+	s.drain()
+	if d := s.current("Archives/ancien"); d == nil || d.Source == db.SrcMarker {
+		t.Errorf("the folder above the vendor tree has no verdict: %+v", d)
+	}
+	if n := uses(); n != 1 {
+		t.Errorf("after: %d decisions on software development; the stale ones of the packages must not count (the folder above counts once)", n)
+	}
+	// Eligible folders for review lists: the new root, not the packages.
+	var uid int
+	if err := s.d.Pool.QueryRow(ctx, `SELECT user_id FROM sources WHERE id = $1`, s.src).Scan(&uid); err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := s.d.ListReview(ctx, uid, db.ReviewFilter{Filter: db.ReviewAll}, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range list {
+		if strings.Contains(f.Path, "vendor") {
+			t.Errorf("review lists a dependency folder: %s", f.Path)
 		}
 	}
 }

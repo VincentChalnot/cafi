@@ -20,6 +20,11 @@ func (b *builder) buildAll() {
 
 func (b *builder) exclude(rel string) { b.dir(rel, DirLabel{Excluded: true}) }
 
+// dependencyDir declares rel a dependency directory of the given name: the
+// detection must see no project in it, and neither the classification nor the
+// content indexation may take it for the user's work.
+func (b *builder) dependencyDir(rel, name string) { b.depDirs[rel] = name }
+
 // gitHeadOnly applies the instance's exclusion of git internals: of a .git
 // directory only HEAD is indexed (the client stores files, not directories, so
 // HEAD is what makes the .git marker visible); everything else is excluded.
@@ -99,8 +104,11 @@ func (b *builder) buildCodeProjects() {
 	b.project(projSpec{
 		path: "Projets/lib-dotnet", typ: "dotnet", category: CategoryCode, theme: themeCode, aliases: codeAliases,
 		markers: []string{"Lib.csproj"},
-		files:   []string{"Class1.cs", "Lib.sln"},
+		files:   []string{"Class1.cs", "Lib.sln", "packages/repositories.config", "packages/Newtonsoft.Json.13.0.1/Newtonsoft.Json.13.0.1.nupkg"},
 	})
+	// packages/ next to a solution is NuGet's restore folder; the same name in the
+	// node monorepo above (site-vitrine/packages/ui) holds its own projects.
+	b.dependencyDir("Projets/lib-dotnet/packages", "packages")
 	b.project(projSpec{
 		path: "Projets/outil-ruby", typ: "ruby", category: CategoryCode, theme: themeCode, aliases: codeAliases,
 		markers: []string{"Gemfile"},
@@ -143,6 +151,45 @@ func (b *builder) buildCodeProjects() {
 		path: "Projets/monorepo-entreprise/tools/legacy", typ: "python", category: CategoryCode,
 		markers: []string{"setup.py"}, files: []string{"legacy/__init__.py"},
 	})
+	// Dependency directories (D130): third-party code that is not the user's work.
+	// A PHP application with a vendor/ of packages that each carry a composer.json:
+	// they are neither roots nor subprojects.
+	b.project(projSpec{
+		path: "Projets/boutique-symfony", typ: "php", category: CategoryCode, theme: "Site web", aliases: []string{"Développement web", "Développement logiciel"},
+		markers: []string{"composer.json"},
+		files: []string{
+			"README.md", "src/Controller/ShopController.php", "templates/home.html",
+			"vendor/autoload.php", "vendor/composer/installed.json",
+			"vendor/acme/mailer/composer.json", "vendor/acme/mailer/src/Mailer.php",
+			"vendor/acme/router/composer.json", "vendor/acme/router/src/Router.php", "vendor/acme/router/tests/composer.json",
+			"vendor/psr/log/composer.json", "vendor/psr/log/src/Logger.php",
+		},
+	})
+	b.dependencyDir("Projets/boutique-symfony/vendor", "vendor")
+	// A node project with bower_components: jquery's package.json is not a subproject.
+	b.project(projSpec{
+		path: "Projets/vitrine-bower", typ: "node", category: CategoryCode, theme: themeCode, aliases: codeAliases,
+		markers: []string{"package.json"},
+		files: []string{
+			"index.html", "js/app.js",
+			"bower_components/jquery/package.json", "bower_components/jquery/dist/jquery.js",
+			"bower_components/bootstrap/package.json", "bower_components/bootstrap/dist/bootstrap.js",
+		},
+	})
+	b.dependencyDir("Projets/vitrine-bower/bower_components", "bower_components")
+	// An orphan vendor/: no manifest above it, so the folder is only a low-confidence
+	// candidate, named by what is below (PHP packages) and flagged for review.
+	b.project(projSpec{
+		path: "Projets/ancien-site-sans-composer", typ: "php", category: CategoryCode, theme: "Site web", aliases: []string{"Développement web", "Développement logiciel"},
+		markers: []string{"vendor/"}, conf: ConfidenceLow, reason: "dependency dir without manifest",
+		files: []string{
+			"web/index.php", "web/style.css",
+			"vendor/autoload.php",
+			"vendor/acme/forms/composer.json", "vendor/acme/forms/src/Form.php",
+			"vendor/acme/orm/composer.json", "vendor/acme/orm/src/Orm.php",
+		},
+	})
+	b.dependencyDir("Projets/ancien-site-sans-composer/vendor", "vendor")
 	// Game engines and electronics.
 	b.project(projSpec{
 		path: "Projets/jeu-unity", typ: "unity", category: CategoryOther, theme: "Jeu vidéo", aliases: []string{"Développement de jeu", "Unity"},
@@ -292,6 +339,29 @@ func (b *builder) buildDocuments() {
 			b.invoice(fmt.Sprintf("%s/facture-edf-%d-%02d.pdf", dir, year, m), year, m)
 		}
 	}
+
+	// Thematic folders that carry the name of a dependency directory (D130): they
+	// hold documents and no project, so they must not be taken for one.
+	b.block("Documents/Voyages", "Voyages", "Séjours", "Voyages et vacances")
+	b.setWindow("Documents/Voyages", day(2022, 6, 1), 90)
+	b.block("Documents/Voyages/packages", "Voyages", "Séjours", "Voyages et vacances")
+	b.pdf("Documents/Voyages/packages/offre-sejour-crete.pdf", false,
+		[]string{"OFFRE SÉJOUR TOUT COMPRIS", "Package une semaine en Crète : vol, hôtel, petits déjeuners", "Prix par personne : 890 €"})
+	b.pdf("Documents/Voyages/packages/offre-circuit-japon.pdf", false,
+		[]string{"OFFRE CIRCUIT JAPON", "Package quinze jours : Tokyo, Kyoto, Osaka", "Prix par personne : 3190 €"})
+	b.block("Documents/Budget", "Budget", "Finances personnelles", "Budget familial")
+	b.setWindow("Documents/Budget", day(2022, 1, 1), 300)
+	b.block("Documents/Budget/deps", "Budget", "Finances personnelles", "Budget familial")
+	b.pdf("Documents/Budget/deps/depenses-2022.pdf", false,
+		[]string{"RELEVÉ DES DÉPENSES 2022", "Logement : 8640 €", "Alimentation : 5200 €", "Loisirs : 1800 €"})
+	b.text("Documents/Budget/deps/notes-depenses.md", "# Dépenses\n\nÀ réduire en 2023 : abonnements et restaurants.\n")
+	b.block("Documents/Achats", "Achats", "Commandes", "Achats et commandes")
+	b.setWindow("Documents/Achats", day(2021, 3, 1), 200)
+	b.block("Documents/Achats/Vendor", "Achats", "Commandes", "Achats et commandes")
+	b.pdf("Documents/Achats/Vendor/commande-lave-vaisselle.pdf", false,
+		[]string{"BON DE COMMANDE", "Fournisseur : Électro Plus", "Lave-vaisselle 60 cm : 449 €"})
+	b.pdf("Documents/Achats/Vendor/commande-aspirateur.pdf", false,
+		[]string{"BON DE COMMANDE", "Fournisseur : Électro Plus", "Aspirateur sans sac : 189 €"})
 
 	// Taxes: text-layer PDFs and scans.
 	b.block("Documents/Impôts", "Impôts", "Fiscalité", "Impôts sur le revenu")

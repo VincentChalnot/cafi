@@ -32,6 +32,10 @@ type Folder struct {
 	UpdatedAt       time.Time
 	// Project detection (nil Project: the folder is not in a project).
 	Project *ProjectInfo
+	// DependencyDir is the name of the dependency directory (vendor,
+	// node_modules…) the folder is or is below; nil elsewhere. Such a folder is
+	// never classified and its files are not indexed.
+	DependencyDir *string
 	// Class is the effective classification (nil: not classified), with the
 	// coherence score computed next to it.
 	Class *FolderClass
@@ -73,6 +77,9 @@ type ProjectInfo struct {
 	RootID          *int64
 	SubprojectCount int
 	NeedsReview     bool
+	// ReviewReason says why a root needs review when it is not the weakness of
+	// its markers ("dependency dir without manifest"); nil otherwise.
+	ReviewReason *string
 }
 
 // Stale reports whether the source changed since its folders were computed.
@@ -86,6 +93,11 @@ var ErrNotFound = errors.New("not found")
 
 // advisoryNamespace namespaces the advisory locks taken by RebuildFolders.
 const advisoryNamespace = 0x43414649 // "CAFI"
+
+// DetectionChanged is what RebuildFolders writes in the classification snapshot
+// of a folder whose project detection changed: it matches no folder signature, so
+// the next rescan sees the folder as changed.
+const DetectionChanged = "project-detection-changed"
 
 // RebuildFolders recomputes the folders of one source from file_paths and
 // blobs, in one transaction on a consistent snapshot. It is idempotent and
@@ -149,7 +161,8 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 			  ADD COLUMN project_role text, ADD COLUMN project_type text, ADD COLUMN project_category text,
 			  ADD COLUMN project_confidence text, ADD COLUMN project_markers text[] NOT NULL DEFAULT '{}',
 			  ADD COLUMN project_root_path text, ADD COLUMN subproject_count int NOT NULL DEFAULT 0,
-			  ADD COLUMN needs_review boolean NOT NULL DEFAULT false, ADD COLUMN direct_sig text`, nil},
+			  ADD COLUMN needs_review boolean NOT NULL DEFAULT false, ADD COLUMN direct_sig text,
+			  ADD COLUMN project_review_reason text, ADD COLUMN dependency_dir text`, nil},
 		{"names", `
 			UPDATE cafi_nodes SET
 			  name = CASE WHEN depth = 0 THEN '' ELSE (string_to_array(path, '/'))[depth] END,
@@ -183,6 +196,21 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 		return 0, err
 	}
 
+	// A folder whose project detection just changed (a new marker table: roots that
+	// are inside a vendor tree now, a folder that became a project) has a different
+	// summary and so a different verdict to give: its snapshot no longer matches, and
+	// the next rescan queues it with its ancestors, with no new scan.
+	if _, err := tx.Exec(ctx, `
+		UPDATE classify_state cs SET direct_sig = $2
+		  FROM cafi_nodes n JOIN folders f ON f.source_id = $1 AND f.path = n.path
+		 WHERE cs.source_id = $1 AND cs.path = n.path
+		   AND (f.project_role, f.project_type, f.project_confidence, f.project_markers, f.needs_review, f.project_review_reason, f.dependency_dir)
+		       IS DISTINCT FROM
+		       (n.project_role, n.project_type, n.project_confidence, n.project_markers, n.needs_review, n.project_review_reason, n.dependency_dir)`,
+		sourceID, DetectionChanged); err != nil {
+		return 0, fmt.Errorf("finding folders whose project detection changed in source %d: %w", sourceID, err)
+	}
+
 	// Stale folders out, then parents before children so parent_id resolves.
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM folders f WHERE f.source_id = $1 AND NOT EXISTS (SELECT 1 FROM cafi_nodes n WHERE n.path = f.path)`,
@@ -198,11 +226,11 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 			INSERT INTO folders (source_id, path, name, parent_id, depth, folder_count, direct_file_count, file_count,
 			                     direct_size, total_size, min_mtime, max_mtime, mime_counts, markers, updated_at,
 			                     project_role, project_type, project_category, project_confidence, project_markers,
-			                     project_root_id, subproject_count, needs_review, direct_sig)
+			                     project_root_id, subproject_count, needs_review, direct_sig, project_review_reason, dependency_dir)
 			SELECT $1, n.path, n.name, p.id, n.depth, n.folder_count, n.direct_count, n.file_count,
 			       n.direct_size, n.total_size, n.min_mtime, n.max_mtime, n.mime, n.markers, now(),
 			       n.project_role, n.project_type, n.project_category, n.project_confidence, n.project_markers,
-			       rt.id, n.subproject_count, n.needs_review, n.direct_sig
+			       rt.id, n.subproject_count, n.needs_review, n.direct_sig, n.project_review_reason, n.dependency_dir
 			  FROM cafi_nodes n
 			  LEFT JOIN folders p ON p.source_id = $1 AND p.path = n.parent_path
 			  LEFT JOIN folders rt ON rt.source_id = $1 AND rt.path = n.project_root_path
@@ -217,7 +245,8 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 			  project_category = EXCLUDED.project_category, project_confidence = EXCLUDED.project_confidence,
 			  project_markers = EXCLUDED.project_markers, project_root_id = EXCLUDED.project_root_id,
 			  subproject_count = EXCLUDED.subproject_count, needs_review = EXCLUDED.needs_review,
-			  direct_sig = EXCLUDED.direct_sig`,
+			  direct_sig = EXCLUDED.direct_sig, project_review_reason = EXCLUDED.project_review_reason,
+			  dependency_dir = EXCLUDED.dependency_dir`,
 			sourceID, depth); err != nil {
 			return 0, fmt.Errorf("writing folders of source %d at depth %d: %w", sourceID, depth, err)
 		}
@@ -295,15 +324,22 @@ func detectFolderProjects(ctx context.Context, tx pgx.Tx, sourceID int, set *mar
 		if !set.SkipPath(p) {
 			keys = markers.Keys(set.Evaluate(files[p], subdirs[p]))
 		}
+		nodes = append(nodes, markers.Node{Path: p, Keys: keys})
 		if len(keys) > 0 {
 			keysOf[p] = keys
 		}
-		nodes = append(nodes, markers.Node{Path: p, Keys: keys})
 	}
 	detections := set.DetectProjects(nodes)
+	// What is in a dependency directory is nobody's marker: the keys served to
+	// the tree stop at its door, as at a skipped directory.
+	for p, det := range detections {
+		if det.DependencyDir != "" {
+			delete(keysOf, p)
+		}
+	}
 
 	// One UPDATE for all folders that have something to record.
-	var paths, mk, roles, types, cats, confs, pmarkers, roots []string
+	var paths, mk, roles, types, cats, confs, pmarkers, roots, reasons, deps []string
 	var subs []int32
 	var review []bool
 	for _, p := range all {
@@ -317,12 +353,13 @@ func detectFolderProjects(ctx context.Context, tx pgx.Tx, sourceID int, set *mar
 		}
 		kb, _ := json.Marshal(keys)
 		mk = append(mk, string(kb))
-		role, typ, cat, conf, root := "", "", "", "", ""
+		role, typ, cat, conf, root, reason, dep := "", "", "", "", "", "", ""
 		pm := []string{}
 		var sc int32
 		var rv bool
 		if det != nil {
 			role, root, sc, rv = det.Role, det.RootPath, int32(det.Subprojects), det.NeedsReview
+			reason, dep = det.ReviewReason, det.DependencyDir
 			if det.Verdict != nil {
 				typ, cat, conf, pm = det.Verdict.Type, det.Verdict.Category, det.Verdict.Confidence, det.Verdict.Markers
 			}
@@ -330,6 +367,7 @@ func detectFolderProjects(ctx context.Context, tx pgx.Tx, sourceID int, set *mar
 		pb, _ := json.Marshal(pm)
 		roles, types, cats, confs, pmarkers, roots = append(roles, role), append(types, typ), append(cats, cat), append(confs, conf), append(pmarkers, string(pb)), append(roots, root)
 		subs, review = append(subs, sc), append(review, rv)
+		reasons, deps = append(reasons, reason), append(deps, dep)
 	}
 	if len(paths) == 0 {
 		return nil
@@ -339,11 +377,12 @@ func detectFolderProjects(ctx context.Context, tx pgx.Tx, sourceID int, set *mar
 		  markers = ARRAY(SELECT jsonb_array_elements_text(u.mk::jsonb)),
 		  project_role = nullif(u.role, ''), project_type = nullif(u.typ, ''), project_category = nullif(u.cat, ''),
 		  project_confidence = nullif(u.conf, ''), project_markers = ARRAY(SELECT jsonb_array_elements_text(u.pm::jsonb)),
-		  project_root_path = nullif(u.root, ''), subproject_count = u.subs, needs_review = u.review
-		  FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::int[], $10::bool[])
-		       AS u(path, mk, role, typ, cat, conf, pm, root, subs, review)
+		  project_root_path = nullif(u.root, ''), subproject_count = u.subs, needs_review = u.review,
+		  project_review_reason = nullif(u.reason, ''), dependency_dir = nullif(u.dep, '')
+		  FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::int[], $10::bool[], $11::text[], $12::text[])
+		       AS u(path, mk, role, typ, cat, conf, pm, root, subs, review, reason, dep)
 		 WHERE n.path = u.path`,
-		paths, mk, roles, types, cats, confs, pmarkers, roots, subs, review)
+		paths, mk, roles, types, cats, confs, pmarkers, roots, subs, review, reasons, deps)
 	return err
 }
 
@@ -351,7 +390,7 @@ const folderColumns = `f.id, f.source_id, s.code, f.path, f.name, f.parent_id, f
 	f.direct_file_count, f.file_count, f.direct_size, f.total_size, f.min_mtime, f.max_mtime,
 	f.mime_counts, f.markers, f.updated_at, s.folders_built_at, s.index_changed_at,
 	f.project_role, f.project_type, f.project_category, f.project_confidence, f.project_markers, f.project_root_id,
-	f.subproject_count, f.needs_review,
+	f.subproject_count, f.needs_review, f.project_review_reason, f.dependency_dir,
 	cd.id, cd.kind, cd.theme, cd.confidence, cd.source, cd.needs_review, cd.created_at, cd.review_reason,
 	co.score::float8, co.candidate, co.same_theme_children, co.disagreement`
 
@@ -381,7 +420,7 @@ func scanFolder(row pgx.Row) (*Folder, error) {
 	err := row.Scan(&f.ID, &f.SourceID, &f.SourceCode, &f.Path, &f.Name, &f.ParentID, &f.Depth, &f.FolderCount,
 		&f.DirectFileCount, &f.FileCount, &f.DirectSize, &f.TotalSize, &f.MinMtime, &f.MaxMtime,
 		&f.MimeCounts, &f.Markers, &f.UpdatedAt, &f.FoldersBuiltAt, &f.IndexChangedAt,
-		&role, &pi.Type, &pi.Category, &pi.Confidence, &pi.Markers, &pi.RootID, &pi.SubprojectCount, &pi.NeedsReview,
+		&role, &pi.Type, &pi.Category, &pi.Confidence, &pi.Markers, &pi.RootID, &pi.SubprojectCount, &pi.NeedsReview, &pi.ReviewReason, &f.DependencyDir,
 		&dID, &dKind, &dTheme, &dConf, &dSource, &dReview, &dAt, &reviewReason, &score, &candidate, &sameTheme, &disagreement)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound

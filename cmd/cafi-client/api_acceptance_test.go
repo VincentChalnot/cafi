@@ -76,14 +76,17 @@ type apiFolder struct {
 	} `json:"markers"`
 	Stale   bool `json:"stale"`
 	Project *struct {
-		Role            string `json:"role"`
-		Type            string `json:"type"`
-		Category        string `json:"category"`
-		Confidence      string `json:"confidence"`
-		RootID          *int64 `json:"root_id"`
-		SubprojectCount int    `json:"subproject_count"`
-		NeedsReview     bool   `json:"needs_review"`
+		Role            string   `json:"role"`
+		Type            string   `json:"type"`
+		Category        string   `json:"category"`
+		Confidence      string   `json:"confidence"`
+		RootID          *int64   `json:"root_id"`
+		SubprojectCount int      `json:"subproject_count"`
+		NeedsReview     bool     `json:"needs_review"`
+		ReviewReason    string   `json:"review_reason"`
+		Markers         []string `json:"markers"`
 	} `json:"project"`
+	DependencyDir *string `json:"dependency_dir"`
 }
 
 // startStack runs the real gRPC server (with the folder worker) and the HTTP
@@ -413,7 +416,7 @@ func compareFolder(t *testing.T, api *apiClient, f apiFolder, d *fixtures.DirLab
 		fileNames = append(fileNames, path.Base(fl.Path))
 	}
 	var wantMarkers []string
-	if !markers.Default().SkipPath(d.Path) {
+	if !markers.Default().SkipPath(d.Path) && d.DependencyDir == "" {
 		wantMarkers = markers.Keys(markers.Default().Evaluate(fileNames, childrenOf[d.Path]))
 	}
 	sort.Strings(wantMarkers)
@@ -429,6 +432,10 @@ func compareFolder(t *testing.T, api *apiClient, f apiFolder, d *fixtures.DirLab
 		t.Errorf("thematic block %q has markers %v", d.Path, gotMarkers)
 	}
 	compareProject(t, f, d, m)
+	// Dependency directories: the directory and everything below it, nowhere else.
+	if gotDep := deref(f.DependencyDir); gotDep != d.DependencyDir {
+		t.Errorf("%q: dependency_dir %q, manifest %q", d.Path, gotDep, d.DependencyDir)
+	}
 
 	// Direct files, in filename byte order.
 	if d.DirectFileCount > 0 {
@@ -475,6 +482,13 @@ func compareProject(t *testing.T, f apiFolder, d *fixtures.DirLabel, m *fixtures
 			got.Confidence != d.Project.Confidence || got.NeedsReview != (d.Project.Confidence == fixtures.ConfidenceLow) ||
 			got.SubprojectCount != len(d.Project.Subprojects) || got.RootID != nil {
 			t.Errorf("project %q: detected %+v, manifest %+v", d.Path, got, d.Project)
+		}
+		// A candidate known only by its dependency directory says so, and names it.
+		if got != nil && got.ReviewReason != d.Project.ReviewReason {
+			t.Errorf("project %q: review reason %q, manifest %q", d.Path, got.ReviewReason, d.Project.ReviewReason)
+		}
+		if got != nil && d.Project.ReviewReason != "" && strings.Join(got.Markers, ",") != strings.Join(d.Project.Markers, ",") {
+			t.Errorf("project %q: markers %v, manifest %v", d.Path, got.Markers, d.Project.Markers)
 		}
 	case d.Subproject != nil && detectable(m.Dir(d.InsideProject).Project):
 		root := m.Dir(d.InsideProject)
@@ -574,4 +588,11 @@ func compareProjectList(t *testing.T, api *apiClient, m *fixtures.Manifest) {
 			t.Errorf("subproject %q has root %v", sp.Path, sp.Project.RootID)
 		}
 	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

@@ -293,6 +293,32 @@ cancellation.
   exact cluster, back to the same page, an unknown cluster (the server's 404 message) and
   the empty states. Not part of CI: the component has no browser test.
 
+## Dependency directories (C13)
+
+- `internal/markers`: the default table (the names of the plan, the ambiguous ones
+  conditional, `packages` scoped to .NET), the extension file (`dependency_dirs`,
+  `disable_dependency_dirs`, mistakes refused, the hash follows), and the detection: a
+  vendor tree under a manifest (no subproject), the same with nothing above (parent
+  candidate, type of the packages, marker `vendor/`), two directories under one parent, a
+  strong project beside the vendor tree (no candidate), a `vendor/` at the source root, a weak
+  marker above (left as it was), and folders that merely carry a name.
+- `internal/fixtures/dependency_test.go`: the detection on the fixtures against the
+  manifest, with the table as it was and as it is. The numbers are logged
+  (`go test -run TestDependencyDirsOnTheFixtures -v ./internal/fixtures`): before, 29 project
+  roots and 11 subprojects (2 roots and 6 subprojects that are only vendor or bower packages,
+  and the orphan's candidate missed); after, 28 and 5, all of them in the manifest, none missing.
+- `internal/db`: the detection is persisted (`dependency_dir`, `project_review_reason`), the
+  classification queue and the review lists leave dependency folders out, and the summary
+  figures (`DependencyUses`). `internal/indexer`: the content policy leaves a vendor tree with
+  no project around alone, and a folder called `Vendor` with documents is indexed.
+- `internal/classify`: the summary names and counts a vendor tree and shows nothing of it
+  (no request mentions what is in it), it is never classified even when queued, the orphan gets
+  its marker decision with the reason; and a change of table corrects the verdicts: the old
+  packages stop being projects, the folder above is queued with its ancestors, the stale
+  decisions do not count.
+- `cmd/cafi-client` acceptance: the API matches the manifest, `dependency_dir` included,
+  and the review reason of the orphan.
+
 ## Incremental rescan (C9)
 
 - `internal/classify/rescan_test.go`, on PostgreSQL with the fake model: a source

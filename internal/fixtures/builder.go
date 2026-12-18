@@ -35,8 +35,8 @@ func Generate(root string, seed uint64) (*Manifest, error) {
 		seed:     seed,
 		files:    map[string]*FileLabel{},
 		dirs:     map[string]*DirLabel{},
-		projects: map[string]*ProjectLabel{},
-		sources:  map[string][]byte{},
+		projects: map[string]*ProjectLabel{}, depDirs: map[string]string{},
+		sources: map[string][]byte{},
 	}
 	b.windows = append(b.windows, window{prefix: "", start: day(2018, 1, 1), span: 7 * 365 * 24 * time.Hour})
 	b.dir("", DirLabel{Kind: KindMixed})
@@ -59,7 +59,9 @@ type builder struct {
 	files    map[string]*FileLabel
 	dirs     map[string]*DirLabel
 	projects map[string]*ProjectLabel
-	windows  []window
+	// depDirs are the dependency directories (path -> name): see dependencyDir.
+	depDirs map[string]string
+	windows []window
 	// sources caches the bytes of files that are later copied.
 	sources map[string][]byte
 	err     error
@@ -285,6 +287,19 @@ func (b *builder) finalize() (*Manifest, error) {
 		case enclosing != "" && d.InsideProject == "":
 			d.InsideProject = enclosing
 			d.Kind, d.Theme, d.ThemeAliases = "", "", nil
+		}
+	}
+
+	// Dependency directories: the directory and everything below it.
+	for p, d := range b.dirs {
+		for a := p; ; a = parent(a) {
+			if name, ok := b.depDirs[a]; ok {
+				d.DependencyDir = name
+				break
+			}
+			if a == "" {
+				break
+			}
 		}
 	}
 

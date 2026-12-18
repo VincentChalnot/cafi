@@ -35,7 +35,7 @@ type ReviewFilter struct {
 func (f ReviewFilter) conditions(userID int) (string, []any, error) {
 	args := []any{userID}
 	add := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-	w := `s.user_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root')`
+	w := `s.user_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL`
 	if f.Source != "" {
 		w += ` AND s.code = ` + add(f.Source)
 	}
@@ -276,7 +276,7 @@ func (d *DB) ClassificationProgress(ctx context.Context, userID int, source stri
 		       count(*) FILTER (WHERE cd.needs_review),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.candidate AND (cd.id IS NULL OR cd.kind <> 'thematic_block')),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.disagreement IS NOT NULL)
-		  `+folderFrom+` WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root')`,
+		  `+folderFrom+` WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL`,
 		userID, source).Scan(&p.Eligible, &p.Decided, &p.NeedsReview, &p.Candidates, &p.Disagreement)
 	if err != nil {
 		return nil, err

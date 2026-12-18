@@ -89,6 +89,12 @@
         {:else if f.project?.root_id}
           <dt>Project</dt><dd>inside a project (folder #{f.project.root_id})</dd>
         {/if}
+        {#if f.project?.review_reason}
+          <dt>Why review</dt><dd>{f.project.review_reason}: a folder known only by its {f.project.markers.join(', ')}</dd>
+        {/if}
+        {#if f.dependency_dir}
+          <dt>Dependencies</dt><dd>third-party code ({f.dependency_dir}): left out of the index and of the classification</dd>
+        {/if}
         {#if f.markers.length}
           <dt>Markers</dt>
           <dd>{f.markers.map((m) => `${m.name} (${m.type}${m.weak ? ', weak' : ''})`).join(', ')}</dd>

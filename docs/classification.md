@@ -92,7 +92,12 @@ A bounded JSON summary, versioned (`summary_version`), at most `max_chars`
   the sorted names);
 - short **excerpts** of the text of a few files (one per extension);
 - the **decisions already taken on the child folders**;
-- the **project detection** result (type, markers, confidence);
+- the **project detection** result (type, markers, confidence, and the review
+  reason of a candidate known only by its dependency directory);
+- the **dependency directories** below the folder (`vendor`, `node_modules`…) by name,
+  number of directories and files only: their files are out of the figures, the
+  names and the excerpts, and the sub-folder entry is flagged `dependency_dir`
+  (they are never classified: [projects.md](projects.md#dependency-directories));
 - the validated theme vocabulary, and the few-shot examples.
 
 If it is too long, the least valuable parts go first (excerpts, names,
@@ -164,6 +169,13 @@ The nightly rescan of the plan (decision 17), end to end:
    the folder shows `needs review` (reason `content_changed`) in the tree, the
    Review list and the export, the decision itself stands, and *Validate* confirms
    it again (or *Correct* replaces it), which closes the flag.
+
+A change of the marker table (an upgrade, `CAFI_MARKERS_FILE`) is a change too: the
+folder rebuild compares each folder's project detection with the previous one and
+marks the snapshot of those that differ, so they and their ancestors are queued
+(that is how the folder above a `vendor/` tree gets its verdict after an upgrade),
+and the decisions of folders that are no longer worth one (inside a project or a
+dependency directory now) stay on record but no longer count in the theme usage.
 
 A source that was never classified is left alone: a rescan is not a way to start
 classifying. `cafi-server classify rescan --source home` does steps 2–4 by hand

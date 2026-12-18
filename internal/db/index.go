@@ -45,7 +45,9 @@ const (
 
 // ContentPolicy is what content indexation leaves alone.
 type ContentPolicy struct {
-	// SkipProjects ignores the files that are inside a detected project.
+	// SkipProjects ignores the files that are inside a detected project, and
+	// those in a dependency directory (vendor, node_modules…), which holds other
+	// people's code whether or not a project encloses it.
 	SkipProjects bool
 	// SkipPaths are folder prefixes (SkipSources[i] is the source code, "" for
 	// any) whose files are ignored, e.g. the Immich-managed Photos tree.
@@ -63,7 +65,7 @@ func (p ContentPolicy) pathCond(a *sqlArgs, fresh bool) string {
 		conds = append(conds, `(s.folders_built_at IS NOT NULL AND (s.index_changed_at IS NULL OR s.index_changed_at <= s.folders_built_at))`)
 	}
 	if p.SkipProjects {
-		conds = append(conds, `NOT EXISTS (SELECT 1 FROM folders f WHERE f.source_id = fp.source_id AND f.path = fp.folder AND f.project_role IS NOT NULL)`)
+		conds = append(conds, `NOT EXISTS (SELECT 1 FROM folders f WHERE f.source_id = fp.source_id AND f.path = fp.folder AND (f.project_role IS NOT NULL OR f.dependency_dir IS NOT NULL))`)
 	}
 	if len(p.SkipPrefixes) > 0 {
 		conds = append(conds, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM unnest(%s::text[], %s::text[]) AS sk(code, pfx)

@@ -291,6 +291,10 @@ func (s *Service) process(ctx context.Context, c *db.ClassifyClaim) error {
 	if err != nil {
 		return err
 	}
+	if f.DependencyDir != nil {
+		// Queued before the marker table said so: other people's code is not classified.
+		return fmt.Errorf("%w: a dependency directory (%s)", errSkipped, *f.DependencyDir)
+	}
 	if f.Project != nil && f.Project.Role == "root" {
 		if err := s.recordMarker(ctx, f); err != nil {
 			return err
@@ -358,10 +362,18 @@ func (s *Service) recordMarker(ctx context.Context, f *db.Folder) error {
 	_, _, err := s.DB.InsertDecision(ctx, db.Decision{
 		SourceID: f.SourceID, NodeType: db.NodeFolder, Path: f.Path, Kind: db.KindProject,
 		Theme: MarkerTheme(deref(p.Type), deref(p.Category)), Confidence: conf, Source: db.SrcMarker, NeedsReview: review,
-		Reasons:   []string{fmt.Sprintf("project markers found (%s): %s", deref(p.Type), strings.Join(p.Markers, ", "))},
+		Reasons:   []string{markerReason(p)},
 		InputHash: hex.EncodeToString(h[:16]), SummaryVersion: SummaryVersion,
 	})
 	return err
+}
+
+// markerReason says what the baseline verdict rests on.
+func markerReason(p *db.ProjectInfo) string {
+	if r := deref(p.ReviewReason); r != "" {
+		return fmt.Sprintf("%s: %s (%s packages): a guess, the folder is probably a project whose manifest is missing or elsewhere", r, strings.Join(p.Markers, ", "), deref(p.Type))
+	}
+	return fmt.Sprintf("project markers found (%s): %s", deref(p.Type), strings.Join(p.Markers, ", "))
 }
 
 // ask sends the request, and sends it once more with the reason when the answer

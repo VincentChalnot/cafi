@@ -224,6 +224,10 @@ type folderDTO struct {
 	// Project is the project detection result; null for folders that are not
 	// in a project.
 	Project *projectDTO `json:"project"`
+	// DependencyDir is the name of the dependency directory (vendor,
+	// node_modules…) the folder is or is below; null elsewhere. Such folders are
+	// never classified and their files are not indexed.
+	DependencyDir *string `json:"dependency_dir"`
 	// Classification is the effective decision on the folder; null when it has
 	// not been classified.
 	Classification *classificationDTO `json:"classification"`
@@ -244,8 +248,12 @@ type projectDTO struct {
 	// RootID is the topmost enclosing project, for subprojects and inside folders.
 	RootID          *int64 `json:"root_id"`
 	SubprojectCount int    `json:"subproject_count"`
-	// NeedsReview: detected from weak markers only; to be settled by the LLM.
+	// NeedsReview: detected from weak markers only, or from a dependency
+	// directory alone; to be settled by the LLM.
 	NeedsReview bool `json:"needs_review"`
+	// ReviewReason is why, when it is not the weakness of the markers
+	// ("dependency dir without manifest").
+	ReviewReason *string `json:"review_reason"`
 }
 
 func (s *Server) toFolderDTO(f db.Folder) folderDTO {
@@ -275,11 +283,12 @@ func (s *Server) toFolderDTO(f db.Folder) folderDTO {
 			pm = []string{}
 		}
 		project = &projectDTO{Role: p.Role, Type: p.Type, Category: p.Category, Confidence: p.Confidence, Markers: pm,
-			RootID: p.RootID, SubprojectCount: p.SubprojectCount, NeedsReview: p.NeedsReview}
+			RootID: p.RootID, SubprojectCount: p.SubprojectCount, NeedsReview: p.NeedsReview, ReviewReason: p.ReviewReason}
 	}
 	return folderDTO{
 		Classification: toClassificationDTO(f.Class),
 		Project:        project,
+		DependencyDir:  f.DependencyDir,
 		ID:             f.ID, Source: f.SourceCode, Path: f.Path, Name: f.Name, ParentID: f.ParentID, Depth: f.Depth,
 		FolderCount: f.FolderCount, DirectFileCount: f.DirectFileCount, FileCount: f.FileCount,
 		DirectSize: f.DirectSize, TotalSize: f.TotalSize, MimeTypes: mimes,

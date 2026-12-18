@@ -87,6 +87,11 @@ type DirLabel struct {
 	// InsideProject is the path of the topmost enclosing project root, for
 	// directories strictly below a project root.
 	InsideProject string `json:"inside_project,omitempty"`
+	// DependencyDir is the name of the dependency directory (vendor,
+	// node_modules, bower_components…) this directory is or is below. Markers
+	// in it make no project, its files are not indexed, and the directory is
+	// not classified.
+	DependencyDir string `json:"dependency_dir,omitempty"`
 	// Project describes a project root (Kind == project).
 	Project *ProjectLabel `json:"project,omitempty"`
 	// Subproject describes a nested project root. The topmost project wins
@@ -114,6 +119,11 @@ type ProjectLabel struct {
 	// the content can tell it is a project.
 	MarkerDetectable bool   `json:"marker_detectable"`
 	Confidence       string `json:"confidence"`
+	// ReviewReason is why a low-confidence project is flagged when it is not
+	// the weakness of its marker: "dependency dir without manifest" for a folder
+	// known only by the vendor/ (or node_modules/…) in it, whose Markers are
+	// that directory.
+	ReviewReason string `json:"review_reason,omitempty"`
 	// Subprojects lists the nested project roots (full paths from the tree
 	// root). Only set on the topmost project.
 	Subprojects []string `json:"subprojects,omitempty"`

@@ -44,6 +44,9 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
 - **Duplicates view** (read-only): clusters by kind (exact, near, visual) with filters,
   sorted by recoverable space, and a cluster page with its members side by side, the
   likely original and the score breakdown ([docs/specs/08-duplicates.md](docs/specs/08-duplicates.md)).
+- **Dependency directories** (`vendor/`, `node_modules/`…, configurable in the marker table):
+  never projects, not indexed, not classified; a folder known only by its `vendor/` is a
+  low-confidence candidate flagged for review ([docs/projects.md](docs/projects.md#dependency-directories)).
 - **HTTP API and web UI** — folder tree with statistics, search, project list
   ([docs/api.md](docs/api.md), [`web/`](web/README.md)).
 - **Content extraction** on the server with sandboxed, declarative processors

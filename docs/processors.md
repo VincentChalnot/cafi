@@ -44,7 +44,7 @@ commands the administrator declares. Off until `CAFI_PROCESSORS_FILE` is set.
 
 | Table | What |
 |---|---|
-| `[content]` | `skip_projects`, `skip_paths = ["<source>:<folder>"]` (`*` for any source), `min_text_chars` (a text layer shorter than this is none). |
+| `[content]` | `skip_projects` (project content and dependency directories), `skip_paths = ["<source>:<folder>"]` (`*` for any source), `min_text_chars` (a text layer shorter than this is none). |
 | `[pull]` | `concurrency`, `max_transfers`, `max_bytes`, `max_duration`, `chunk_size`, `stall_timeout`. |
 | `[sandbox]` | `max_memory` (RLIMIT_AS), `max_file_size`, `max_output_dir`, `max_stdout`. |
 | `[[processor]]` | See below. |

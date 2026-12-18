@@ -102,10 +102,10 @@ expect 200 '"username":"tester"' "$web" /api/v1/session
 expect 200 '"version":"smoke"' "$web" /api/v1/session
 expect 400 bad_request "$web" "/api/v1/sources?typo=1"
 expect 200 '"code":"home"' "$web" /api/v1/sources
-expect 200 '"file_count":220' "$web" "/api/v1/sources/home/folder"
+expect 200 '"file_count":255' "$web" "/api/v1/sources/home/folder"
 expect 200 '"name":"Téléchargements"' "$web" "/api/v1/sources/home/folder?path=T%C3%A9l%C3%A9chargements"
 expect 404 folder_not_found "$web" "/api/v1/sources/home/folder?path=nope"
-expect 200 '"paths":220' "$web" /api/v1/stats
+expect 200 '"paths":255' "$web" /api/v1/stats
 # Project detection: the git repository is the topmost project of the monorepo,
 # the lone Makefile is a low-confidence project left for review.
 expect 200 '"path":"Projets/monorepo-entreprise"' "$web" "/api/v1/projects?type=git"
