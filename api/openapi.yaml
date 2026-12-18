@@ -26,6 +26,7 @@ tags:
   - name: classification
   - name: taxonomy
   - name: audit
+  - name: tidy
   - name: dashboard
 paths:
   /healthz:
@@ -504,6 +505,257 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+  /api/v1/plans:
+    post:
+      tags: [tidy]
+      summary: Create a tidy plan and run the proposer over its scope
+      description: |
+        Needs the `plan` permission on every source and folder of the scope. The layout is the server's
+        (CAFI_TIDY_FILE). Nothing is moved: a plan is data (spec 09).
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/PlanCreate" } } }
+      responses:
+        "201": { description: The plan and what the proposer did, content: { application/json: { schema: { $ref: "#/components/schemas/PlanCreated" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [tidy]
+      summary: The plans the caller may see, with their summaries
+      responses:
+        "200": { description: Plans, newest first, content: { application/json: { schema: { type: object, required: [plans], properties: { plans: { type: array, items: { $ref: "#/components/schemas/Plan" } } } } } } }
+  /api/v1/plans/{id}:
+    get:
+      tags: [tidy]
+      summary: One plan with its summary (operations per kind and state, bytes, blocked, stale, skipped with reasons)
+      description: "Checks the plan's freshness first, so operations whose folder, verdict, layout or taxonomy changed are marked stale."
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: The plan, content: { application/json: { schema: { $ref: "#/components/schemas/Plan" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [tidy]
+      summary: Rename or archive a plan
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { name: { type: string }, status: { type: string, enum: [draft, reviewing, archived] } } } } }
+      responses:
+        "200": { description: The plan, content: { application/json: { schema: { $ref: "#/components/schemas/Plan" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/regenerate:
+    post:
+      tags: [tidy]
+      summary: Rerun the proposer and a staleness sweep; says what changed
+      description: |
+        Operations are matched by (kind, source path): an unchanged one is left alone, an edited one keeps
+        the person's target, one whose basis changed becomes stale, a rejected one stays rejected for the
+        same basis.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: What changed, content: { application/json: { schema: { $ref: "#/components/schemas/PlanChange" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/ops:
+    get:
+      tags: [tidy]
+      summary: The operations of a plan the caller may see
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: state, in: query, schema: { type: string }, description: "Comma-separated or repeated: proposed, accepted, edited, rejected" }
+        - { name: kind, in: query, schema: { type: string }, description: "Comma-separated or repeated: move_folder, merge_folders, archive_project, delete_copy, …" }
+        - { name: path, in: query, schema: { type: string }, description: Folder prefix, on the source or target side }
+        - { name: side, in: query, schema: { type: string, enum: [source, target], default: source } }
+        - { name: conflict, in: query, schema: { type: string, enum: [blocking, any, none] } }
+        - { name: stale, in: query, schema: { type: string, enum: ["true", "false"] } }
+        - { name: min_confidence, in: query, schema: { type: number, minimum: 0, maximum: 1 } }
+        - { name: order, in: query, schema: { type: string, enum: ["-impact", path, confidence] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: A page, content: { application/json: { schema: { $ref: "#/components/schemas/OperationList" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/tree:
+    get:
+      tags: [tidy]
+      summary: One level of the tree of targets (or sources) with the operations below each node
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: side, in: query, schema: { type: string, enum: [source, target], default: target } }
+        - { name: path, in: query, schema: { type: string } }
+      responses:
+        "200": { description: The nodes, content: { application/json: { schema: { $ref: "#/components/schemas/PlanTree" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/ops/{op}:
+    get:
+      tags: [tidy]
+      summary: One operation with its basis, rationale, conflicts and events
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: op, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+      responses:
+        "200": { description: The operation, content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [tidy]
+      summary: Accept, reject or reopen an operation, edit its target, choose a way out of a collision
+      description: |
+        An edit re-runs the conflict check. Accepting is refused with 409 (`details.reason` is `blocked` or `stale`,
+        `details.operation` the operation after any edit applied with it) when a blocking conflict is left or the
+        operation is stale. `collision`: `suffix` picks a free name, `merge` turns the move into a merge onto the
+        existing folder, `ask` and `skip` are recorded.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: op, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/OperationPatch" } } }
+      responses:
+        "200": { description: The operation, content: { application/json: { schema: { $ref: "#/components/schemas/Operation" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/bulk:
+    post:
+      tags: [tidy]
+      summary: Accept, reject, reopen or suffix every operation of a subtree
+      description: |
+        Accepting leaves alone what is blocked, stale or outside the caller's `plan` permission, and counts it.
+        The batch id can be undone.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/BulkRequest" } } }
+      responses:
+        "200": { description: The batch, content: { application/json: { schema: { $ref: "#/components/schemas/BulkResult" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/bulk/{batch}/undo:
+    post:
+      tags: [tidy]
+      summary: Restore what a bulk action changed, except the operations touched since
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: batch, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+      responses:
+        "200": { description: What was restored, content: { application/json: { schema: { type: object, required: [restored, left_alone], properties: { restored: { type: integer }, left_alone: { type: integer } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/refresh:
+    post:
+      tags: [tidy]
+      summary: Re-base the stale operations of a subtree
+      description: An operation the proposer still wants unchanged is revalidated silently; otherwise it returns to `proposed` with its new basis (an edit of the person's is kept in its history).
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: path, in: query, schema: { type: string } }
+        - { name: side, in: query, schema: { type: string, enum: [source, target], default: source } }
+      responses:
+        "200": { description: What was refreshed, content: { application/json: { schema: { type: object, required: [revalidated, reproposed, unresolved], properties: { revalidated: { type: integer }, reproposed: { type: integer }, unresolved: { type: integer } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/approve:
+    post:
+      tags: [tidy]
+      summary: Freeze the accepted, current, unblocked operations of a subtree into an immutable revision
+      description: |
+        Needs the `approve` permission on each operation; the others, the stale and blocked ones and those that
+        depend on an excluded one are left out and counted. Nothing to approve is 422.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/ApproveRequest" } } }
+      responses:
+        "201": { description: The revision and what was excluded, content: { application/json: { schema: { $ref: "#/components/schemas/ApproveResult" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/revisions:
+    get:
+      tags: [tidy]
+      summary: The approved revisions of a plan, newest first
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: Revisions without their operations, content: { application/json: { schema: { type: object, required: [revisions], properties: { revisions: { type: array, items: { $ref: "#/components/schemas/RevisionItem" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/revisions/{rev}:
+    get:
+      tags: [tidy]
+      summary: One immutable revision, as JSON or as the readable Markdown dry-run
+      description: "The rendering is a pure function of the stored revision: asking twice gives the same bytes. Operations on folders the caller may not browse are left out (`partial`)."
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: rev, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: format, in: query, schema: { type: string, enum: [json, md], default: json } }
+      responses:
+        "200":
+          description: The revision
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Revision" } }
+            text/markdown: { schema: { type: string } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/revisions/{rev}/export:
+    get:
+      tags: [tidy]
+      summary: The whole revision as an unsigned JSON file
+      description: Needs access to every operation of the revision. Signing arrives with the executor.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: rev, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: The revision file, content: { application/json: { schema: { $ref: "#/components/schemas/Revision" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/plans/{id}/events:
+    get:
+      tags: [tidy]
+      summary: The audit trail of the plan (the events of the operations the caller sees), newest first
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+      responses:
+        "200": { description: Events, content: { application/json: { schema: { type: object, required: [events], properties: { events: { type: array, items: { $ref: "#/components/schemas/TidyEvent" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/duplicates/clusters/{id}/decision:
+    post:
+      tags: [duplicates]
+      summary: Decide a duplicate cluster (capability duplicates.decide)
+      description: |
+        `keep` puts every path that does not stay in the plan as an accepted `delete_copy` operation (a move to
+        quarantine, never a deletion); at least one live path of the kept content always stays. An exact cluster
+        keeps the oldest, shallowest path unless `keep` names paths (`<source>:<folder>/<filename>`); a near cluster
+        needs `keep` to name BLAKE3s. Visual clusters belong to Immich. `keep_all` and `not_duplicates` record the
+        decision only. The decision survives rebuilds. Needs `decide` and, for the operations, `plan`.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ClusterDecision" } } }
+      responses:
+        "200": { description: What was recorded, content: { application/json: { schema: { $ref: "#/components/schemas/ClusterDecisionResult" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/duplicates/reviews:
+    get:
+      tags: [duplicates]
+      summary: The latest decision of each duplicate cluster
+      parameters:
+        - { name: cluster_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+      responses:
+        "200": { description: Reviews, content: { application/json: { schema: { type: object, required: [reviews], properties: { reviews: { type: array, items: { $ref: "#/components/schemas/DedupReview" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: "A Cafi web token or an access token of the configured OIDC provider. A browser session (cookie) is accepted too, with the CSRF rules of /api/v1/session." }
@@ -1052,3 +1304,260 @@ components:
         near: { type: array, items: { $ref: "#/components/schemas/DuplicateNeighbour" } }
         near_threshold: { type: integer }
         has_hash: { type: boolean }
+    PlanCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        scope:
+          type: object
+          properties:
+            sources: { type: array, items: { type: string }, description: Source codes; empty is every source the caller may plan on }
+            path_prefix: { type: string }
+            kinds: { type: array, items: { type: string, enum: [project, thematic_block] } }
+    Plan:
+      type: object
+      required: [id, name, status, scope, layout, taxonomy, generation, created_by, created_at, updated_at, summary]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        status: { type: string, enum: [draft, reviewing, archived] }
+        scope:
+          type: object
+          required: [sources, path_prefix, kinds, manual]
+          properties:
+            sources: { type: array, items: { type: string } }
+            path_prefix: { type: string }
+            kinds: { type: array, items: { type: string } }
+            manual: { type: boolean }
+        layout: { type: string }
+        taxonomy: { type: string }
+        generation: { type: integer }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        summary:
+          type: object
+          required: [operations, by_kind, bytes_to_move, bytes_to_quarantine, blocked, stale]
+          properties:
+            operations: { type: integer }
+            by_kind: { type: object, additionalProperties: { type: object, additionalProperties: { type: integer } } }
+            bytes_to_move: { type: integer, format: int64 }
+            bytes_to_quarantine: { type: integer, format: int64 }
+            blocked: { type: integer }
+            stale: { type: integer }
+            skipped: { type: object, additionalProperties: { type: integer }, description: Folders left alone by the last proposer run, by reason; only for a caller who sees the whole scope }
+            waiting_for_a_validated_theme: { type: integer }
+    PlanChange:
+      type: object
+      required: [added, unchanged, retargeted, stale, revalidated, reproposed, skipped, waiting_for_a_validated_theme, generation]
+      properties:
+        added: { type: integer }
+        unchanged: { type: integer }
+        retargeted: { type: integer }
+        stale: { type: integer }
+        revalidated: { type: integer }
+        reproposed: { type: integer }
+        skipped: { type: object, additionalProperties: { type: integer } }
+        waiting_for_a_validated_theme: { type: integer }
+        generation: { type: integer }
+    PlanCreated:
+      type: object
+      required: [plan, changes]
+      properties:
+        plan: { $ref: "#/components/schemas/Plan" }
+        changes: { $ref: "#/components/schemas/PlanChange" }
+    TidyConflict:
+      type: object
+      required: [code, severity]
+      properties:
+        code: { type: string, enum: [dst_exists, dst_taken_by_op, dst_case_collision, dst_inside_src, dst_in_project, src_in_project, protected, cross_source, path_too_long, decision_conflict, kept_is_moved, kept_is_last_live, stale_volume, unreadable_below, case_only_rename] }
+        severity: { type: string, enum: [blocking, warning] }
+        detail: { type: object, additionalProperties: true }
+    TidyEvent:
+      type: object
+      required: [id, op_id, at, user, event, from_state, to_state, patch, batch_id]
+      properties:
+        id: { type: integer, format: int64 }
+        op_id: { type: integer, format: int64 }
+        at: { type: string }
+        user: { type: string, nullable: true }
+        event: { type: string }
+        from_state: { type: string, nullable: true }
+        to_state: { type: string, nullable: true }
+        patch: { type: object, additionalProperties: true }
+        batch_id: { type: integer, format: int64, nullable: true }
+    Operation:
+      type: object
+      required: [id, seq, kind, state, node_type, source, src_path, dst_source, dst_path, proposed_dst_path, blake3, confidence, impact_bytes, impact_files, basis, rationale, conflicts, depends_on, batch_id, stale, state_by, state_at, note]
+      properties:
+        id: { type: integer, format: int64 }
+        seq: { type: integer }
+        kind: { type: string, enum: [move_folder, move_file, merge_folders, archive_project, delete_copy, copy_to_paperless] }
+        state: { type: string, enum: [proposed, accepted, edited, rejected, applied, failed, undone] }
+        node_type: { type: string, enum: [folder, file] }
+        source: { type: string }
+        src_path: { type: string }
+        dst_source: { type: string, nullable: true }
+        dst_path: { type: string, nullable: true }
+        proposed_dst_path: { type: string, nullable: true, description: What the rules proposed, when a person edited the target }
+        blake3: { type: string, nullable: true }
+        confidence: { type: number }
+        impact_bytes: { type: integer, format: int64 }
+        impact_files: { type: integer }
+        basis: { type: object, additionalProperties: true }
+        rationale: { type: object, additionalProperties: true }
+        conflicts: { type: array, items: { $ref: "#/components/schemas/TidyConflict" } }
+        depends_on: { type: array, items: { type: integer, format: int64 } }
+        batch_id: { type: integer, format: int64, nullable: true }
+        stale:
+          type: object
+          nullable: true
+          required: [at, reason]
+          properties:
+            at: { type: string, format: date-time }
+            reason: { type: string, enum: [src_changed, src_gone, decision_changed, detection_changed, rule_changed, taxonomy_changed, dst_conflict, no_longer_proposed] }
+        state_by: { type: string, nullable: true }
+        state_at: { type: string, format: date-time, nullable: true }
+        note: { type: string }
+        events: { type: array, items: { $ref: "#/components/schemas/TidyEvent" }, description: Only on the single-operation endpoint }
+    OperationList:
+      type: object
+      required: [operations, total, limit, offset]
+      properties:
+        operations: { type: array, items: { $ref: "#/components/schemas/Operation" } }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+    OperationPatch:
+      type: object
+      properties:
+        state: { type: string, enum: [accepted, rejected, proposed] }
+        dst_path: { type: string }
+        collision: { type: string, enum: [suffix, merge, ask, skip] }
+        note: { type: string }
+    BulkRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [accept, reject, reopen, suffix] }
+        filter:
+          type: object
+          properties:
+            state: { type: array, items: { type: string } }
+            kind: { type: array, items: { type: string } }
+            path: { type: string }
+            side: { type: string, enum: [source, target] }
+            conflict: { type: string, enum: [blocking, any, none] }
+            stale: { type: boolean }
+            min_confidence: { type: number }
+    BulkResult:
+      type: object
+      required: [batch_id, changed, skipped]
+      properties:
+        batch_id: { type: integer, format: int64 }
+        changed: { type: integer }
+        skipped: { type: object, additionalProperties: { type: integer } }
+    PlanTree:
+      type: object
+      required: [side, path, nodes]
+      properties:
+        side: { type: string }
+        path: { type: string }
+        nodes:
+          type: array
+          items:
+            type: object
+            required: [name, path, ops, by_state, blocked, stale, bytes, files, leaf, children]
+            properties:
+              name: { type: string }
+              path: { type: string }
+              ops: { type: integer }
+              by_state: { type: object, additionalProperties: { type: integer } }
+              blocked: { type: integer }
+              stale: { type: integer }
+              bytes: { type: integer, format: int64 }
+              files: { type: integer }
+              leaf: { type: boolean }
+              children: { type: integer }
+    ApproveRequest:
+      type: object
+      properties:
+        scope:
+          type: object
+          properties:
+            path: { type: string }
+            side: { type: string, enum: [source, target], default: source }
+        note: { type: string }
+    RevisionItem:
+      type: object
+      required: [rev, sha256, approved_by, approved_at, note, operations, partial]
+      properties:
+        rev: { type: integer }
+        sha256: { type: string }
+        approved_by: { type: string }
+        approved_at: { type: string, format: date-time }
+        note: { type: string }
+        operations: { type: integer }
+        partial: { type: boolean }
+    Revision:
+      type: object
+      required: [id, plan_id, plan, rev, scope, layout, ops, sha256, signature, note, approved_by, approved_at]
+      properties:
+        id: { type: integer, format: int64 }
+        plan_id: { type: integer, format: int64 }
+        plan: { type: string }
+        rev: { type: integer }
+        scope:
+          type: object
+          required: [path, side, sources, taxonomy]
+          properties:
+            path: { type: string }
+            side: { type: string }
+            sources: { type: array, items: { type: string } }
+            taxonomy: { type: string }
+        layout: { type: string }
+        ops: { type: array, items: { type: object, additionalProperties: true } }
+        sha256: { type: string }
+        signature: { type: string, nullable: true }
+        note: { type: string }
+        approved_by: { type: string }
+        approved_at: { type: string, format: date-time }
+        partial: { type: boolean }
+    ApproveResult:
+      type: object
+      required: [revision, excluded]
+      properties:
+        revision: { $ref: "#/components/schemas/Revision" }
+        excluded: { type: object, additionalProperties: { type: integer } }
+    ClusterDecision:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [keep, keep_all, not_duplicates] }
+        keep: { type: array, items: { type: string } }
+        plan_id: { type: integer, format: int64 }
+    ClusterDecisionResult:
+      type: object
+      required: [review_id, cluster_key, kind, action, operations_created, skipped, kept]
+      properties:
+        review_id: { type: integer, format: int64 }
+        cluster_key: { type: string }
+        kind: { type: string }
+        action: { type: string }
+        plan_id: { type: integer, format: int64 }
+        operations_created: { type: integer }
+        skipped: { type: object, additionalProperties: { type: integer } }
+        kept: { type: array, items: { type: string } }
+    DedupReview:
+      type: object
+      required: [id, cluster_key, kind, action, keep, plan_id, decided_by, decided_at]
+      properties:
+        id: { type: integer, format: int64 }
+        cluster_key: { type: string }
+        kind: { type: string }
+        action: { type: string }
+        keep: { type: array, items: { type: string } }
+        plan_id: { type: integer, format: int64, nullable: true }
+        decided_by: { type: string }
+        decided_at: { type: string, format: date-time }

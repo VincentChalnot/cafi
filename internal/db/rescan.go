@@ -226,6 +226,13 @@ func (d *DB) Rescan(ctx context.Context, sourceID int, humanChange float64) (*Re
 	return rep, nil
 }
 
+// RecordTidyStale notes, on the latest rescan of a source, how many tidy operations the same
+// change made stale.
+func (d *DB) RecordTidyStale(ctx context.Context, sourceID, n int) error {
+	_, err := d.Pool.Exec(ctx, `UPDATE rescan_log SET tidy_stale = $2 WHERE id = (SELECT max(id) FROM rescan_log WHERE source_id = $1)`, sourceID, n)
+	return err
+}
+
 // RescanEntry is a line of the rescan log.
 type RescanEntry struct {
 	At                                   time.Time

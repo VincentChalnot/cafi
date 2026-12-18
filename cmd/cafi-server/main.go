@@ -52,6 +52,7 @@ func main() {
 	rootCmd.AddCommand(pdfEvalCmd())
 	rootCmd.AddCommand(importCmd())
 	rootCmd.AddCommand(duplicatesCmd())
+	rootCmd.AddCommand(tidyCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -128,7 +129,12 @@ func serveCmd() *cobra.Command {
 			if err != nil {
 				log.Fatalf("Review API: %v", err)
 			}
-			httpServer, err := newHTTPServer(cfg, database, append(searchOptions(embedder), review...)...)
+			tidyStore, err := newTidyStore(cfg, database)
+			if err != nil {
+				log.Fatalf("Tidy plans: %v", err)
+			}
+			go runTidySweeps(ctx, tidyStore, 10*time.Minute)
+			httpServer, err := newHTTPServer(cfg, database, append(append(searchOptions(embedder), review...), tidyOptions(tidyStore)...)...)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -152,7 +158,7 @@ func serveCmd() *cobra.Command {
 			// Folder statistics are recomputed in the background after sync
 			// sessions; a database populated before they existed is backfilled now.
 			folderWorker := folders.NewMaintainer(database, folders.DefaultDebounce)
-			folderWorker.OnRebuilt(rescanHook(curator, classifier))
+			folderWorker.OnRebuilt(rescanHook(curator, classifier, tidyStore, database))
 			go folderWorker.Run(ctx)
 			if err := folderWorker.Backfill(ctx); err != nil {
 				log.Printf("Checking folder statistics: %v", err)

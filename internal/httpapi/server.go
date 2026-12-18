@@ -20,6 +20,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/duplicates"
 	dupapi "github.com/VincentChalnot/cafi/internal/duplicates/api"
 	"github.com/VincentChalnot/cafi/internal/markers"
+	"github.com/VincentChalnot/cafi/internal/tidy"
 	"github.com/VincentChalnot/cafi/internal/webauth"
 )
 
@@ -28,7 +29,7 @@ var Version = "dev"
 
 // Capabilities advertised by this server. The UI branches on this list, never
 // on the version. It grows as phases land (spec 02 §4.1).
-var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates"}
+var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates", "duplicates.decide", "tidy"}
 
 // capabilities are those of this server: the semantic ones need an embedding
 // service.
@@ -68,6 +69,8 @@ type Config struct {
 	// built when nil: everything works but theme consolidation and the
 	// nearest-by-meaning few-shot examples.
 	Curator *classify.Curator
+	// Tidy is the tidy plan store (spec 09); the default layout when nil.
+	Tidy *tidy.Store
 	// LLMConfigured tells the dashboard whether a model endpoint is configured.
 	LLMConfigured bool
 	// ClassifierWake nudges the classification workers of this process, if any.
@@ -145,6 +148,9 @@ func New(cfg Config) *Server {
 			panic(err)
 		}
 	}
+	if cfg.Tidy == nil && cfg.DB != nil {
+		s.cfg.Tidy = tidy.NewStore(cfg.DB, nil, nil)
+	}
 	for _, o := range cfg.CORSOrigins {
 		if o = strings.TrimSpace(o); o != "" {
 			s.origins[o] = true
@@ -210,6 +216,7 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/v1/dashboard", h: s.dashboard},
 	}
 	routes = append(routes, s.authRoutes()...)
+	routes = append(routes, s.tidyRoutes()...)
 	return append(routes, s.duplicateRoutes()...)
 }
 

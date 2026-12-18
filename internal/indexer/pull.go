@@ -114,7 +114,8 @@ func (p *Puller) Drain(ctx context.Context, st Stream, sess Session) error {
 	defer d.abandon(ctx)
 
 	deadline := time.Now().Add(time.Duration(cfg.MaxDuration))
-	tick := time.NewTicker(500 * time.Millisecond)
+	// Often enough to notice a stall within about 1.5 times the timeout, at most every half second.
+	tick := time.NewTicker(max(10*time.Millisecond, min(500*time.Millisecond, time.Duration(cfg.StallTimeout)/2)))
 	defer tick.Stop()
 	cancelling := time.Time{}
 	for {
@@ -139,7 +140,11 @@ func (p *Puller) Drain(ctx context.Context, st Stream, sess Session) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
-			d.stalled(time.Duration(cfg.StallTimeout))
+			// What the client sent and we have not handled yet is not silence: a slow database or disk
+			// on our side must not cancel transfers whose data is waiting in the queue.
+			if len(recv) == 0 {
+				d.stalled(time.Duration(cfg.StallTimeout))
+			}
 		case r := <-recv:
 			if r.err != nil {
 				if errors.Is(r.err, io.EOF) && len(d.active) == 0 {

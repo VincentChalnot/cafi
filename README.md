@@ -265,6 +265,7 @@ are used for verification.
 | `CAFI_PROCESSORS_FILE` | *(unset: off)* | Content processors configuration ([docs/processors.md](docs/processors.md)). |
 | `CAFI_STAGING_DIR`, `CAFI_STAGING_MAX_BYTES`, `CAFI_MAX_BLOB_SIZE`, `CAFI_INDEX_WORKERS` | `/var/lib/cafi/staging`, `10GiB`, `2GiB`, `2` | Staging area, its cap, the largest blob pulled, parallel extractions. |
 | `CAFI_MARKERS_FILE` | *(empty)* | YAML file extending the project marker table ([docs/projects.md](docs/projects.md)). |
+| `CAFI_TIDY_FILE` | *(empty)* | YAML file extending the tidy layout, the target tree of tidy plans ([docs/tidy.md](docs/tidy.md), default `config/tidy.yaml`). |
 
 ### Client
 

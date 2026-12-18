@@ -53,6 +53,12 @@ var scopedMethods = []string{
 var scopedByFilter = []string{"ListProjects"}
 
 var unscopedMethods = map[string]string{
+	"TidyNodes":                    "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+	"TidyTaxonomy":                 "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+	"ImmichFolders":                "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+	"MarkTidyStale":                "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+	"RecordTidyStale":              "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+	"SourceSeen":                   "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"UserNames":                    "accounts, identities, sessions and web tokens (who a caller is, not what they see)",
 	"NextBatchID":                  "administration: attribution plumbing, no rows",
 	"HasConflict":                  "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",

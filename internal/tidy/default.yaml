@@ -1,0 +1,37 @@
+# Default tidy layout (docs/specs/09-tidy-plan.md §3). A plan proposes moving a folder only when the
+# target is a different, better place: a tree that is already tidy gives an empty plan.
+#
+# A file named by CAFI_TIDY_FILE extends this one: `rules` listed there are tried first (a rule with the
+# id of a default replaces it in place), `disable` removes rules by id, `protected` adds entries, and
+# min_confidence, archive_after, max_path_length and on_collision replace the defaults when given.
+#
+# match keys (first rule that matches wins): kind (project, thematic_block), theme or category (canonical
+# names of the validated theme taxonomy, case, accents and plurals ignored), project_type,
+# project_category, min_confidence, path_prefix (whole path elements), source (code), op (archive_project).
+# target variables: {theme} and {category} (the canonical taxonomy name, so synonyms never fork a folder),
+# {name} (the current folder name), {year} (of the last activity), {project_type}, {source}.
+version: 1
+min_confidence: 0.7          # below it a model verdict is not proposed: the folder goes to triage
+archive_after: 18m           # last activity, for archive suggestions (Nd, Nm months, Ny)
+max_path_length: 240         # a longer target (or a path below it) is a conflict, never a truncation
+on_collision: suffix         # suffix | merge | ask: the way out proposed for a target that exists
+# Never the source nor the target of an operation, in addition to every subtree Immich manages
+# ([content] skip_paths of the processors file, and every path Immich imported): "<source or *>:<folder>".
+protected:
+  - "*:Photos"
+rules:
+  - id: admin-documents
+    match: { kind: thematic_block, category: administratif }
+    target: "Documents/Administratif/{theme}"
+  - id: documents
+    match: { kind: thematic_block }
+    target: "Documents/{theme}"
+  - id: projects-code
+    match: { kind: project, project_category: code }
+    target: "Projets/{project_type}/{name}"
+  - id: projects-creative
+    match: { kind: project, project_category: creative }
+    target: "Créations/{project_type}/{name}"
+  - id: archive
+    match: { op: archive_project }
+    target: "Archives/Projets/{year}/{name}"

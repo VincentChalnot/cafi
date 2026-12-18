@@ -239,9 +239,12 @@ func TestOwnerPriorityPolicy(t *testing.T) {
 func TestMigrationAttributesExistingHumanDecisionsToTheOwner(t *testing.T) {
 	w := buildWorld(t, false)
 	ctx := context.Background()
-	// Take the schema back to before 00062, write what the old code wrote, and come forward.
-	if err := w.d.Down(ctx); err != nil {
-		t.Fatal(err)
+	// Take the schema back to before 00062 (past 00063, the tidy plans, which came after), write what the old
+	// code wrote, and come forward.
+	for range 2 {
+		if err := w.d.Down(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := w.d.Pool.Exec(ctx, `INSERT INTO decisions (source_id, node_type, path, kind, theme, confidence, source, note) VALUES ($1, 'folder', 'docs/2023', 'thematic_block', 'Vieux', 1, 'human', 'old')`, w.home); err != nil {
 		t.Fatal(err)
