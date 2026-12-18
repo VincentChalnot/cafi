@@ -70,6 +70,8 @@ func (d *DB) TidyNodes(ctx context.Context, sourceIDs []int, prefix string) ([]T
 type TidyCategory struct {
 	Canonical string
 	Validated bool
+	// Paperless: the files of the folders in this category are candidates for Paperless.
+	Paperless bool
 }
 
 // TidyTaxonomy maps every normalised theme label that belongs to a category to that category,
@@ -77,7 +79,7 @@ type TidyCategory struct {
 // or loses or gains a label). The canonical names are also keys of themselves.
 func (d *DB) TidyTaxonomy(ctx context.Context) (map[string]TidyCategory, string, error) {
 	rows, err := d.Pool.Query(ctx, `
-		SELECT l.label, c.canonical, c.status = 'validated'
+		SELECT l.label, c.canonical, c.status = 'validated', c.paperless
 		  FROM theme_labels l JOIN theme_categories c ON c.id = l.category_id
 		 ORDER BY c.canonical, l.label`)
 	if err != nil {
@@ -89,7 +91,7 @@ func (d *DB) TidyTaxonomy(ctx context.Context) (map[string]TidyCategory, string,
 	for rows.Next() {
 		var label string
 		var c TidyCategory
-		if err := rows.Scan(&label, &c.Canonical, &c.Validated); err != nil {
+		if err := rows.Scan(&label, &c.Canonical, &c.Validated, &c.Paperless); err != nil {
 			return nil, "", err
 		}
 		out[label] = c

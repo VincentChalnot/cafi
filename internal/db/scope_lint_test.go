@@ -17,6 +17,9 @@ import (
 
 var scopedMethods = []string{
 	"SetProjectState",
+	"PaperlessVerdicts",
+	"PaperlessSettled",
+	"PaperlessPaths",
 	"ProjectCatalogueStats",
 	"UndoDecision",
 	"UndoBatch",
@@ -52,7 +55,7 @@ var scopedMethods = []string{
 }
 
 // scopedByFilter take their scope inside a filter struct.
-var scopedByFilter = []string{"ListProjects"}
+var scopedByFilter = []string{"ListProjects", "PaperlessCandidates"}
 
 var unscopedMethods = map[string]string{
 	"TidyNodes":                    "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
@@ -204,6 +207,9 @@ var unscopedMethods = map[string]string{
 	"SetWebTokenNarrow":            "accounts, identities, sessions and web tokens (who a caller is, not what they see)",
 	"EnqueuePreview":               "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"PreviewCandidates":            "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+	"PaperlessDecisions":           "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
+	"Excerpts":                     "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
+	"SetCategoryPaperless":         "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
 	"ProjectStatesOf":              "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
 	"ArchivedProjects":             "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SkippedNoProcessor":           "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
@@ -291,5 +297,8 @@ func TestDataFunctionsTakeAScope(t *testing.T) {
 	// ListProjects takes its scope in the filter.
 	if f, ok := reflect.TypeOf(ProjectFilter{}).FieldByName("Scope"); !ok || f.Type != scopeType {
 		t.Error("ProjectFilter must carry the caller's Scope")
+	}
+	if f, ok := reflect.TypeOf(PaperlessFilter{}).FieldByName("Scope"); !ok || f.Type != scopeType {
+		t.Error("PaperlessFilter must carry the caller's Scope")
 	}
 }

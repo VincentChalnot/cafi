@@ -31,20 +31,22 @@ type ThemeCategory struct {
 	Status      string
 	CreatedAt   time.Time
 	ValidatedAt *time.Time
-	Labels      []ThemeLabel
+	// Paperless: the files of folders whose verdict falls in this category are candidates for Paperless.
+	Paperless bool
+	Labels    []ThemeLabel
 }
 
 // Taxonomy returns every category with its labels, by canonical name, and the
 // labels that belong to none.
 func (d *DB) Taxonomy(ctx context.Context) (cats []ThemeCategory, loose []ThemeLabel, err error) {
-	rows, err := d.Pool.Query(ctx, `SELECT id, canonical, status, created_at, validated_at FROM theme_categories ORDER BY canonical`)
+	rows, err := d.Pool.Query(ctx, `SELECT id, canonical, status, created_at, validated_at, paperless FROM theme_categories ORDER BY canonical`)
 	if err != nil {
 		return nil, nil, err
 	}
 	byID := map[int]int{}
 	for rows.Next() {
 		var c ThemeCategory
-		if err := rows.Scan(&c.ID, &c.Canonical, &c.Status, &c.CreatedAt, &c.ValidatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Canonical, &c.Status, &c.CreatedAt, &c.ValidatedAt, &c.Paperless); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
@@ -96,6 +98,15 @@ func (d *DB) AssignLabel(ctx context.Context, label, display string, categoryID 
 // SetCategoryStatus validates or rejects a category.
 func (d *DB) SetCategoryStatus(ctx context.Context, id int, status string) error {
 	tag, err := d.Pool.Exec(ctx, `UPDATE theme_categories SET status = $2, validated_at = CASE WHEN $2 = 'validated' THEN now() ELSE NULL END WHERE id = $1`, id, status)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// SetCategoryPaperless flags (or unflags) a category as one whose files are candidates for Paperless.
+func (d *DB) SetCategoryPaperless(ctx context.Context, id int, paperless bool) error {
+	tag, err := d.Pool.Exec(ctx, `UPDATE theme_categories SET paperless = $2 WHERE id = $1`, id, paperless)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

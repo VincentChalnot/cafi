@@ -2222,3 +2222,17 @@ record the design of the three specs; nothing is implemented by them.
 - **Undoing** is saying something else: the open operation (proposed, accepted or edited) is rejected with an event naming the reason; one already in a revision stays
   in it and the plan needs a new approval, like any change after approval. An executed one is not touched (the executor is a later milestone).
 - **Not done.** No keyboard front (P3 front); bulk is a loop of `PUT` for now.
+
+### D168. Paperless candidates and decisions (V5)
+
+- **The category flag decides, the file decides the rest.** `theme_categories.paperless` marks a validated category; a candidate is a file of a Paperless-taking type
+  in or below a folder whose effective verdict is a thematic block of such a category. The exclusions are the spec's (projects, Photos, duplicates beyond the kept path)
+  plus the protected and Immich subtrees (never the source of an operation) and the paths a plan quarantines.
+- **One decision per content, not per path.** Candidates are grouped by BLAKE3 and represented by the oldest, shallowest path, so "duplicates sent = 0" holds by
+  construction; the decision (`paperless_decisions`, append-only, latest wins) is what hides a document from the list. The spec's `paperless_sent` tracking is the
+  `send` rows of that table, which also holds "not an administrative document" (remembered per file).
+- **A send is an accepted operation in a manual "Paperless" plan** of the person (like "Duplicates" and "Archive"), idempotent, withdrawn if the person says
+  "not administrative" later; execution is T7. Documents named by hand are sent whatever their folder's verdict, except under protected subtrees.
+- **Folder-wide send needs the count.** `folder_id` takes `expected`, the number the person confirmed, and fails with 409 when it changed: no document the person
+  has not seen is sent in bulk.
+- **Not done.** The "already in Paperless" check (open question 1: another hash), editable title and tags, the executor. Merging categories keeps the target's flag.

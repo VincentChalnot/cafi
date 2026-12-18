@@ -405,10 +405,12 @@ type labelDTO struct {
 }
 
 type categoryDTO struct {
-	ID        int        `json:"id"`
-	Canonical string     `json:"canonical"`
-	Status    string     `json:"status"`
-	Uses      int64      `json:"uses"`
+	ID        int    `json:"id"`
+	Canonical string `json:"canonical"`
+	Status    string `json:"status"`
+	Uses      int64  `json:"uses"`
+	// Paperless: the files of folders whose verdict falls in this category are candidates for Paperless.
+	Paperless bool       `json:"paperless"`
 	Labels    []labelDTO `json:"labels"`
 }
 
@@ -430,7 +432,7 @@ func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *authn.Princ
 	}
 	out := make([]categoryDTO, 0, len(cats))
 	for _, c := range cats {
-		dto := categoryDTO{ID: c.ID, Canonical: c.Canonical, Status: c.Status, Uses: c.Uses, Labels: []labelDTO{}}
+		dto := categoryDTO{ID: c.ID, Canonical: c.Canonical, Status: c.Status, Uses: c.Uses, Paperless: c.Paperless, Labels: []labelDTO{}}
 		for _, l := range c.Labels {
 			dto.Labels = append(dto.Labels, labelDTO{Label: l.Label, Display: l.Display, Uses: use[l.Label], Pinned: l.Pinned, Similarity: l.Similarity})
 		}
@@ -533,12 +535,13 @@ func (s *Server) patchCategory(w http.ResponseWriter, r *http.Request, p *authn.
 	var body struct {
 		Canonical *string `json:"canonical"`
 		Status    *string `json:"status"`
+		Paperless *bool   `json:"paperless"`
 	}
 	if e := decodeBody(w, r, &body); e != nil {
 		return e
 	}
-	if body.Canonical == nil && body.Status == nil {
-		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "give canonical and/or status")
+	if body.Canonical == nil && body.Status == nil && body.Paperless == nil {
+		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "give canonical, status and/or paperless")
 	}
 	if body.Status != nil {
 		switch *body.Status {
@@ -558,6 +561,11 @@ func (s *Server) patchCategory(w http.ResponseWriter, r *http.Request, p *authn.
 	}
 	if body.Status != nil {
 		if err := s.cfg.DB.SetCategoryStatus(r.Context(), id, *body.Status); err != nil {
+			return taxonomyError(err)
+		}
+	}
+	if body.Paperless != nil {
+		if err := s.cfg.DB.SetCategoryPaperless(r.Context(), id, *body.Paperless); err != nil {
 			return taxonomyError(err)
 		}
 	}
