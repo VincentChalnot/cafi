@@ -81,12 +81,13 @@ func TestMaintainerTellsWhenASourceWasRebuilt(t *testing.T) {
 
 	m := NewMaintainer(d, 10*time.Millisecond)
 	got := make(chan int, 4)
-	m.OnRebuilt(func(_ context.Context, sourceID int) {
+	m.OnRebuilt(func(_ context.Context, sourceID int) error {
 		// What the callback sees is the rebuilt state.
 		if f, err := d.GetFolderByPath(ctx, authztest.Scope(t, d, uid), "a", "dir"); err != nil || f.FileCount != 1 {
 			t.Errorf("not rebuilt yet: %v", err)
 		}
 		got <- sourceID
+		return nil
 	})
 	go m.Run(ctx)
 	m.Schedule(id)

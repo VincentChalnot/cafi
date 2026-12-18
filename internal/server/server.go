@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/indexer"
 	"github.com/VincentChalnot/cafi/internal/paths"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -90,7 +92,7 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 	}
 	log.Printf("Sync started: source=%s version=%s", hsSourceCode, hs.GetClientVersion())
 	if err := s.DB.TouchSourceSeen(ctx, sourceMap[hsSourceCode]); err != nil {
-		log.Printf("Recording handshake of source %s: %v", hsSourceCode, err)
+		log.Printf("Recording handshake of source %s: %s", hsSourceCode, errorClass(err))
 	}
 
 	pullSession := s.pullSession(ctx, hs, sourceMap)
@@ -127,7 +129,9 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 					if s.Verbose {
 						log.Printf("Received EndOfQueue, pulling")
 					}
-					s.refreshFolders(ctx, changed)
+					if err := s.refreshFolders(ctx, stream, changed); err != nil {
+						return err
+					}
 					changed = map[int]bool{}
 					return s.Content.Puller().Drain(ctx, stream, pullSession)
 				}
@@ -165,33 +169,17 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 		switch fe.GetEventType() {
 		case cafiv1.EventType_EVENT_TYPE_UPSERT:
 			if err := s.handleUpsert(ctx, sourceID, fe); err != nil {
-				log.Printf("Error handling upsert for %s: %v", fe.GetPath(), err)
-				sendErr := stream.Send(&cafiv1.ServerMessage{
-					Message: &cafiv1.ServerMessage_SyncError{
-						SyncError: &cafiv1.SyncError{Message: err.Error(), Fatal: false},
-					},
-				})
+				sendErr := s.rejectEvent(stream, "upsert", sourceID, fe, err)
 				if sendErr != nil {
 					return sendErr
-				}
-				if s.Verbose {
-					log.Printf("Sent error for %s: %v", fe.GetPath(), err)
 				}
 				continue
 			}
 		case cafiv1.EventType_EVENT_TYPE_DELETED:
 			if err := s.handleDelete(ctx, sourceID, fe); err != nil {
-				log.Printf("Error handling delete for %s: %v", fe.GetPath(), err)
-				sendErr := stream.Send(&cafiv1.ServerMessage{
-					Message: &cafiv1.ServerMessage_SyncError{
-						SyncError: &cafiv1.SyncError{Message: err.Error(), Fatal: false},
-					},
-				})
+				sendErr := s.rejectEvent(stream, "delete", sourceID, fe, err)
 				if sendErr != nil {
 					return sendErr
-				}
-				if s.Verbose {
-					log.Printf("Sent error for %s: %v", fe.GetPath(), err)
 				}
 				continue
 			}
@@ -235,36 +223,87 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 	}
 }
 
-// sessionEnded records the sources a session changed and schedules their
-// folders. It runs when the stream is over, or periodically during a long
-// session, with its own context.
+// sessionEnded schedules the folders of the sources a session changed. Their
+// staleness is already recorded: the path mutation advanced the source's
+// generation in its own transaction, before the event was acknowledged, so a
+// crash here only delays the rebuild (the next start resumes it). It runs when
+// the stream is over, or periodically during a long session.
 func (s *IndexerServer) sessionEnded(changed map[int]bool) {
+	if s.Folders == nil {
+		return
+	}
 	for id := range changed {
-		if err := s.DB.MarkIndexChanged(context.Background(), id); err != nil {
-			log.Printf("Recording index change of source %d: %v", id, err)
-		}
-		if s.Folders != nil {
-			s.Folders.Schedule(id)
-		}
+		s.Folders.Schedule(id)
 	}
 }
 
-// refreshFolders records what the session changed and recomputes the folders of
-// those sources now (or schedules them when the scheduler cannot do it
-// synchronously).
-func (s *IndexerServer) refreshFolders(ctx context.Context, changed map[int]bool) {
+// refreshFolders recomputes the folders of the changed sources now (or
+// schedules them when the scheduler cannot do it synchronously). The client
+// hears a Heartbeat meanwhile: a large source takes minutes, and silence is
+// what a dead server looks like. A failed refresh is retried by the scheduler;
+// pulling carries on, the sources whose folders are stale simply have nothing
+// eligible until it succeeds.
+func (s *IndexerServer) refreshFolders(ctx context.Context, stream cafiv1.Indexer_SyncServer, changed map[int]bool) error {
+	r, ok := s.Folders.(FolderRefresher)
+	if !ok {
+		s.sessionEnded(changed)
+		return nil
+	}
 	for id := range changed {
-		if err := s.DB.MarkIndexChanged(ctx, id); err != nil {
-			log.Printf("Recording index change of source %d: %v", id, err)
-		}
-		if r, ok := s.Folders.(FolderRefresher); ok {
-			if err := r.Refresh(ctx, id); err != nil {
-				log.Printf("Refreshing the folders of source %d: %v", id, err)
+		done := make(chan error, 1)
+		go func() { done <- r.Refresh(ctx, id) }()
+		beat := time.NewTicker(indexer.HeartbeatInterval)
+		var err error
+	wait:
+		for {
+			select {
+			case err = <-done:
+				break wait
+			case <-beat.C:
+				if sendErr := stream.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Heartbeat{Heartbeat: &cafiv1.Heartbeat{}}}); sendErr != nil {
+					beat.Stop()
+					<-done
+					return sendErr
+				}
 			}
-		} else if s.Folders != nil {
-			s.Folders.Schedule(id)
+		}
+		beat.Stop()
+		if err != nil {
+			log.Printf("Refreshing the folders of source %d: %v", id, err)
 		}
 	}
+	return nil
+}
+
+// rejectEvent tells the client an event was not recorded (it gets no ACK, so
+// the client keeps it to retry). Neither the log nor the message carry the
+// path or the database's error text, which quotes row values: both are
+// private to the user who owns the files. Verbose mode logs them in full.
+func (s *IndexerServer) rejectEvent(stream cafiv1.Indexer_SyncServer, kind string, sourceID int, fe *cafiv1.FileEvent, err error) error {
+	log.Printf("Sync: %s event of source %d not recorded (%s)", kind, sourceID, errorClass(err))
+	if s.Verbose {
+		log.Printf("Sync: %s %s: %v", kind, fe.GetPath(), err)
+	}
+	return stream.Send(&cafiv1.ServerMessage{
+		Message: &cafiv1.ServerMessage_SyncError{
+			SyncError: &cafiv1.SyncError{Message: "the server could not record the " + kind + " event (" + errorClass(err) + ")", Fatal: false},
+		},
+	})
+}
+
+// errorClass names a failure without quoting data: the SQLSTATE of a database
+// error, otherwise its kind.
+func errorClass(err error) string {
+	var pg *pgconn.PgError
+	switch {
+	case errors.As(err, &pg):
+		return "sqlstate " + pg.Code
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	}
+	return "internal error"
 }
 
 func sendFatalSyncError(stream cafiv1.Indexer_SyncServer, message string) error {
@@ -276,7 +315,13 @@ func sendFatalSyncError(stream cafiv1.Indexer_SyncServer, message string) error 
 	return status.Error(codes.PermissionDenied, message)
 }
 
+// handleUpsert records the path before anything else is derived from it: the
+// generation advance that invalidates the folders commits with the path.
 func (s *IndexerServer) handleUpsert(ctx context.Context, sourceID int, fe *cafiv1.FileEvent) error {
+	return db.RetryTransient(ctx, func() error { return s.upsert(ctx, sourceID, fe) })
+}
+
+func (s *IndexerServer) upsert(ctx context.Context, sourceID int, fe *cafiv1.FileEvent) error {
 	blobID, err := s.DB.UpsertBlob(ctx, fe.GetBlake3(), fe.GetMimeType(), fe.GetSize())
 	if err != nil {
 		return err
@@ -289,7 +334,10 @@ func (s *IndexerServer) handleUpsert(ctx context.Context, sourceID int, fe *cafi
 		// Not fatal: the blob is recorded, and the queue is completed from the
 		// blobs table at the next start.
 		if err := s.Content.Enqueue(ctx, blobID, fe.GetMimeType(), fe.GetSize(), filename); err != nil {
-			log.Printf("Queueing %s for content indexation: %v", fe.GetPath(), err)
+			log.Printf("Queueing a blob of source %d for content indexation: %s", sourceID, errorClass(err))
+			if s.Verbose {
+				log.Printf("Queueing %s for content indexation: %v", fe.GetPath(), err)
+			}
 		}
 	}
 	return nil
@@ -333,7 +381,7 @@ func (s *IndexerServer) pullSession(ctx context.Context, hs *cafiv1.Handshake, s
 
 func (s *IndexerServer) handleDelete(ctx context.Context, sourceID int, fe *cafiv1.FileEvent) error {
 	folder, filename := paths.SplitPath(fe.GetPath())
-	return s.DB.MarkFileDeleted(ctx, sourceID, folder, filename)
+	return db.RetryTransient(ctx, func() error { return s.DB.MarkFileDeleted(ctx, sourceID, folder, filename) })
 }
 
 // Ping verifies connectivity and authentication.

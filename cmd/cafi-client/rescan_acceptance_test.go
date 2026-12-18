@@ -42,10 +42,9 @@ func TestRescanRequeuesOnlyTheChangedFolderAndItsAncestors(t *testing.T) {
 		t.Fatal(err)
 	}
 	// What cafi-server does: after a session, recompute the folders, then rescan.
-	worker.OnRebuilt(func(ctx context.Context, id int) {
-		if _, err := svc.Rescan(ctx, id); err != nil {
-			t.Errorf("rescan: %v", err)
-		}
+	worker.OnRebuilt(func(ctx context.Context, id int) error {
+		_, err := svc.Rescan(ctx, id)
+		return err
 	})
 
 	root := filepath.Join(t.TempDir(), "home")

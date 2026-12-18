@@ -556,6 +556,11 @@ var errInterrupted = errors.New("scan interrupted: the events already sent and t
 // acknowledge what it already sent.
 var ackDrainTimeout = 5 * time.Second
 
+// ackIdleTimeout is how long the server may stay silent, while the client waits
+// for an ACK or the Stop, before the scan gives up. The server sends a
+// Heartbeat during the work that sends nothing else, so silence is not slowness.
+var ackIdleTimeout = 30 * time.Second
+
 // exitError makes the process exit with a given status.
 type exitError struct {
 	code int
@@ -640,6 +645,9 @@ func runScan(ctx context.Context, opts scanOptions) error {
 	}
 	if parallelism <= 0 {
 		return errors.New("--parallelism must be positive")
+	}
+	if pullOptions.MaxConcurrent < 0 {
+		return errors.New("--max-pulls must not be negative (0 never sends contents)")
 	}
 	if dryRun && opts.ResetState {
 		return errors.New("--dry-run cannot be combined with --reset-state")
@@ -797,6 +805,27 @@ func runScan(ctx context.Context, opts scanOptions) error {
 		var lastActivity atomic.Int64
 		lastActivity.Store(time.Now().UnixNano())
 		touch := func() { lastActivity.Store(time.Now().UnixNano()) }
+		// A server that stops answering must also free a Send blocked on flow
+		// control, not only the wait after the end of the queue: a watchdog
+		// cancels the stream when events or the Stop are owed and nothing came.
+		var outstanding atomic.Int64
+		var timedOut atomic.Bool
+		go func() {
+			tick := time.NewTicker(max(time.Millisecond, min(time.Second, ackIdleTimeout/4)))
+			defer tick.Stop()
+			for {
+				select {
+				case <-streamCtx.Done():
+					return
+				case <-tick.C:
+					if (outstanding.Load() > 0 || ending.Load()) && time.Since(time.Unix(0, lastActivity.Load())) > ackIdleTimeout {
+						timedOut.Store(true)
+						cancelStream()
+						return
+					}
+				}
+			}
+		}()
 		sendRaw := send
 		send = func(m *cafiv1.ClientMessage) error { touch(); return sendRaw(m) }
 		pulls.send = send
@@ -832,6 +861,7 @@ func runScan(ctx context.Context, opts scanOptions) error {
 						recvErr = errors.New("unexpected event acknowledgement")
 						return
 					}
+					outstanding.Add(-1)
 					if digest == "" {
 						writer.Delete(code, path)
 					} else {
@@ -845,6 +875,8 @@ func runScan(ctx context.Context, opts scanOptions) error {
 					pulls.handle(msg.PullRequest)
 				case *cafiv1.ServerMessage_CancelPull:
 					pulls.cancel(msg.CancelPull.GetRequestId())
+				case *cafiv1.ServerMessage_Heartbeat:
+					// Activity, already counted above.
 				case *cafiv1.ServerMessage_Stop:
 					if verbose {
 						log.Printf("Received Stop from server")
@@ -860,6 +892,7 @@ func runScan(ctx context.Context, opts scanOptions) error {
 		var sendErr error
 		sendEvent := func(fe *cafiv1.FileEvent) {
 			pending.Store([2]string{fe.GetSourceCode(), fe.GetPath()}, fe.GetBlake3())
+			outstanding.Add(1)
 			m := &cafiv1.ClientMessage{Message: &cafiv1.ClientMessage_FileEvent{FileEvent: fe}}
 			if err := send(m); err != nil {
 				sendErr = fmt.Errorf("sending sync event: %w", err)
@@ -936,20 +969,9 @@ func runScan(ctx context.Context, opts scanOptions) error {
 				}
 				return fmt.Errorf("sending end of queue: %w", err)
 			}
-			idle := time.NewTicker(time.Second)
-			defer idle.Stop()
-		waitStop:
-			for {
-				select {
-				case <-recvDone:
-					break waitStop
-				case <-ctx.Done():
-					break waitStop
-				case <-idle.C:
-					if time.Since(time.Unix(0, lastActivity.Load())) > 30*time.Second {
-						return errors.New("timeout waiting for ACKs")
-					}
-				}
+			select {
+			case <-recvDone:
+			case <-ctx.Done():
 			}
 		}
 		if ctx.Err() != nil {
@@ -964,6 +986,10 @@ func runScan(ctx context.Context, opts scanOptions) error {
 			}
 			<-recvDone
 			return errInterrupted
+		}
+		if timedOut.Load() {
+			<-recvDone
+			return fmt.Errorf("timeout waiting for the server: %d events unacknowledged, nothing received for %s", outstanding.Load(), ackIdleTimeout)
 		}
 		if sendErr != nil {
 			return sendErr

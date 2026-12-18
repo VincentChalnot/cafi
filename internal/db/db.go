@@ -507,16 +507,22 @@ func (d *DB) UpsertBlob(ctx context.Context, blake3, mimeType string, size int64
 
 // --- File Paths ---
 
+// Path changes and policy invalidation must become visible in the same commit.
+// In particular an ACK, a new queue row or a worker wakeup cannot come first.
+const invalidateFolders = `UPDATE sources SET index_generation = index_generation + 1,
+	index_changed_at = greatest(clock_timestamp(), folders_built_at + interval '1 microsecond')
+	WHERE id = $1`
+
 // UpsertFilePath inserts or updates a file path entry.
 func (d *DB) UpsertFilePath(ctx context.Context, sourceID int, folder, filename string, blobID int, mtime int64) error {
 	_, err := d.Pool.Exec(ctx,
-		`INSERT INTO file_paths (source_id, folder, filename, blob_id, mtime, last_seen_at, deleted_at)
+		`WITH mutation AS (INSERT INTO file_paths (source_id, folder, filename, blob_id, mtime, last_seen_at, deleted_at)
 		 VALUES ($1, $2, $3, $4, $5, now(), NULL)
 		 ON CONFLICT (source_id, folder, filename) DO UPDATE SET
 		    blob_id = EXCLUDED.blob_id,
 		    mtime = EXCLUDED.mtime,
 		    last_seen_at = now(),
-		    deleted_at = NULL`,
+		    deleted_at = NULL) `+invalidateFolders,
 		sourceID, folder, filename, blobID, mtime)
 	return err
 }
@@ -524,7 +530,9 @@ func (d *DB) UpsertFilePath(ctx context.Context, sourceID int, folder, filename 
 // MarkFileDeleted sets deleted_at on a file path entry.
 func (d *DB) MarkFileDeleted(ctx context.Context, sourceID int, folder, filename string) error {
 	_, err := d.Pool.Exec(ctx,
-		`UPDATE file_paths SET deleted_at = now() WHERE source_id = $1 AND folder = $2 AND filename = $3`,
+		`WITH mutation AS (UPDATE file_paths SET deleted_at = now()
+		 WHERE source_id = $1 AND folder = $2 AND filename = $3 AND deleted_at IS NULL RETURNING 1)
+		 `+invalidateFolders+` AND EXISTS (SELECT 1 FROM mutation)`,
 		sourceID, folder, filename)
 	return err
 }

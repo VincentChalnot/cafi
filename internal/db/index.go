@@ -63,7 +63,7 @@ type ContentPolicy struct {
 func (p ContentPolicy) pathCond(a *sqlArgs, fresh bool) string {
 	conds := []string{"fp.deleted_at IS NULL"}
 	if p.SkipProjects && fresh {
-		conds = append(conds, `(s.folders_built_at IS NOT NULL AND (s.index_changed_at IS NULL OR s.index_changed_at <= s.folders_built_at))`)
+		conds = append(conds, `(s.folders_built_at IS NOT NULL AND s.index_generation = s.folders_generation)`)
 	}
 	if p.SkipProjects {
 		conds = append(conds, `NOT EXISTS (SELECT 1 FROM folders f WHERE f.source_id = fp.source_id AND f.path = fp.folder AND (f.project_role IS NOT NULL OR f.dependency_dir IS NOT NULL))`)

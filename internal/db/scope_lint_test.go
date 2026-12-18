@@ -58,6 +58,7 @@ var scopedMethods = []string{
 var scopedByFilter = []string{"ListProjects", "PaperlessCandidates"}
 
 var unscopedMethods = map[string]string{
+	"RebuildFoldersWithHook":       "system pipeline: publish folder statistics and notify rescan workers",
 	"TidyNodes":                    "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"TidyTaxonomy":                 "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"ImmichFolders":                "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",

@@ -423,6 +423,56 @@ func TestDeleteNeedsMatchingACK(t *testing.T) {
 	}
 }
 
+func TestServerSilenceAndHeartbeats(t *testing.T) {
+	old := ackIdleTimeout
+	ackIdleTimeout = 150 * time.Millisecond
+	defer func() { ackIdleTimeout = old }()
+	for _, tc := range []string{"slow end with heartbeats", "silent end", "silent delete ACK"} {
+		t.Run(tc, func(t *testing.T) {
+			e := newScopedEnv(t, "keep", "gone")
+			e.mustScan()
+			if err := os.Remove(filepath.Join(e.root, "gone")); err != nil {
+				t.Fatal(err)
+			}
+			e.rec.mu.Lock()
+			switch tc {
+			case "slow end with heartbeats":
+				// Several times the patience of the client, never silent for that long.
+				e.rec.onEnd = func(s cafiv1.Indexer_SyncServer) error {
+					for range 10 {
+						time.Sleep(50 * time.Millisecond)
+						if err := s.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Heartbeat{Heartbeat: &cafiv1.Heartbeat{}}}); err != nil {
+							return err
+						}
+					}
+					return s.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Stop{Stop: &cafiv1.Stop{}}})
+				}
+			case "silent end":
+				e.rec.onEnd = func(s cafiv1.Indexer_SyncServer) error { <-s.Context().Done(); return nil }
+			default:
+				e.rec.onDelete = func(s cafiv1.Indexer_SyncServer) error { <-s.Context().Done(); return nil }
+			}
+			e.rec.mu.Unlock()
+			ev, err := e.scan(false)
+			if !reflect.DeepEqual(ev, []string{"DELETED gone"}) {
+				t.Fatalf("events: %v", ev)
+			}
+			if tc == "slow end with heartbeats" {
+				if err != nil {
+					t.Fatalf("heartbeats must keep the wait alive: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "timeout") {
+				t.Fatalf("a silent server must end the scan: %v", err)
+			}
+			if _, ok := dumpState(t, e.state, "home")["gone"]; tc == "silent delete ACK" && !ok {
+				t.Fatal("unacknowledged deletion lost")
+			}
+		})
+	}
+}
+
 func TestLateACKAfterInterruptedScan(t *testing.T) {
 	e := newScopedEnv(t, "keep", "gone")
 	e.mustScan()

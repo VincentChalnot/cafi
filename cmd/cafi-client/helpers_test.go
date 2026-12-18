@@ -28,7 +28,9 @@ type recorder struct {
 	// the start, after each one is recorded and before it is acknowledged.
 	onEvent  func(n int)
 	onDelete func(cafiv1.Indexer_SyncServer) error
-	total    int
+	// onEnd, when set, answers the end of the queue instead of the Stop.
+	onEnd func(cafiv1.Indexer_SyncServer) error
+	total int
 }
 
 func (r *recorder) Sync(stream cafiv1.Indexer_SyncServer) error {
@@ -61,6 +63,12 @@ func (r *recorder) Sync(stream cafiv1.Indexer_SyncServer) error {
 				return err
 			}
 		case *cafiv1.ClientMessage_EndOfQueue:
+			r.mu.Lock()
+			onEnd := r.onEnd
+			r.mu.Unlock()
+			if onEnd != nil {
+				return onEnd(stream)
+			}
 			return stream.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Stop{Stop: &cafiv1.Stop{}}})
 		}
 	}

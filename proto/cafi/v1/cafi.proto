@@ -125,6 +125,11 @@ message BlobError {
 // Stop is sent by the server to signal the client it can close the connection.
 message Stop {}
 
+// Heartbeat tells the client the server is alive while it does work that sends
+// no other message (recomputing folders, waiting for staging space). It carries
+// nothing and needs no reply: an older client counts it as activity and ignores it.
+message Heartbeat {}
+
 // SyncError reports an error to the client.
 message SyncError {
   string message = 1;
@@ -139,6 +144,7 @@ message ServerMessage {
     SyncError sync_error = 3;
     Stop stop = 4;
     CancelPull cancel_pull = 5;
+    Heartbeat heartbeat = 6;
   }
 }
 

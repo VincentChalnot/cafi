@@ -282,7 +282,17 @@ func TestBackfillOfAPopulatedDatabase(t *testing.T) {
 	if err := d.Pool.QueryRow(ctx, `INSERT INTO sources (user_id, code) VALUES ($1, 'home') RETURNING id`, userID).Scan(&sourceID); err != nil {
 		t.Fatal(err)
 	}
-	addFiles(t, d, sourceID, sampleFiles)
+	for _, f := range sampleFiles {
+		var blobID int
+		if err := d.Pool.QueryRow(ctx, `INSERT INTO blobs (blake3, mime_type, size) VALUES ($1, $2, $3)
+			ON CONFLICT (blake3) DO UPDATE SET blake3 = EXCLUDED.blake3 RETURNING id`, f.hash, f.mime, f.size).Scan(&blobID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Pool.Exec(ctx, `INSERT INTO file_paths (source_id, folder, filename, blob_id, mtime) VALUES ($1, $2, $3, $4, $5)`,
+			sourceID, f.folder, f.name, blobID, f.mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// The upgrade.
 	if err := d.Up(ctx); err != nil {
