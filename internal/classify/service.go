@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -63,21 +64,23 @@ var errSkipped = errors.New("skipped")
 
 // Service classifies the folders of the queue, bottom-up.
 type Service struct {
-	DB    *db.DB
-	LLM   LLM
-	Embed Embedder
-	Log   *slog.Logger
+	// Curator holds what does not need the model: corrections, examples, themes.
+	*Curator
+	LLM LLM
 
-	Cfg     aiconfig.Classify
 	LLMCfg  aiconfig.LLM
 	Prompts *Prompts
-	Namer   *Namer
 	// Lease is how long a claimed folder may go unrenewed before another worker
 	// takes it back (default 1 hour: a mixed folder is many requests).
 	Lease time.Duration
 
-	builder  *Builder
-	metrics  Metrics
+	metrics Metrics
+	seen    struct {
+		sync.Mutex
+		known bool
+		up    bool
+		at    time.Time
+	}
 	instance string
 	wake     chan struct{}
 	wg       sync.WaitGroup
@@ -89,15 +92,14 @@ func New(database *db.DB, client LLM, emb Embedder, cfg *aiconfig.Config, log *s
 	if err != nil {
 		return nil, err
 	}
-	namer, err := NewNamer(cfg.Classify.GenericNames, cfg.Classify.GenericPatterns)
-	if err != nil {
-		return nil, fmt.Errorf("[classify] generic_patterns: %w", err)
-	}
 	host, _ := os.Hostname()
+	cur, err := NewCurator(database, emb, cfg.Classify, log)
+	if err != nil {
+		return nil, err
+	}
 	return &Service{
-		DB: database, LLM: client, Embed: emb, Log: log, Cfg: cfg.Classify, LLMCfg: cfg.LLM, Prompts: prompts, Namer: namer,
-		Lease: time.Hour, builder: &Builder{DB: database, Namer: namer, Cfg: cfg.Classify},
-		instance: fmt.Sprintf("%s:%d", host, os.Getpid()), wake: make(chan struct{}, 1),
+		Curator: cur, LLM: client, LLMCfg: cfg.LLM, Prompts: prompts,
+		Lease: time.Hour, instance: fmt.Sprintf("%s:%d", host, os.Getpid()), wake: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -167,6 +169,34 @@ func (s *Service) worker(ctx context.Context) {
 	}
 }
 
+// noteLLM records for the dashboard whether the endpoint answered. It writes when
+// the state changes and otherwise at most every 30 seconds.
+func (s *Service) noteLLM(ctx context.Context, up bool, model string, cause error) {
+	s.seen.Lock()
+	if s.seen.known && s.seen.up == up && time.Since(s.seen.at) < 30*time.Second {
+		s.seen.Unlock()
+		return
+	}
+	s.seen.known, s.seen.up, s.seen.at = true, up, time.Now()
+	s.seen.Unlock()
+	msg := ""
+	if cause != nil {
+		msg = cause.Error()
+	}
+	if err := s.DB.SetLLMState(context.WithoutCancel(ctx), up, model, publicEndpoint(s.LLMCfg.Endpoint), msg); err != nil {
+		s.Log.Warn("classification: cannot record the state of the LLM endpoint", "error", err)
+	}
+}
+
+// publicEndpoint is the endpoint without credentials or query.
+func publicEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 // WaitEndpoint blocks until the endpoint answers, asking every poll interval,
 // with no time limit and no failure.
 func (s *Service) WaitEndpoint(ctx context.Context) { s.waitEndpoint(ctx) }
@@ -176,6 +206,7 @@ func (s *Service) waitEndpoint(ctx context.Context) {
 	first := true
 	for ctx.Err() == nil {
 		err := s.LLM.Ping(ctx)
+		s.noteLLM(ctx, err == nil, "", err)
 		if err == nil {
 			s.Log.Info("classification: the LLM endpoint is back")
 			return
@@ -205,6 +236,7 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 	err = s.process(ctx, c)
 	switch {
 	case err == nil:
+		s.noteLLM(ctx, true, "", nil)
 		return true, s.DB.FinishClassification(context.WithoutCancel(ctx), c.SourceID, c.Path, db.ClassifyDone, "")
 	case errors.Is(err, errSkipped):
 		return true, s.DB.FinishClassification(ctx, c.SourceID, c.Path, db.ClassifySkipped, err.Error())
@@ -218,6 +250,7 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 		if errors.As(err, &ue) {
 			cause = ue.Cause
 		}
+		s.noteLLM(ctx, false, "", cause)
 		return true, fmt.Errorf("%w: %v", ErrUnavailable, cause)
 	default:
 		failed, e := s.DB.RetryClassification(ctx, c.SourceID, c.Path, 30*time.Second*time.Duration(c.Attempts+1), s.Cfg.MaxAttempts, err.Error())
@@ -267,6 +300,7 @@ func (s *Service) process(ctx context.Context, c *db.ClassifyClaim) error {
 	if err != nil {
 		return err
 	}
+	s.noteLLM(ctx, true, model, nil)
 	sum, err := s.builder.Build(ctx, f)
 	if err != nil {
 		return err
@@ -306,17 +340,6 @@ func (s *Service) process(ctx context.Context, c *db.ClassifyClaim) error {
 		return s.classifyFiles(ctx, f, sum, model)
 	}
 	return nil
-}
-
-func (s *Service) vocabulary(ctx context.Context) ([]string, error) {
-	v, err := s.DB.Vocabulary(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if len(v) > s.Cfg.VocabularySize {
-		v = v[:s.Cfg.VocabularySize]
-	}
-	return v, nil
 }
 
 // recordMarker records the baseline verdict of the marker detection on a

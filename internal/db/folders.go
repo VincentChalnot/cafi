@@ -32,10 +32,30 @@ type Folder struct {
 	UpdatedAt       time.Time
 	// Project detection (nil Project: the folder is not in a project).
 	Project *ProjectInfo
+	// Class is the effective classification (nil: not classified), with the
+	// coherence score computed next to it.
+	Class *FolderClass
 	// FoldersBuiltAt and IndexChangedAt are those of the source: the folder is
 	// stale when the index changed after the folders were computed.
 	FoldersBuiltAt *time.Time
 	IndexChangedAt *time.Time
+}
+
+// FolderClass is the effective decision on a folder and its coherence.
+type FolderClass struct {
+	DecisionID  int64
+	Kind        string
+	Theme       string
+	Confidence  float64
+	Source      string
+	NeedsReview bool
+	DecidedAt   time.Time
+	// Score is the coherence score; nil when none was computed.
+	Score             *float64
+	Candidate         bool
+	SameThemeChildren bool
+	// Disagreement is candidate_vs_llm or low_vs_block.
+	Disagreement *string
 }
 
 // ProjectInfo is the project detection result of a folder.
@@ -326,16 +346,36 @@ const folderColumns = `f.id, f.source_id, s.code, f.path, f.name, f.parent_id, f
 	f.direct_file_count, f.file_count, f.direct_size, f.total_size, f.min_mtime, f.max_mtime,
 	f.mime_counts, f.markers, f.updated_at, s.folders_built_at, s.index_changed_at,
 	f.project_role, f.project_type, f.project_category, f.project_confidence, f.project_markers, f.project_root_id,
-	f.subproject_count, f.needs_review`
+	f.subproject_count, f.needs_review,
+	cd.id, cd.kind, cd.theme, cd.confidence, cd.source, cd.needs_review, cd.created_at,
+	co.score::float8, co.candidate, co.same_theme_children, co.disagreement`
+
+// folderFrom is the FROM clause of folderColumns: the folder, its source, its
+// effective classification (a human decision first, else the latest) and its
+// coherence row. The lateral join reads the decisions index, not the whole view.
+const folderFrom = `FROM folders f JOIN sources s ON s.id = f.source_id
+	LEFT JOIN LATERAL (
+	    SELECT d.id, d.kind, d.theme, d.confidence::float8 AS confidence, d.source, d.needs_review, d.created_at
+	      FROM decisions d
+	     WHERE d.source_id = f.source_id AND d.node_type = 'folder' AND d.path = f.path
+	     ORDER BY (d.source = 'human') DESC, d.id DESC LIMIT 1) cd ON true
+	LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path`
 
 func scanFolder(row pgx.Row) (*Folder, error) {
 	var f Folder
 	var pi ProjectInfo
 	var role *string
+	var dID *int64
+	var dKind, dTheme, dSource *string
+	var dConf, score *float64
+	var dReview, candidate, sameTheme *bool
+	var dAt *time.Time
+	var disagreement *string
 	err := row.Scan(&f.ID, &f.SourceID, &f.SourceCode, &f.Path, &f.Name, &f.ParentID, &f.Depth, &f.FolderCount,
 		&f.DirectFileCount, &f.FileCount, &f.DirectSize, &f.TotalSize, &f.MinMtime, &f.MaxMtime,
 		&f.MimeCounts, &f.Markers, &f.UpdatedAt, &f.FoldersBuiltAt, &f.IndexChangedAt,
-		&role, &pi.Type, &pi.Category, &pi.Confidence, &pi.Markers, &pi.RootID, &pi.SubprojectCount, &pi.NeedsReview)
+		&role, &pi.Type, &pi.Category, &pi.Confidence, &pi.Markers, &pi.RootID, &pi.SubprojectCount, &pi.NeedsReview,
+		&dID, &dKind, &dTheme, &dConf, &dSource, &dReview, &dAt, &score, &candidate, &sameTheme, &disagreement)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -345,6 +385,13 @@ func scanFolder(row pgx.Row) (*Folder, error) {
 	if role != nil {
 		pi.Role = *role
 		f.Project = &pi
+	}
+	if dID != nil {
+		c := &FolderClass{DecisionID: *dID, Kind: *dKind, Theme: *dTheme, Confidence: *dConf, Source: *dSource, NeedsReview: *dReview, DecidedAt: *dAt}
+		if score != nil {
+			c.Score, c.Candidate, c.SameThemeChildren, c.Disagreement = score, *candidate, *sameTheme, disagreement
+		}
+		f.Class = c
 	}
 	return &f, nil
 }
@@ -436,7 +483,7 @@ func (d *DB) AllSourceIDs(ctx context.Context) ([]int, error) {
 // GetFolderByID returns a folder of one of the user's sources.
 func (d *DB) GetFolderByID(ctx context.Context, userID int, id int64) (*Folder, error) {
 	return scanFolder(d.Pool.QueryRow(ctx,
-		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id
+		`SELECT `+folderColumns+` `+folderFrom+`
 		  WHERE f.id = $1 AND s.user_id = $2`, id, userID))
 }
 
@@ -444,7 +491,7 @@ func (d *DB) GetFolderByID(ctx context.Context, userID int, id int64) (*Folder, 
 // source of the user.
 func (d *DB) GetFolderByPath(ctx context.Context, userID int, sourceCode, path string) (*Folder, error) {
 	return scanFolder(d.Pool.QueryRow(ctx,
-		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id
+		`SELECT `+folderColumns+` `+folderFrom+`
 		  WHERE s.user_id = $1 AND s.code = $2 AND f.path = $3`, userID, sourceCode, path))
 }
 
@@ -464,7 +511,7 @@ func (d *DB) ListChildFolders(ctx context.Context, parentID int64, order string,
 		return nil, fmt.Errorf("unknown folder order %q", order)
 	}
 	rows, err := d.Pool.Query(ctx,
-		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id
+		`SELECT `+folderColumns+` `+folderFrom+`
 		  WHERE f.parent_id = $1 ORDER BY `+orderSQL+` LIMIT $2 OFFSET $3`, parentID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -485,7 +532,7 @@ func (d *DB) ListChildFolders(ctx context.Context, parentID int64, order string,
 // (case-insensitive), biggest first. sourceCode may be empty.
 func (d *DB) SearchFolders(ctx context.Context, userID int, sourceCode, q string, limit, offset int) ([]Folder, error) {
 	rows, err := d.Pool.Query(ctx,
-		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id
+		`SELECT `+folderColumns+` `+folderFrom+`
 		  WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) AND f.depth > 0
 		    AND strpos(lower(f.name), lower($3)) > 0
 		  ORDER BY f.file_count DESC, f.path COLLATE "C", f.id LIMIT $4 OFFSET $5`,

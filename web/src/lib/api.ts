@@ -7,6 +7,14 @@ export type ProjectList = components['schemas']['ProjectList'];
 export type Source = components['schemas']['Source'];
 export type Session = components['schemas']['Session'];
 
+export type Classification = NonNullable<components['schemas']['Classification']>;
+export type Decision = components['schemas']['Decision'];
+export type ClassificationDetail = components['schemas']['ClassificationDetail'];
+export type ReviewList = components['schemas']['ReviewList'];
+export type Taxonomy = components['schemas']['Taxonomy'];
+export type TaxonomyCategory = components['schemas']['TaxonomyCategory'];
+export type Dashboard = components['schemas']['Dashboard'];
+
 export const TOKEN_KEY = 'cafi.token';
 
 /** What the UI shows when the server answers with an error. */
@@ -43,6 +51,13 @@ export type Api = ReturnType<typeof createApi>;
 /** Unwraps an openapi-fetch result: the data, or an ApiError with the server's message verbatim. */
 export function unwrap<T>(res: { data?: T; error?: unknown; response: Response }): T {
   if (res.data !== undefined) return res.data;
+  const e = (res.error as { error?: { code?: string; message?: string } } | undefined)?.error;
+  throw new ApiError(res.response.status, e?.code ?? 'unknown', e?.message ?? `HTTP ${res.response.status}`);
+}
+
+/** For endpoints that answer 204: succeeds on any 2xx, else throws the server's error. */
+export function unwrapEmpty(res: { error?: unknown; response: Response }): void {
+  if (res.response.ok) return;
   const e = (res.error as { error?: { code?: string; message?: string } } | undefined)?.error;
   throw new ApiError(res.response.status, e?.code ?? 'unknown', e?.message ?? `HTTP ${res.response.status}`);
 }

@@ -13,7 +13,9 @@ import (
 	"github.com/VincentChalnot/cafi/internal/classify"
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/embed"
 	"github.com/VincentChalnot/cafi/internal/fixtures"
+	"github.com/VincentChalnot/cafi/internal/httpapi"
 	"github.com/VincentChalnot/cafi/internal/llm"
 	"github.com/spf13/cobra"
 )
@@ -58,6 +60,37 @@ func startClassifier(ctx context.Context, cfg *config.Config, database *db.DB) (
 	}
 	log.Printf("Classification enabled (%s, prompts %s / %s)", ai.LLM.Endpoint, svc.Prompts.Folder.Version, svc.Prompts.Files.Version)
 	return svc, nil
+}
+
+// reviewOptions wires the human side of classification into the HTTP API: the
+// curator (corrections, validation, taxonomy) with the embedder when there is
+// one, whether a model endpoint is configured, and the local workers' wake-up.
+func reviewOptions(cfg *config.Config, database *db.DB, emb *embed.Service, workers *classify.Service) ([]func(*httpapi.Config), error) {
+	ai, err := loadAI(cfg)
+	if err != nil {
+		return nil, err
+	}
+	cc := aiconfig.Classify{}
+	llmOn := false
+	if ai != nil {
+		cc, llmOn = ai.Classify, ai.LLM.On()
+	} else if d, err := aiconfig.Parse(nil, "defaults"); err == nil {
+		cc = d.Classify
+	}
+	var e classify.Embedder
+	if emb != nil {
+		e = emb
+	}
+	cur, err := classify.NewCurator(database, e, cc, newLogger(cfg.LogLevel))
+	if err != nil {
+		return nil, err
+	}
+	return []func(*httpapi.Config){func(c *httpapi.Config) {
+		c.Curator, c.LLMConfigured = cur, llmOn
+		if workers != nil {
+			c.ClassifierWake = workers.Wake
+		}
+	}}, nil
 }
 
 func sourceID(ctx context.Context, database *db.DB, code string) (int, error) {

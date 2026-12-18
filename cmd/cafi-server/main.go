@@ -116,7 +116,11 @@ func serveCmd() *cobra.Command {
 			}
 
 			// The HTTP API needs its signing key: fail before listening on anything.
-			httpServer, err := newHTTPServer(cfg, database, searchOptions(embedder)...)
+			review, err := reviewOptions(cfg, database, embedder, classifier)
+			if err != nil {
+				log.Fatalf("Review API: %v", err)
+			}
+			httpServer, err := newHTTPServer(cfg, database, append(searchOptions(embedder), review...)...)
 			if err != nil {
 				log.Fatal(err)
 			}

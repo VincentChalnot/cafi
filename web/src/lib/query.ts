@@ -2,15 +2,19 @@
  * The state of a screen lives in the URL hash (`#/projects?type=go&order=-size`)
  * so views are linkable and the back button works.
  */
+export const VIEWS = ['tree', 'projects', 'review', 'taxonomy', 'dashboard'] as const;
+export type View = (typeof VIEWS)[number];
+
 export interface Route {
-  view: 'tree' | 'projects';
+  view: View;
   params: URLSearchParams;
 }
 
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#\/?/, '');
   const [name = '', qs = ''] = h.split('?', 2);
-  return { view: name === 'projects' ? 'projects' : 'tree', params: new URLSearchParams(qs) };
+  const view = (VIEWS as readonly string[]).includes(name) ? (name as View) : 'tree';
+  return { view, params: new URLSearchParams(qs) };
 }
 
 export function buildHash(view: Route['view'], params: Record<string, string | number | boolean | null | undefined>): string {

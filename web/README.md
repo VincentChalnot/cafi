@@ -30,3 +30,17 @@ end is accepted. For a different origin, set `HTTP_CORS_ORIGINS` on the server.
 
 Sign in with a token from `cafi-server webtoken create <user>`; it is kept in
 `localStorage` and a 401 from the server clears it.
+
+## Review screens
+
+Besides the tree and the project list (spec 03): **Review** (lists by filter:
+unclassified, low confidence, score vs model, to review, block candidates, with
+counts, validate in place), **Themes** (the taxonomy: consolidate, validate,
+reject, rename, merge, move a label) and **Progress** (inventoried, extracted,
+embedded, classified, the queues, the state of the model endpoint; refreshed every
+5 s). In the tree every folder has a marker coloured by kind and fainter when the
+verdict is less sure (✓ yours, `!` to review), and the detail panel shows the
+reasons and the coherence score and offers *Validate*, *Correct…*, *Prioritise
+subtree* and *Export Markdown*. Actions need a token with the `admin` scope
+(`cafi-server webtoken create <user> --scope admin`); a `read` token sees
+everything and can change nothing.

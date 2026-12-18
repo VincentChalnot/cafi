@@ -139,7 +139,7 @@ func prefixed(alias, cols string) string {
 
 // FolderOf returns a folder by source and path.
 func (d *DB) FolderOf(ctx context.Context, sourceID int, path string) (*Folder, error) {
-	f, err := scanFolder(d.Pool.QueryRow(ctx, `SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id WHERE f.source_id = $1 AND f.path = $2`, sourceID, path))
+	f, err := scanFolder(d.Pool.QueryRow(ctx, `SELECT `+folderColumns+` `+folderFrom+` WHERE f.source_id = $1 AND f.path = $2`, sourceID, path))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

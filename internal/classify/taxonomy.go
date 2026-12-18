@@ -39,7 +39,7 @@ type taxCategory struct {
 
 // Consolidate groups the themes of the current decisions. It needs the
 // embedder.
-func (s *Service) Consolidate(ctx context.Context) (*ConsolidateReport, error) {
+func (s *Curator) Consolidate(ctx context.Context) (*ConsolidateReport, error) {
 	if s.Embed == nil || s.Embed.ActiveModel() == nil {
 		return nil, fmt.Errorf("theme consolidation needs the embedder: configure [embedder]")
 	}

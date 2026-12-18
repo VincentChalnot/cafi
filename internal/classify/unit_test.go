@@ -418,7 +418,7 @@ func TestConsolidationGroupsThemesByMeaningAndWaitsForValidation(t *testing.T) {
 			t.Errorf("merged: %+v", c)
 		}
 	}
-	if _, err := (&Service{}).Consolidate(ctx); err == nil {
+	if _, err := (&Curator{}).Consolidate(ctx); err == nil {
 		t.Error("consolidation without an embedder must say so")
 	}
 }

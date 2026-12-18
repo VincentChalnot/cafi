@@ -30,10 +30,13 @@ Web tokens are JWTs (HS256), distinct from the machine tokens of the gRPC API:
 a machine token (`cafi_<id>_<secret>`) is rejected on every HTTP endpoint.
 
 ```
-cafi-server webtoken create <username> [--name browser] [--ttl 90d]   # printed once
+cafi-server webtoken create <username> [--name browser] [--ttl 90d] [--scope admin|read]   # printed once
 cafi-server webtoken list
 cafi-server webtoken revoke <username> <name>
 ```
+
+Scopes: `admin` (the default) reads and acts; `read` only reads: every action
+below answers `403 forbidden` to it. Put a `read` token in a shared browser.
 
 Revocation takes effect within 60 s, without a restart (the verdict on a token
 is cached for 60 s). The server stores only the token's `jti`.
@@ -58,11 +61,13 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | 400 | `bad_request` | Malformed request: unknown parameter or field, invalid JSON, non-numeric id |
 | 401 | `missing_token` | No `Authorization: Bearer` header |
 | 401 | `invalid_token` | Bad signature, expired, unknown, revoked, or a machine token |
-| 403 | `forbidden` | Valid token without the scope (reserved: only `admin` exists) |
+| 403 | `forbidden` | Valid token without the scope: actions need `admin` |
 | 404 | `not_found` | No such endpoint |
 | 404 | `source_not_found`, `folder_not_found`, `blob_not_found` | The resource does not exist (or belongs to another user) |
 | 405 | `method_not_allowed` | `Allow` header lists the methods |
 | 409 | `folders_not_built` | The folder statistics of this source are not computed yet; retry shortly |
+| 409 | `nothing_to_validate` | The folder has no model or marker verdict to confirm (none, unusable, or already yours) |
+| 409 | `conflict` | A category of that name exists already |
 | 413 | `request_too_large` | Body over 1 MiB |
 | 422 | `invalid_query` | Semantically invalid value (`details.parameter` names it) |
 | 422 | `unknown_source` | A filter names a source that does not exist |
@@ -88,6 +93,32 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | `GET /api/v1/folders?q=&source=&limit=&offset=` | Folders whose name contains `q` (case-insensitive), most files first |
 | `POST /api/v1/search` | Filename search and browse (below) |
 | `GET /api/v1/blobs/{blake3}` | One blob: all paths, metadata, content blocks, availability |
+
+### Classification, review and themes (C8)
+
+Every folder carries `classification` (null when not classified): `kind`
+(`project`, `thematic_block`, `mixed`, `unknown`), `theme`, `confidence`, `source`
+(`marker`, `llm`, `human`: a human decision always wins), `needs_review`,
+`decided_at`, and the coherence `score`, `candidate` and `disagreement`
+(`candidate_vs_llm`, `low_vs_block`) computed without the model.
+
+| Method and path | What |
+|---|---|
+| `GET /api/v1/folders/{id}/classification` | The decision, its history (append-only, newest first), the coherence components, the place in the queue, and the decisions on the files of a mixed folder |
+| `POST /api/v1/folders/{id}/classification` | **Correct**: record a human decision `{kind, theme, note}`. Never sent to the model again; becomes a few-shot example |
+| `POST /api/v1/folders/{id}/classification/validate` | Confirm the current verdict as a human decision (`409 nothing_to_validate` if there is none) |
+| `POST /api/v1/folders/{id}/classification/prioritize` | Queue the subtree and put it ahead `{priority 0–99 (default 10), force}` |
+| `GET /api/v1/classification/review` | Folders to review: `filter` = `unclassified`, `low_confidence` (`max_confidence`, default 0.6), `disagreement`, `needs_review`, `candidates`, `all`; `source`, `path` (and below), `kind`, `limit`, `offset`. `counts` gives every filter's size in the same scope |
+| `GET /api/v1/folders/{id}/export?depth=&reasons=` | Markdown of the structure under a folder: statistics, decisions, reasons. No file names, no content. At most 3 000 folders |
+| `GET /api/v1/taxonomy` | Theme categories with their synonyms and use counts, labels in no category, the vocabulary offered to the model |
+| `POST /api/v1/taxonomy/consolidate` | Group the labels in use into pending categories by meaning (needs the embedder: `422 mode_unavailable`, `503 embedder_unavailable`) |
+| `PATCH /api/v1/taxonomy/categories/{id}` | `{canonical?, status?}`: rename; `validated` offers it to the model, `rejected` hides it |
+| `POST /api/v1/taxonomy/categories/{id}/merge` | `{into}`: move its labels to another category (pinned) |
+| `POST /api/v1/taxonomy/labels/move` | `{label, category_id \| null}`: put a label in a category (pinned) or in none |
+| `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it |
+
+All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
+`classification.edit`, `taxonomy`, `dashboard`, `export`.
 
 ### Folders and their statistics
 

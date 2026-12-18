@@ -71,7 +71,7 @@ func secretCmd() *cobra.Command {
 func webtokenCmd() *cobra.Command {
 	c := &cobra.Command{Use: "webtoken", Short: "Manage web (JWT) tokens for the HTTP API"}
 
-	var name, ttlStr string
+	var name, ttlStr, scope string
 	create := &cobra.Command{
 		Use:   "create <username>",
 		Short: "Issue a web token (printed once, not recoverable)",
@@ -80,6 +80,9 @@ func webtokenCmd() *cobra.Command {
 			ttl, err := parseTTL(ttlStr)
 			if err != nil {
 				return err
+			}
+			if scope != "admin" && scope != "read" {
+				return fmt.Errorf("--scope must be admin (reads and actions) or read (reads only)")
 			}
 			ctx := context.Background()
 			database, pool, cfg, err := initDB(ctx)
@@ -94,7 +97,7 @@ func webtokenCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("user %q not found: %w", args[0], err)
 			}
-			jwt, t, err := webauth.Issue(ctx, database, cfg.JWTSecret, userID, name, "admin", ttl, time.Now())
+			jwt, t, err := webauth.Issue(ctx, database, cfg.JWTSecret, userID, name, scope, ttl, time.Now())
 			if err != nil {
 				return fmt.Errorf("issuing token: %w", err)
 			}
@@ -105,6 +108,7 @@ func webtokenCmd() *cobra.Command {
 	}
 	create.Flags().StringVar(&name, "name", "browser", "Name of the token")
 	create.Flags().StringVar(&ttlStr, "ttl", "90d", "Lifetime (e.g. 90d, 12h)")
+	create.Flags().StringVar(&scope, "scope", "admin", "admin (reads and actions: corrections, priorities, taxonomy) or read (reads only)")
 
 	list := &cobra.Command{
 		Use:   "list",

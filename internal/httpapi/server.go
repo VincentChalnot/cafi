@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/aiconfig"
+	"github.com/VincentChalnot/cafi/internal/classify"
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/VincentChalnot/cafi/internal/webauth"
@@ -23,7 +25,7 @@ var Version = "dev"
 
 // Capabilities advertised by this server. The UI branches on this list, never
 // on the version. It grows as phases land (spec 02 §4.1).
-var Capabilities = []string{"search.filename", "search.content", "folders", "projects"}
+var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export"}
 
 // capabilities are those of this server: the semantic ones need an embedding
 // service.
@@ -56,6 +58,15 @@ type Config struct {
 	// semantic and hybrid modes. Weights and K tune the fusion (spec 06 §5.2).
 	Embedder QueryEmbedder
 	Fusion   Fusion
+	// Curator performs the human actions on classifications (corrections,
+	// validation, priorities, the theme taxonomy). A Curator without embedder is
+	// built when nil: everything works but theme consolidation and the
+	// nearest-by-meaning few-shot examples.
+	Curator *classify.Curator
+	// LLMConfigured tells the dashboard whether a model endpoint is configured.
+	LLMConfigured bool
+	// ClassifierWake nudges the classification workers of this process, if any.
+	ClassifierWake func()
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 }
@@ -90,6 +101,7 @@ func (f Fusion) withDefaults() Fusion {
 
 // Server is the HTTP API.
 type Server struct {
+	curator *classify.Curator
 	cfg     Config
 	log     *slog.Logger
 	limiter *limiter
@@ -118,7 +130,16 @@ func New(cfg Config) *Server {
 	if now == nil {
 		now = time.Now
 	}
-	s := &Server{cfg: cfg, log: cfg.Logger, now: now, origins: map[string]bool{}}
+	s := &Server{cfg: cfg, log: cfg.Logger, now: now, origins: map[string]bool{}, curator: cfg.Curator}
+	if s.curator == nil {
+		defaults, err := aiconfig.Parse(nil, "defaults")
+		if err != nil {
+			panic(err) // the built-in defaults are valid
+		}
+		if s.curator, err = classify.NewCurator(cfg.DB, nil, defaults.Classify, cfg.Logger); err != nil {
+			panic(err)
+		}
+	}
 	for _, o := range cfg.CORSOrigins {
 		if o = strings.TrimSpace(o); o != "" {
 			s.origins[o] = true
@@ -165,6 +186,18 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/v1/folders/{id}", h: s.folderByID},
 		{pattern: "GET /api/v1/folders/{id}/children", h: s.folderChildren},
 		{pattern: "GET /api/v1/folders/{id}/files", h: s.folderFiles},
+		{pattern: "GET /api/v1/folders/{id}/classification", h: s.folderClassification},
+		{pattern: "POST /api/v1/folders/{id}/classification", h: s.correctFolder},
+		{pattern: "POST /api/v1/folders/{id}/classification/validate", h: s.validateFolder},
+		{pattern: "POST /api/v1/folders/{id}/classification/prioritize", h: s.prioritizeFolder},
+		{pattern: "GET /api/v1/folders/{id}/export", h: s.exportFolder},
+		{pattern: "GET /api/v1/classification/review", h: s.classificationReview},
+		{pattern: "GET /api/v1/taxonomy", h: s.taxonomy},
+		{pattern: "POST /api/v1/taxonomy/consolidate", h: s.taxonomyConsolidate},
+		{pattern: "PATCH /api/v1/taxonomy/categories/{id}", h: s.patchCategory},
+		{pattern: "POST /api/v1/taxonomy/categories/{id}/merge", h: s.mergeCategory},
+		{pattern: "POST /api/v1/taxonomy/labels/move", h: s.moveLabel},
+		{pattern: "GET /api/v1/dashboard", h: s.dashboard},
 	}
 }
 
@@ -317,7 +350,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 				w.Header().Set("Access-Control-Max-Age", "86400")
 				w.WriteHeader(http.StatusNoContent)
