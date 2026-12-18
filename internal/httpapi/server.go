@@ -234,6 +234,7 @@ func (s *Server) routes() []route {
 	}
 	routes = append(routes, s.authRoutes()...)
 	routes = append(routes, s.tidyRoutes()...)
+	routes = append(routes, s.catalogueRoutes()...)
 	routes = append(routes, s.triageRoutes()...)
 	routes = append(routes, s.previewRoute())
 	return append(routes, s.duplicateRoutes()...)

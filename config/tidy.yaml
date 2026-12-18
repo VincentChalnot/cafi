@@ -12,7 +12,7 @@
 # {name} (the current folder name), {year} (of the last activity), {project_type}, {source}.
 version: 1
 min_confidence: 0.7          # below it a model verdict is not proposed: the folder goes to triage
-archive_after: 18m           # last activity, for archive suggestions (Nd, Nm months, Ny)
+archive_after: 18m           # idle time after which the catalogue suggests archiving a project (Nd, Nm months, Ny)
 max_path_length: 240         # a longer target (or a path below it) is a conflict, never a truncation
 on_collision: suffix         # suffix | merge | ask: the way out proposed for a target that exists
 # Never the source nor the target of an operation, in addition to every subtree Immich manages

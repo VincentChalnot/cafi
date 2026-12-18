@@ -16,6 +16,8 @@ import (
 // test until it is put in one of the two lists: that is the point.
 
 var scopedMethods = []string{
+	"SetProjectState",
+	"ProjectCatalogueStats",
 	"UndoDecision",
 	"UndoBatch",
 	"ListConflicts",
@@ -202,6 +204,8 @@ var unscopedMethods = map[string]string{
 	"SetWebTokenNarrow":            "accounts, identities, sessions and web tokens (who a caller is, not what they see)",
 	"EnqueuePreview":               "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"PreviewCandidates":            "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+	"ProjectStatesOf":              "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
+	"ArchivedProjects":             "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SkippedNoProcessor":           "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SnapshotFolder":               "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SourceIDByCode":               "administration: sources, machine tokens, groups, grants (operator or administrator, no archive rows)",

@@ -179,8 +179,8 @@ func Propose(in Input) Result {
 		}
 
 		op, rule := KindMoveFolder, (*Rule)(nil)
-		if n.Kind == db.KindProject && in.Archived[key(n.SourceCode, n.Path)] && n.MaxMtime != nil &&
-			time.Unix(*n.MaxMtime, 0).Before(in.Layout.ArchiveAfter.Before(in.Now)) {
+		// Archived is a person's word, whatever the folder's age: the layout's archive_after only makes the catalogue suggest.
+		if n.Kind == db.KindProject && in.Archived[key(n.SourceCode, n.Path)] {
 			if r := firstRule(in.Layout, n, category, true); r != nil {
 				op, rule = KindArchiveProject, r
 			}

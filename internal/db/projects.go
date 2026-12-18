@@ -21,6 +21,10 @@ type ProjectFilter struct {
 	// RootID restricts to the subprojects of one root.
 	RootID     int64
 	ReviewOnly bool
+	// State is a project state, or "none" for a project nobody said anything about.
+	State string
+	// IdleBefore keeps the projects whose last change is before this Unix time (none in them counts as idle).
+	IdleBefore *int64
 	Order      string // key of ProjectOrders
 	Limit      int
 	Offset     int
@@ -35,6 +39,9 @@ var ProjectOrders = map[string]string{
 	"-mtime":       `f.max_mtime DESC NULLS LAST, s.code, f.path COLLATE "C"`,
 	"type":         `f.project_type, s.code, f.path COLLATE "C"`,
 	"-subprojects": `f.subproject_count DESC, s.code, f.path COLLATE "C"`,
+	// The catalogue: flagged ones first, then the idlest.
+	"review": `f.needs_review DESC, f.max_mtime NULLS FIRST, s.code, f.path COLLATE "C"`,
+	"idle":   `f.max_mtime NULLS FIRST, s.code, f.path COLLATE "C"`,
 }
 
 // ProjectFacets counts projects by type, category and confidence over the
@@ -80,6 +87,12 @@ func (f ProjectFilter) where(a *sqlArgs, withFilters bool) string {
 	}
 	if f.ReviewOnly {
 		conds = append(conds, "f.needs_review")
+	}
+	if f.State != "" {
+		conds = append(conds, "coalesce((SELECT c.state FROM current_project_states c WHERE c.source_id = f.source_id AND c.path = f.path), 'none') = "+a.add(f.State))
+	}
+	if f.IdleBefore != nil {
+		conds = append(conds, "(f.max_mtime IS NULL OR f.max_mtime < "+a.add(*f.IdleBefore)+")")
 	}
 	return strings.Join(conds, " AND ")
 }

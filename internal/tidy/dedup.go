@@ -343,15 +343,20 @@ func (s *Store) planForDedup(ctx context.Context, sc authz.Scope, userID int, pl
 		}
 		return p.ID, nil
 	}
+	return s.manualPlan(ctx, sc, userID, ManualPlanName)
+}
+
+// manualPlan is the user's plan of that name for operations created one by one, made when there is none.
+func (s *Store) manualPlan(ctx context.Context, sc authz.Scope, userID int, name string) (int64, error) {
 	var id int64
-	err := s.Pool.QueryRow(ctx, `SELECT id FROM tidy_plans WHERE created_by = $1 AND status <> 'archived' AND scope @> '{"manual": true}' AND name = $2 ORDER BY id DESC LIMIT 1`, userID, ManualPlanName).Scan(&id)
+	err := s.Pool.QueryRow(ctx, `SELECT id FROM tidy_plans WHERE created_by = $1 AND status <> 'archived' AND scope @> '{"manual": true}' AND name = $2 ORDER BY id DESC LIMIT 1`, userID, name).Scan(&id)
 	if err == nil {
 		return id, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, err
 	}
-	p, _, err := s.CreatePlan(ctx, sc, userID, CreateRequest{Name: ManualPlanName, Manual: true})
+	p, _, err := s.CreatePlan(ctx, sc, userID, CreateRequest{Name: name, Manual: true})
 	if err != nil {
 		return 0, err
 	}

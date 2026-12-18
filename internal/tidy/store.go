@@ -377,7 +377,11 @@ func (s *Store) loadPlanFacts(ctx context.Context, p *Plan) (Input, error) {
 	if err != nil {
 		return Input{}, err
 	}
-	return Input{Layout: s.Layout, Nodes: nodes, Taxonomy: tax, TaxonomyVer: ver, Protected: prot, Kinds: p.Scope.Kinds, Now: s.now()}, nil
+	archived, err := s.DB.ArchivedProjects(ctx, p.Scope.SourceIDs)
+	if err != nil {
+		return Input{}, err
+	}
+	return Input{Layout: s.Layout, Nodes: nodes, Taxonomy: tax, TaxonomyVer: ver, Protected: prot, Kinds: p.Scope.Kinds, Archived: archived, Now: s.now()}, nil
 }
 
 // proposerKinds are the operation kinds the proposer manages; others come from people.

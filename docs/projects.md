@@ -158,3 +158,30 @@ sub-projects and inside folders), `subproject_count`, `needs_review`, and, with
 migration 00010, `project_review_reason` and `dependency_dir`. The API
 exposes it as the `project` object of every folder and through
 `GET /api/v1/projects` ([api.md](api.md)); the web UI shows it as badges.
+
+## The catalogue
+
+The projects list is also where a person says what each project is (spec 10 §C). `PUT /api/v1/projects/{id}/state`
+with `{"state": "active|archived|abandoned|unsure", "note": "…"}` records it; it needs the `decide` permission on the
+project. Every statement is kept (`project_states` is append-only, the latest one wins), with who and when. Only
+project roots and subprojects have a state.
+
+Each project of `GET /api/v1/projects` carries a `catalogue` entry:
+
+| Field | Meaning |
+|---|---|
+| `state`, `note`, `state_by`, `state_at` | What a person said; `state` is null when nobody did. |
+| `idle_months` | Whole 30-day months since the last change of any file in it (null when no file has a date). |
+| `suggest_archive` | A badge, never a state: idle for `archive_after` (the tidy layout, 18 months by default) and nobody settled it (no state, or `unsure`). |
+| `no_manifest` | Known only by a dependency directory (`vendor/`…), with no manifest of its own. |
+
+`state=`, `idle_for=` and `order=review|idle` filter and sort the list: the flagged candidates first, then the idlest.
+
+**Archiving.** Marking a project `archived` proposes an `archive_project` operation (target `Archives/Projets/<year>/<name>`
+by the default layout) whatever the project's age: in the caller's open plan that covers it, else in their manual "Archive"
+plan, as `proposed` with `marked_archived` in its rationale. It is reviewed and approved like any other operation, and nothing
+is moved by it. That needs the `plan` permission; without it the state is recorded and the answer says `no_plan_permission`.
+A project the proposer cannot move (mixed or missing verdict, protected, no rule…) records the state and says why in
+`archive.reason`. Any other state rejects the operation that is still open; marking it archived again proposes it again. A
+plan generated or refreshed later takes the archived projects into account the same way. The success measures (share of
+roots with a state other than `unsure`, bytes in archived projects) are in `GET /api/v1/triage/stats`, under `projects`.
