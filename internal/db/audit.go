@@ -147,17 +147,6 @@ func (d *DB) PurgeAudit(ctx context.Context, before time.Time) (int64, error) {
 	return tag.RowsAffected(), tx.Commit(ctx)
 }
 
-func join(parts []string, sep string) string {
-	out := ""
-	for i, p := range parts {
-		if i > 0 {
-			out += sep
-		}
-		out += p
-	}
-	return out
-}
-
 // UserNames maps user ids to usernames (for names next to decisions and conflicts).
 func (d *DB) UserNames(ctx context.Context, ids []int) (map[int]string, error) {
 	out := map[int]string{}

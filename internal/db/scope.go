@@ -101,7 +101,9 @@ func (d *DB) adjustFolders(ctx context.Context, sc authz.Scope, fs []Folder) err
 		}
 		for _, h := range under {
 			t, exists := totals[h]
-			if !exists { continue }
+			if !exists {
+				continue
+			}
 			f.FileCount -= t.files
 			f.TotalSize -= t.size
 			for k, n := range t.mime {

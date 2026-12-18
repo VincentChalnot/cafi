@@ -37,7 +37,9 @@ func TestSourceRetirementAndTheAuditTrailOfTheOperator(t *testing.T) {
 	if err := d.RunMigrations(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.CreateUser(ctx, "partner"); err != nil { t.Fatal(err) }
+	if _, err := d.CreateUser(ctx, "partner"); err != nil {
+		t.Fatal(err)
+	}
 	steps := []struct {
 		c    *cobra.Command
 		args []string
