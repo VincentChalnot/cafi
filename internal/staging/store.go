@@ -97,7 +97,7 @@ func openStore(dir string, max int64, recoverStore bool) (*Transient, error) {
 		}
 	}
 	ok = true
-	return &Transient{dir: filepath.Join(dir, name, "blobs"), lock: lock, max: max, staged: map[string]int64{}, released: make(chan struct{})}, nil
+	return &Transient{dir: filepath.Join(dir, name, "blobs"), lock: lock, max: max, staged: map[string]int64{}, released: make(chan struct{}), parked: map[string]*Partial{}, ttl: DefaultResumeTTL}, nil
 }
 
 // The marker contains a random directory key, not an arbitrary pathname.

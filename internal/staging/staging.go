@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zeebo/blake3"
 )
@@ -23,6 +24,8 @@ import (
 var (
 	// ErrFull: the staging area has no room right now (TryBegin).
 	ErrFull = errors.New("staging area full")
+	// ErrInUse: another transfer holds the partial copy of this blob.
+	ErrInUse = errors.New("partial blob in use")
 	// ErrTooLarge: the blob is larger than the whole staging area.
 	ErrTooLarge = errors.New("blob larger than the staging area")
 	// ErrHashMismatch: the bytes written do not hash to the expected value.
@@ -45,6 +48,10 @@ type Store interface {
 	Close() error
 	// Used is the bytes staged or reserved.
 	Used() int64
+	// Partial is the blob being received group by group (see Partial).
+	Partial(key string, size, groupSize int64) (*Partial, bool, error)
+	// Window is the private scratch space of a download.
+	Window(size int64) (*Window, error)
 }
 
 // Upload receives the bytes of one transfer.
@@ -67,14 +74,27 @@ type Transient struct {
 	max  int64
 	lock *os.File
 
-	mu       sync.Mutex
-	used     int64
-	staged   map[string]int64 // upload key -> size
-	released chan struct{}    // closed and replaced when space is freed
+	mu          sync.Mutex
+	used        int64
+	staged      map[string]int64 // upload key -> size
+	released    chan struct{}    // closed and replaced when space is freed
+	parked      map[string]*Partial
+	ttl         time.Duration
+	interactive int64 // quota kept free of pulls, for the windows of downloads
+	closed      bool
 }
 
 // Close releases the root directory lock. Only the next server recovers abandoned bytes.
-func (t *Transient) Close() error { return t.lock.Close() }
+func (t *Transient) Close() error {
+	t.mu.Lock()
+	t.closed = true
+	for _, p := range t.parked {
+		t.dropLocked(p)
+	}
+	t.parked = map[string]*Partial{}
+	t.mu.Unlock()
+	return t.lock.Close()
+}
 
 // Dir holds transfers; WorkDir holds private processor workspaces.
 func (t *Transient) Dir() string     { return t.dir }
@@ -92,14 +112,24 @@ func (t *Transient) Used() int64 {
 	return t.used
 }
 
-func (t *Transient) reserve(size int64) (ok bool, wait <-chan struct{}, err error) {
+// reserve takes size bytes of the quota. A pull cannot use the part kept for
+// interactive use; both give parked partials back when they need room.
+func (t *Transient) reserve(size int64, interactive bool) (ok bool, wait <-chan struct{}, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.max > 0 && size > t.max {
+	limit := t.max
+	if t.max > 0 && !interactive {
+		limit = max(0, t.max-t.interactive)
+	}
+	if t.max > 0 && size > limit {
 		return false, nil, ErrTooLarge
 	}
-	if t.max > 0 && size > t.max-t.used {
-		return false, t.released, nil
+	if t.max > 0 {
+		for t.used+size > limit && t.evictOldestLocked() {
+		}
+		if t.used+size > limit {
+			return false, t.released, nil
+		}
 	}
 	t.used += size
 	return true, nil, nil
@@ -114,7 +144,7 @@ func (t *Transient) release(size int64) {
 
 // TryBegin implements Store.
 func (t *Transient) TryBegin(requestID string, size int64) (Upload, error) {
-	ok, _, err := t.reserve(size)
+	ok, _, err := t.reserve(size, false)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +157,7 @@ func (t *Transient) TryBegin(requestID string, size int64) (Upload, error) {
 // Begin implements Store.
 func (t *Transient) Begin(ctx context.Context, requestID string, size int64) (Upload, error) {
 	for {
-		ok, wait, err := t.reserve(size)
+		ok, wait, err := t.reserve(size, false)
 		if err != nil {
 			return nil, err
 		}
