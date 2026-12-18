@@ -141,8 +141,15 @@ func serveCmd() *cobra.Command {
 			if previewSvc != nil {
 				go prunePreviews(ctx, previewSvc, time.Hour)
 			}
+			// Clients attached between scans serve downloads of originals; nothing
+			// depends on content indexation. The HTTP layer reaches originals
+			// through internal/download.Service only, with a target resolved
+			// under the caller's authorization. The same relay serves both sides:
+			// the gRPC server attaches clients to it, the HTTP API opens downloads on it.
+			downloads := download.NewRelay(download.Options{TempDir: cfg.DownloadDir, MaxBytes: cfg.DownloadMaxBytes})
 			opts := append(append(searchOptions(embedder), review...), tidyOptions(tidyStore)...)
-			httpServer, err := newHTTPServer(cfg, database, append(opts, previewsOptions(previewSvc)...)...)
+			opts = append(opts, previewsOptions(previewSvc)...)
+			httpServer, err := newHTTPServer(cfg, database, append(opts, downloadOptions(downloads))...)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -184,11 +191,6 @@ func serveCmd() *cobra.Command {
 			)
 			grpcIndexer := server.NewIndexerServer(database, verbose)
 			grpcIndexer.Folders = folderWorker
-			// Clients attached between scans serve downloads of originals; nothing
-			// depends on content indexation. The HTTP layer reaches originals
-			// through internal/download.Service only, with a target resolved
-			// under the caller's authorization.
-			downloads := download.NewRelay(download.Options{TempDir: cfg.DownloadDir, MaxBytes: cfg.DownloadMaxBytes})
 			grpcIndexer.Relay = downloads
 
 			// Content indexation: queue, workers, staging (CAFI_PROCESSORS_FILE).

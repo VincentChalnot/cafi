@@ -14,6 +14,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/download"
 	"github.com/VincentChalnot/cafi/internal/httpapi"
 	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/VincentChalnot/cafi/internal/webauth"
@@ -61,6 +62,12 @@ func newHTTPServer(cfg *config.Config, database *db.DB, opts ...func(*httpapi.Co
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}, nil
+}
+
+// downloadOptions gives the HTTP API the relay that the gRPC server attaches
+// clients to: GET /api/v1/files/{id}/download and /availability need it.
+func downloadOptions(r download.Service) func(*httpapi.Config) {
+	return func(c *httpapi.Config) { c.Downloads = r }
 }
 
 func secretCmd() *cobra.Command {
