@@ -144,6 +144,12 @@ interface that 4 and 5 both build on.
 Provenance-tagged, in `imports` / `imported_*`, never mixed into Cafi's own
 extraction tables: `specs/07-importers.md`.
 
+### Duplicates (milestone C5)
+
+Perceptual hashes (`internal/phash`) and duplicate clusters (`internal/duplicates`):
+exact (BLAKE3), near (pHash, multi-index hashing), visual (imported Immich
+groups), each with a scored likely original: `specs/08-duplicates.md`.
+
 ## 4. Scale targets
 
 Design for these numbers; they drive several decisions below.

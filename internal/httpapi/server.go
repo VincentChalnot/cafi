@@ -16,6 +16,8 @@ import (
 	"github.com/VincentChalnot/cafi/internal/aiconfig"
 	"github.com/VincentChalnot/cafi/internal/classify"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/duplicates"
+	dupapi "github.com/VincentChalnot/cafi/internal/duplicates/api"
 	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/VincentChalnot/cafi/internal/webauth"
 )
@@ -25,7 +27,7 @@ var Version = "dev"
 
 // Capabilities advertised by this server. The UI branches on this list, never
 // on the version. It grows as phases land (spec 02 §4.1).
-var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export"}
+var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates"}
 
 // capabilities are those of this server: the semantic ones need an embedding
 // service.
@@ -170,7 +172,7 @@ type route struct {
 }
 
 func (s *Server) routes() []route {
-	return []route{
+	routes := []route{
 		{pattern: "GET /healthz", plain: func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		}},
@@ -199,6 +201,7 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/v1/taxonomy/labels/move", h: s.moveLabel},
 		{pattern: "GET /api/v1/dashboard", h: s.dashboard},
 	}
+	return append(routes, s.duplicateRoutes()...)
 }
 
 // Routes lists the "METHOD /path" patterns the server answers (the paths use
@@ -404,4 +407,20 @@ func (s *Server) markerSet() *markers.Set {
 		return s.cfg.Markers
 	}
 	return markers.Default()
+}
+
+// duplicateRoutes mounts the duplicates API (internal/duplicates/api, spec 08
+// §6): authentication, rate limiting and error logging are this server's, the
+// handlers are the package's, scoped to the authenticated user.
+func (s *Server) duplicateRoutes() []route {
+	api := &dupapi.Server{}
+	var out []route
+	for _, rt := range api.Routes() {
+		out = append(out, route{pattern: rt.Pattern, h: func(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+			// The store is built per request: Routes() is also called with no database (OpenAPI test).
+			(&dupapi.Server{Store: &duplicates.Store{Pool: s.cfg.DB.Pool}}).ServeRoute(rt.Pattern, w, r, p.UserID)
+			return nil
+		}})
+	}
+	return out
 }

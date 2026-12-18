@@ -1422,3 +1422,98 @@ is OCR'd like any other. `cafi-server serve` and `index run` use it, so `ocrmypd
 and `tesseract` (`skip_if_imported`) do not run on files an import already covers.
 (Written D67 on the integration branch; carried here, the later of the two sides
 to land in the stack, and numbered after the rest.)
+
+## C5 — pHash and duplicates (2026-12-16)
+
+(Written as D60–D66 on its own branch; renumbered D113–D119 when the stack was linearised after C9 and C3.)
+
+### D113. One pHash implementation, in `internal/phash`, no dependency
+
+- **Context.** The fixtures test carried a test-local 64-bit DCT hash used to check the
+  oracle. The server now needs the same thing; `goimagehash` was the candidate library.
+- **Choice.** Promote the test's algorithm (32×32 luma by area averaging, 8×8 DCT block
+  thresholded at the median of the AC terms) to `internal/phash`; the fixtures test calls
+  it, so there is exactly one implementation. JPEG is read through its Y plane (the luma,
+  no colour conversion); alpha is composited over white; decoding is bounded (150 MP,
+  256 MiB). WebP via `golang.org/x/image` v0.45.0 (the last release that needs only Go 1.25).
+- **Equivalence.** Not bit-compatible with `goimagehash` (different resize and transform
+  sizes, as far as its documentation states): hashes are only compared with each other,
+  never with an external hash, so nothing needs to match. Verified instead on what matters:
+  the fixtures' oracle (variants ≤ 2 bits apart, unrelated pictures ≥ 20) holds with the
+  promoted implementation, and `internal/phash` tests resize, recompression, format
+  changes and alpha.
+
+### D114. Near-duplicate search by multi-index hashing; BK-tree rejected on measurement
+
+- **Choice.** Four 16-bit bands, probe the band values within ⌊t/4⌋ bits of the query's,
+  verify on 64 bits (exact, no false negatives; tested against brute force for t = 0…15,
+  edge band values included). The plain "equal in one of 4 bands" pigeonhole only covers
+  t ≤ 3; probing neighbouring band values extends it to t ≤ 15 at 17 or 137 probes per band.
+- **Why.** At 1,000,000 hashes and t = 6: 19–30 µs per query against 5.8–8.4 ms for a
+  BK-tree (~300× faster, 1,000× fewer nodes touched), and 2.6 s to cluster the whole set;
+  the BK-tree degrades quickly with t because Hamming distances of random hashes
+  concentrate around 32. Table in spec 08 §3. The BK-tree lives only in the benchmark file.
+- **Also stored in SQL.** The same four bands are generated, indexed columns of
+  `blob_phash`, so "neighbours of this blob" is an indexed query for the API.
+
+### D115. Clusters: three kinds computed independently; single linkage with the diameter recorded
+
+- **Choice.** `exact` (blob with several live paths, empty files excluded; members are
+  paths), `near` (blobs, pHash within the threshold, default 6 bits), `visual` (Immich
+  duplicate groups of matched assets, spec 07). A build replaces the previous one in a
+  transaction. Single linkage can chain; each near cluster stores its largest pairwise
+  distance and the build counts the chained ones (0 on the fixtures), rather than
+  splitting clusters on a guess. Flat images (no contrast) are hashed but never grouped.
+- **Why 6 bits.** Fixture variants are ≤ 2 bits apart and different pictures ≥ 20; 6
+  leaves a margin on both sides, and is the oracle's own bound.
+
+### D116. Likely original: documented weighted score, not a verdict
+
+- **Choice.** Resolution 0.5, size 0.2 (relative to the same MIME type only), EXIF
+  fields 0.2, path age 0.1; ties by older path, larger file, lower id. Exact clusters:
+  oldest mtime, then shallowest path, shortest name, lexicographic. Spec 08 §5.
+- **Why same-MIME size.** On the fixtures a PNG re-encode of a JPEG is always the
+  largest file: comparing bytes across formats made it win. Resolution is the signal that
+  cannot be recovered, so it weighs most; age weighs least (copies reset mtimes).
+- **Acceptance.** On the fixtures the picked original of every near cluster has the
+  largest pixel count of its cluster.
+
+### D117. Pixels come through a `Provider` interface; Immich previews through the API
+
+- **Choice.** `duplicates.Provider.Open(blob)`: `LocalFiles` (files the server can read,
+  verified against the blob's BLAKE3; a changed file is never hashed as the old blob),
+  `ImmichPreviews` (`GET /api/assets/{id}/thumbnail?size=preview`, `x-api-key`, needs only
+  `asset.view`; never the original), `Chain`. The remote pull of phase 3 will be one more
+  implementation (C4 is not available yet); the client probe is later and needs a protocol
+  field (the `origin` column already accepts it).
+- **Logging.** No path, asset id or content is logged or put in an error: failures are
+  classes (`undecodable`, `too_large`), reports are counts. A blob nobody can serve is
+  retried by the next run; undecodable ones are remembered (`blob_phash_errors`).
+- **Photos.** Hashed on the preview (plan §4). Dimensions for scoring come from the Immich
+  asset when imported (the preview is smaller), else from the hashed image.
+
+### D118. API as a mountable package; UI deferred to the rebase
+
+- **Context.** The HTTP server and the web UI are on C1/C2's branches, not on this stack.
+- **Choice.** `internal/duplicates/api` implements the four endpoints with the wire
+  conventions of `docs/api.md` (error envelope, unknown parameters rejected, limits) and
+  no dependency on `internal/httpapi`: `Routes()` gives `{pattern, handler(w, r, userID)}`;
+  `Handler()` wires a user resolver for the tests. After the rebase, registration is three
+  lines in `Server.routes()` plus the capability and the OpenAPI entries (spec 08 §6). The
+  UI view is specified (spec 08 §6) and left to `web/` after the rebase.
+- **Why not copy the server.** Duplicating C1's router and auth here would conflict at
+  the rebase and test a copy of the real thing. All queries are scoped to the user's
+  sources (tested: a second user sees only its own paths and no other cluster).
+
+**Mounted.** After the stack was linearised the package is mounted in
+`internal/httpapi` (`duplicateRoutes`): the HTTP server's authentication (web
+token), rate limit and error logging apply, the handlers and the user scoping are
+the package's, the capability `duplicates` is advertised, and `api/openapi.yaml`
+describes the four routes (the conformance test checks the responses against it).
+The web UI for duplicates is still not built.
+
+### D119. Migration `00030`
+
+`blob_phash` (hash as the same 64 bits in a signed bigint, flat flag, origin, band
+columns), `blob_phash_errors`, `duplicate_builds` / `_clusters` / `_members`. Down drops
+them. Numbered after C3's `00020`; renumbering expected at the rebase.

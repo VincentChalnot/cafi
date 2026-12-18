@@ -121,6 +121,14 @@ after a rescan; it stands, but is to confirm again) and the coherence `score`, `
 All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
 `classification.edit`, `taxonomy`, `dashboard`, `export`.
 
+### Duplicates (C5)
+
+`GET /api/v1/duplicates` (summary), `GET /api/v1/duplicates/clusters` (`kind`
+`exact`/`near`/`visual`, paging), `GET /api/v1/duplicates/clusters/{id}` (members,
+likely original and why), `GET /api/v1/blobs/{blake3}/duplicates`. Read-only,
+scoped to the user's sources, capability `duplicates`; clusters are built by
+`cafi-server duplicates build` (`docs/specs/08-duplicates.md`).
+
 ### Folders and their statistics
 
 A **folder** exists for every directory that has at least one non-deleted file

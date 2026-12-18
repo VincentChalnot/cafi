@@ -45,6 +45,7 @@ func main() {
 	rootCmd.AddCommand(embedCmd())
 	rootCmd.AddCommand(classifyCmd())
 	rootCmd.AddCommand(importCmd())
+	rootCmd.AddCommand(duplicatesCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

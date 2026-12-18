@@ -205,7 +205,7 @@ func TestAuthentication(t *testing.T) {
 	e.expect(e.do("GET", "/api/v1/session", "", "garbage"), 401, CodeInvalidToken)
 	// A machine token is not a web token, on every endpoint.
 	machine := "cafi_7_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
-	for _, path := range []string{"/api/v1/session", "/api/v1/sources", "/api/v1/stats", "/api/v1/folders?q=a", "/api/v1/blobs/blobA", "/api/v1/sources/home/folder"} {
+	for _, path := range []string{"/api/v1/session", "/api/v1/sources", "/api/v1/stats", "/api/v1/folders?q=a", "/api/v1/blobs/blobA", "/api/v1/sources/home/folder", "/api/v1/duplicates", "/api/v1/duplicates/clusters"} {
 		r := e.do("GET", path, "", machine)
 		e.expect(r, 401, CodeInvalidToken)
 	}

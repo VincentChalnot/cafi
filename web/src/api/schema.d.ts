@@ -1133,6 +1133,178 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Duplicate clusters, by kind
+         * @description Counts of the clusters of the last build visible to the user: `exact` (one
+         *     blob at several paths), `near` (same picture, other encoding: close pHash)
+         *     and `visual` (Immich duplicate groups). See `docs/specs/08-duplicates.md`.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    source?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Summary */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DuplicateSummary"];
+                    };
+                };
+                400: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/duplicates/clusters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List duplicate clusters */
+        get: {
+            parameters: {
+                query?: {
+                    kind?: "exact" | "near" | "visual";
+                    source?: string;
+                    order?: "reclaimable" | "members";
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Clusters */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DuplicateClusterList"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/duplicates/clusters/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One cluster, members first the likely original */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The cluster */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DuplicateCluster"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/blobs/{blake3}/duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The clusters of a blob and its live near neighbours */
+        get: {
+            parameters: {
+                query?: {
+                    threshold?: number;
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    blake3: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Duplicates of the blob */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BlobDuplicates"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1639,6 +1811,93 @@ export interface components {
                 holding_sources?: string[];
             };
             index_status: string | null;
+        };
+        DuplicateKindSummary: {
+            clusters: number;
+            members: number;
+            /** Format: int64 */
+            reclaimable_bytes: number;
+        };
+        DuplicateSummary: {
+            /** Format: date-time */
+            built_at?: string;
+            params?: {
+                [key: string]: unknown;
+            };
+            kinds: {
+                exact: components["schemas"]["DuplicateKindSummary"];
+                near: components["schemas"]["DuplicateKindSummary"];
+                visual: components["schemas"]["DuplicateKindSummary"];
+            };
+        };
+        DuplicateBlob: {
+            blake3: string;
+            /** Format: int64 */
+            size: number;
+            mime_type: string | null;
+        };
+        DuplicateClusterRow: {
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            kind: "exact" | "near" | "visual";
+            member_count: number;
+            /** Format: int64 */
+            reclaimable_bytes: number;
+            /** @description Largest pairwise pHash distance (near clusters) */
+            max_distance: number | null;
+            original: components["schemas"]["DuplicateBlob"] | null;
+        };
+        DuplicateClusterList: {
+            total: number;
+            order: string;
+            clusters: components["schemas"]["DuplicateClusterRow"][];
+        };
+        DuplicateMemberPath: {
+            source: string;
+            folder: string;
+            filename: string;
+            /** Format: int64 */
+            mtime: number;
+        };
+        DuplicateMember: {
+            blob: components["schemas"]["DuplicateBlob"];
+            width: number | null;
+            height: number | null;
+            is_original: boolean;
+            /** @description Likely-original score in [0,1] (near and visual clusters) */
+            score: number | null;
+            /** @description Score components */
+            details: {
+                [key: string]: unknown;
+            };
+            paths: components["schemas"]["DuplicateMemberPath"][];
+            path_count: number;
+        };
+        DuplicateCluster: {
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            kind: "exact" | "near" | "visual";
+            member_count: number;
+            /** Format: int64 */
+            reclaimable_bytes: number;
+            max_distance: number | null;
+            original: components["schemas"]["DuplicateBlob"] | null;
+            members: components["schemas"]["DuplicateMember"][];
+        };
+        DuplicateNeighbour: {
+            blob: components["schemas"]["DuplicateBlob"];
+            distance: number;
+            width: number;
+            height: number;
+        };
+        BlobDuplicates: {
+            blake3: string;
+            clusters: components["schemas"]["DuplicateClusterRow"][];
+            near: components["schemas"]["DuplicateNeighbour"][];
+            near_threshold: number;
+            has_hash: boolean;
         };
     };
     responses: {

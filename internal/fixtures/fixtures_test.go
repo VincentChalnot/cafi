@@ -8,7 +8,6 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/VincentChalnot/cafi/internal/phash"
 	"github.com/VincentChalnot/cafi/internal/scanner"
 )
 
@@ -335,7 +335,7 @@ func TestDuplicates(t *testing.T) {
 			continue
 		}
 		img := decodeImage(t, filepath.Join(root, filepath.FromSlash(f.Path)))
-		pics = append(pics, pic{f.Path, phash(img)})
+		pics = append(pics, pic{f.Path, phash.Compute(img).Hash})
 	}
 	if len(pics) < 25 {
 		t.Fatalf("only %d pictures", len(pics))
@@ -347,7 +347,7 @@ func TestDuplicates(t *testing.T) {
 		variants[fi.Variant] = true
 		for j := i + 1; j < len(pics); j++ {
 			fj := m.File(pics[j].path)
-			d := hamming(pics[i].hash, pics[j].hash)
+			d := phash.Distance(pics[i].hash, pics[j].hash)
 			if fi.ImageID == fj.ImageID {
 				if fi.NearGroup == "" || fi.NearGroup != fj.NearGroup {
 					t.Errorf("%s and %s are the same picture but not in one near group", fi.Path, fj.Path)
@@ -477,58 +477,4 @@ func decodeImage(t *testing.T, p string) image.Image {
 		t.Fatalf("decoding %s: %v", p, err)
 	}
 	return img
-}
-
-// phash is a 64-bit DCT perceptual hash (32x32 grayscale, 8x8 low
-// frequencies), used here only to check that the oracle is meaningful.
-func phash(img image.Image) uint64 {
-	small := resize(img, 32, 32)
-	var g [32][32]float64
-	for y := range 32 {
-		for x := range 32 {
-			c := small.RGBAAt(x, y)
-			g[y][x] = 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
-		}
-	}
-	var coef [8][8]float64
-	for u := range 8 {
-		for v := range 8 {
-			var s float64
-			for y := range 32 {
-				for x := range 32 {
-					s += g[y][x] * math.Cos((2*float64(x)+1)*float64(u)*math.Pi/64) * math.Cos((2*float64(y)+1)*float64(v)*math.Pi/64)
-				}
-			}
-			coef[v][u] = s
-		}
-	}
-	var all []float64
-	for v := range 8 {
-		for u := range 8 {
-			if u != 0 || v != 0 {
-				all = append(all, coef[v][u])
-			}
-		}
-	}
-	sorted := append([]float64{}, all...)
-	sort.Float64s(sorted)
-	median := sorted[len(sorted)/2]
-	var h uint64
-	for v := range 8 {
-		for u := range 8 {
-			h <<= 1
-			if coef[v][u] > median {
-				h |= 1
-			}
-		}
-	}
-	return h
-}
-
-func hamming(a, b uint64) int {
-	x, n := a^b, 0
-	for ; x != 0; x &= x - 1 {
-		n++
-	}
-	return n
 }
