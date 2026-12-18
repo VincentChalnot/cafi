@@ -13,6 +13,8 @@ The Svelte app in `web/` is a static bundle; every screen asks the server what i
   (`POST /auth/logout`) and follows the provider's logout URL when there is one. A sign-out that
   failed is retried before anything private is shown again, in every tab and after a reload.
 - Any 401 clears the credential and everything fetched with it.
+- Every error shown to the user carries the server message and, when the server gave one, its request ID
+  as a reference (`… (ref. <id>)`) to quote when reporting a problem.
 
 ## Navigation
 

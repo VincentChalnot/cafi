@@ -37,6 +37,8 @@ export class ApiError extends Error {
     public status: number,
     public code: string,
     message: string,
+    /** The server's correlation ID of the failed request, to quote when reporting it. */
+    public requestId = '',
   ) {
     super(message);
   }
@@ -79,16 +81,20 @@ export function createApi(
 
 export type Api = ReturnType<typeof createApi>;
 
+/** The error the server answered with: its message and code verbatim, and the request ID it gave. */
+export function apiError(status: number, body: unknown, header: string | null = null): ApiError {
+  const e = (body as { error?: { code?: string; message?: string; request_id?: string } } | null | undefined)?.error;
+  return new ApiError(status, e?.code ?? 'unknown', e?.message ?? `HTTP ${status}`, e?.request_id ?? header ?? '');
+}
+
 /** Unwraps an openapi-fetch result: the data, or an ApiError with the server's message verbatim. */
 export function unwrap<T>(res: { data?: T; error?: unknown; response: Response }): T {
   if (res.data !== undefined) return res.data;
-  const e = (res.error as { error?: { code?: string; message?: string } } | undefined)?.error;
-  throw new ApiError(res.response.status, e?.code ?? 'unknown', e?.message ?? `HTTP ${res.response.status}`);
+  throw apiError(res.response.status, res.error, res.response.headers.get('X-Request-ID'));
 }
 
 /** For endpoints that answer 204: succeeds on any 2xx, else throws the server's error. */
 export function unwrapEmpty(res: { error?: unknown; response: Response }): void {
   if (res.response.ok) return;
-  const e = (res.error as { error?: { code?: string; message?: string } } | undefined)?.error;
-  throw new ApiError(res.response.status, e?.code ?? 'unknown', e?.message ?? `HTTP ${res.response.status}`);
+  throw apiError(res.response.status, res.error, res.response.headers.get('X-Request-ID'));
 }

@@ -1,4 +1,4 @@
-import { ApiError, CSRF_HEADER, TOKEN_KEY, createApi, unwrap, type Api, type AuthConfig, type Session, type Source, type Space } from './api';
+import { ApiError, apiError, CSRF_HEADER, TOKEN_KEY, createApi, unwrap, type Api, type AuthConfig, type Session, type Source, type Space } from './api';
 import { loadConfig } from './config';
 import { buildHash, parseHash, type Route } from './query';
 
@@ -162,8 +162,7 @@ class AppState {
     });
     if (res.status === 401) this.reset();
     if (!res.ok) {
-      const body = await res.json().catch(() => null);
-      throw new ApiError(res.status, body?.error?.code ?? 'unknown', body?.error?.message ?? `HTTP ${res.status}`);
+      throw apiError(res.status, await res.json().catch(() => null), res.headers.get('X-Request-ID'));
     }
     return res;
   }
@@ -193,7 +192,7 @@ class AppState {
 export const app = new AppState();
 
 export function messageOf(e: unknown): string {
-  if (e instanceof ApiError) return e.message;
+  if (e instanceof ApiError) return e.requestId ? `${e.message} (ref. ${e.requestId})` : e.message;
   if (e instanceof DOMException && e.name === 'AbortError') return '';
   return e instanceof Error ? e.message : String(e);
 }
