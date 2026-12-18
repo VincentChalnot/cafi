@@ -2558,7 +2558,8 @@ export interface paths {
         };
         /**
          * The whole revision as an unsigned JSON file
-         * @description Needs access to every operation of the revision. Signing arrives with the executor.
+         * @description Needs access to every operation of the revision. Signing arrives with the executor. Revisions of `scope.format` 2 carry the verification
+         *     basis of each operation inside the hashed payload; older revisions (no `scope.format`, `review_only: true`) can be read but not exported.
          */
         get: {
             parameters: {
@@ -2583,6 +2584,15 @@ export interface paths {
                 };
                 403: components["responses"]["Error"];
                 404: components["responses"]["Error"];
+                /** @description `conflict`: the revision is review-only (approved before revisions carried their verification basis); approve the plan again */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
             };
         };
         put?: never;
@@ -2888,9 +2898,11 @@ export interface paths {
         put?: never;
         /**
          * Record human decisions as one batch
-         * @description Validated as a whole before anything is written. `accept` records the verdict as shown, `correct` changes the kind and/or the theme
-         *     (what is not given is kept). `apply_to` gives the verdict of the card `apply_to_similar_of` to folders that appear in its similar list.
-         *     Needs `decide` on each folder.
+         * @description Atomic and serialized: the whole batch is validated and recorded in one transaction, after locking its folders in a fixed order, so a refused
+         *     or failed request records nothing (there is no partial batch to recover) and overlapping submissions of a card never record twice.
+         *     `accept` records the verdict the person reviewed (`expected_decision_id`); `correct` changes the kind and/or the theme (what is not given is
+         *     kept from the reviewed verdict, which then needs `expected_decision_id` too). `apply_to` gives the verdict of the card `apply_to_similar_of`
+         *     to folders that appear in its similar list. Needs `decide` on each folder.
          */
         post: {
             parameters: {
@@ -2916,7 +2928,15 @@ export interface paths {
                 };
                 403: components["responses"]["Error"];
                 404: components["responses"]["Error"];
-                409: components["responses"]["Error"];
+                /** @description `stale_card` (details `folder_id`, `recorded: 0`): the verdict shown is no longer the one in force, reload the card; or `nothing_to_validate`: no verdict, an unusable one, or already a human decision */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 422: components["responses"]["Error"];
             };
         };
@@ -4142,6 +4162,8 @@ export interface components {
             note?: string;
         };
         RevisionItem: {
+            /** @description Approved before revisions carried their verification basis; not exportable */
+            review_only: boolean;
             rev: number;
             sha256: string;
             approved_by: string;
@@ -4159,15 +4181,15 @@ export interface components {
             plan: string;
             rev: number;
             scope: {
+                /** @description 2 when every operation carries its `basis` in the hashed payload; absent on older revisions */
+                format?: number;
                 path: string;
                 side: string;
                 sources: string[];
                 taxonomy: string;
             };
             layout: string;
-            ops: {
-                [key: string]: unknown;
-            }[];
+            ops: components["schemas"]["RevisionOp"][];
             sha256: string;
             signature: string | null;
             note: string;
@@ -4175,6 +4197,57 @@ export interface components {
             /** Format: date-time */
             approved_at: string;
             partial?: boolean;
+            /** @description Approved before revisions carried their verification basis; not exportable */
+            review_only?: boolean;
+        };
+        RevisionOp: {
+            /** Format: int64 */
+            id: number;
+            seq: number;
+            kind: string;
+            node_type: string;
+            source_id: number;
+            source: string;
+            src_path: string;
+            dst_source?: string;
+            dst_path?: string;
+            proposed_dst_path?: string;
+            blake3?: string;
+            /** Format: int64 */
+            impact_bytes: number;
+            impact_files: number;
+            depends_on: number[];
+            rationale: {
+                [key: string]: unknown;
+            };
+            warnings: {
+                [key: string]: unknown;
+            }[];
+            note?: string;
+            basis?: components["schemas"]["RevisionBasis"];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description What the operation was proposed and approved for; an executor verifies it against the live folder before acting. */
+        RevisionBasis: {
+            folder_sig: string;
+            /** Format: int64 */
+            file_count: number;
+            /** Format: int64 */
+            total_size: number;
+            /** Format: int64 */
+            max_mtime: number | null;
+            /** Format: int64 */
+            decision_id: number;
+            decision_source: string;
+            confidence: number;
+            project_role?: string;
+            layout: string;
+            taxonomy: string;
+            rule: string;
+            target: string;
+            blake3?: string;
+            kept?: string[];
         };
         ApproveResult: {
             revision: components["schemas"]["Revision"];
@@ -4272,6 +4345,11 @@ export interface components {
             dependency_bytes: number;
             dependency_dirs: number;
             verdict: {
+                /**
+                 * Format: int64
+                 * @description The decision this card shows; send it back as `expected_decision_id` to accept or to correct part of it
+                 */
+                decision_id: number;
                 kind: string;
                 theme: string;
                 confidence: number;
@@ -4344,6 +4422,11 @@ export interface components {
             actions: {
                 /** Format: int64 */
                 folder_id: number;
+                /**
+                 * Format: int64
+                 * @description `verdict.decision_id` of the card as shown. Required for `accept` and for a `correct` that omits the kind or the theme (it keeps the shown verdict's value); the request is refused with `stale_card` when it is no longer the decision in force
+                 */
+                expected_decision_id?: number;
                 /** @enum {string} */
                 action: "accept" | "correct";
                 /** @enum {string} */
