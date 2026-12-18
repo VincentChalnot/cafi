@@ -3,23 +3,19 @@ package duplicates
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/zeebo/blake3"
 
-	"github.com/VincentChalnot/cafi/internal/paths"
 	"github.com/VincentChalnot/cafi/internal/phash"
+	"github.com/VincentChalnot/cafi/internal/staging"
 )
 
 // Origins of a hash, as stored in blob_phash.origin.
@@ -104,13 +100,18 @@ SELECT s.code, s.path, fp.folder, fp.filename
 	if err := rows.Err(); err != nil {
 		return nil, "", err
 	}
+	if b.Size > phash.MaxBytes {
+		return nil, "", ErrNotAvailable
+	}
 	changed := false
+	var data bytes.Buffer
 	for _, x := range locs {
-		data, err := readVerified(filepath.Join(x.root, filepath.FromSlash(paths.JoinPath(x.folder, x.name))), b)
+		data.Reset()
+		err := staging.CopyLocal(ctx, &data, x.root, x.folder, x.name, b.Size, strings.ToLower(b.Blake3))
 		switch {
 		case err == nil:
-			return io.NopCloser(bytes.NewReader(data)), OriginServer, nil
-		case errors.Is(err, ErrChanged):
+			return io.NopCloser(&data), OriginServer, nil
+		case errors.Is(err, staging.ErrChanged):
 			changed = true
 		}
 	}
@@ -118,24 +119,6 @@ SELECT s.code, s.path, fp.folder, fp.filename
 		return nil, "", ErrChanged
 	}
 	return nil, "", ErrNotAvailable
-}
-
-// readVerified reads a file fully and checks it is the blob.
-func readVerified(path string, b Blob) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, ErrNotAvailable
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, phash.MaxBytes+1))
-	if err != nil {
-		return nil, ErrNotAvailable
-	}
-	sum := blake3.Sum256(data)
-	if hex.EncodeToString(sum[:]) != strings.ToLower(b.Blake3) {
-		return nil, ErrChanged
-	}
-	return data, nil
 }
 
 // ImmichPreviews fetches the preview rendition of the Immich asset a blob was

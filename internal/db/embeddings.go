@@ -151,31 +151,54 @@ func supersedeCond(supersede map[string][]string, a *sqlArgs, alias string) stri
 		a.add(by), a.add(over), alias, alias)
 }
 
-// EnqueueEmbeddings queues the blobs that have extracted content but no vectors
-// of the model, and puts back to pending those queued for another model (a model
-// change re-embeds the corpus from blob_content: no client, no original). limit
-// bounds the number queued (0 = all). It returns the number of rows queued.
-func (d *DB) EnqueueEmbeddings(ctx context.Context, modelID, limit int) (int64, error) {
-	lim := "ALL"
+// embedCandidates is the single selection of work for a model: the blobs that
+// have extracted content and are either not queued or queued for another model
+// (a model change re-embeds the corpus from blob_content: no client, no
+// original). It is bounded once, whatever the mix of new and old-model rows.
+const embedCandidates = `
+	SELECT b.id FROM blobs b LEFT JOIN embed_queue q ON q.blob_id = b.id
+	 WHERE EXISTS (SELECT 1 FROM blob_content c WHERE c.blob_id = b.id)
+	   AND (q.blob_id IS NULL OR q.model_id <> $1)
+	 ORDER BY b.id LIMIT $2`
+
+// limitArg maps "0 = all" to a bound Postgres accepts.
+func limitArg(limit int) *int {
 	if limit > 0 {
-		lim = strconv.Itoa(limit)
+		return &limit
 	}
+	return nil
+}
+
+// EnqueueEmbeddings queues the blobs that have extracted content but are not
+// queued for the model, replacing the rows of another model. limit bounds the
+// total number queued (0 = all). It returns the number of rows queued.
+func (d *DB) EnqueueEmbeddings(ctx context.Context, modelID, limit int) (int64, error) {
 	tag, err := d.Pool.Exec(ctx, `
 		INSERT INTO embed_queue (blob_id, model_id)
-		SELECT b.id, $1 FROM blobs b
-		 WHERE EXISTS (SELECT 1 FROM blob_content c WHERE c.blob_id = b.id)
-		   AND NOT EXISTS (SELECT 1 FROM embed_queue q WHERE q.blob_id = b.id)
-		 ORDER BY b.id LIMIT `+lim+`
-		ON CONFLICT (blob_id) DO NOTHING`, modelID)
-	if err != nil {
-		return 0, err
+		SELECT id, $1 FROM (`+embedCandidates+`) cand
+		ON CONFLICT (blob_id) DO UPDATE SET model_id = EXCLUDED.model_id, status = 'pending', attempts = 0,
+		       available_after = now(), locked_by = NULL, claim_id = NULL, locked_at = NULL, last_error = NULL, updated_at = now()
+		 WHERE embed_queue.model_id <> EXCLUDED.model_id`, modelID, limitArg(limit))
+	return tag.RowsAffected(), err
+}
+
+// CountEmbeddingCandidates is what EnqueueEmbeddings would queue, without
+// changing anything. modelID 0 stands for a model that is not recorded yet.
+func (d *DB) CountEmbeddingCandidates(ctx context.Context, modelID, limit int) (n int64, err error) {
+	err = d.Pool.QueryRow(ctx, `SELECT count(*) FROM (`+embedCandidates+`) cand`, modelID, limitArg(limit)).Scan(&n)
+	return n, err
+}
+
+// FindModel returns a recorded model by code without activating or creating
+// anything, or nil.
+func (d *DB) FindModel(ctx context.Context, code string) (*EmbedModel, error) {
+	var m EmbedModel
+	err := d.Pool.QueryRow(ctx, `SELECT id, code, dimension, normalized, active FROM embedding_models WHERE code = $1`, code).
+		Scan(&m.ID, &m.Code, &m.Dimension, &m.Normalized, &m.Active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	n := tag.RowsAffected()
-	tag, err = d.Pool.Exec(ctx, `
-		UPDATE embed_queue SET model_id = $1, status = 'pending', attempts = 0, available_after = now(),
-		       locked_by = NULL, locked_at = NULL, last_error = NULL, updated_at = now()
-		 WHERE blob_id IN (SELECT blob_id FROM embed_queue WHERE model_id <> $1 ORDER BY blob_id LIMIT `+lim+`)`, modelID)
-	return n + tag.RowsAffected(), err
+	return &m, err
 }
 
 // RetryFailedEmbeddings puts the failed rows of the model back to pending.
@@ -186,28 +209,49 @@ func (d *DB) RetryFailedEmbeddings(ctx context.Context, modelID int) (int64, err
 	return tag.RowsAffected(), err
 }
 
+// EmbedClaim is one leased embed_queue row. ClaimID is unique to this lease:
+// an instance identifier names a process, not an attempt, so every write of a
+// worker is conditional on it.
+type EmbedClaim struct {
+	BlobID  int
+	ClaimID string
+}
+
+// ErrLostEmbedClaim means the row was re-queued, reclaimed or failed since the
+// worker leased it: whatever it computed is stale and must not be stored.
+var ErrLostEmbedClaim = errors.New("embedding worker no longer owns this claim")
+
 // ClaimEmbedBatch leases up to n pending blobs of the model.
-func (d *DB) ClaimEmbedBatch(ctx context.Context, instance string, modelID, n int) ([]int, error) {
+func (d *DB) ClaimEmbedBatch(ctx context.Context, instance string, modelID, n int) ([]EmbedClaim, error) {
 	rows, err := d.Pool.Query(ctx, `
-		UPDATE embed_queue SET status = 'processing', locked_by = $1, locked_at = now(), updated_at = now()
+		UPDATE embed_queue SET status = 'processing', locked_by = $1, claim_id = gen_random_uuid()::text, locked_at = now(), updated_at = now()
 		 WHERE blob_id IN (SELECT blob_id FROM embed_queue
 		                    WHERE status = 'pending' AND model_id = $2 AND available_after <= now()
 		                    ORDER BY created_at, blob_id
 		                      FOR UPDATE SKIP LOCKED LIMIT $3)
-		RETURNING blob_id`, instance, modelID, n)
+		RETURNING blob_id, claim_id`, instance, modelID, n)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var ids []int
+	var claims []EmbedClaim
 	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
+		var c EmbedClaim
+		if err := rows.Scan(&c.BlobID, &c.ClaimID); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		claims = append(claims, c)
 	}
-	return ids, rows.Err()
+	return claims, rows.Err()
+}
+
+// EmbedBlobIDs lists the blobs of the claims.
+func EmbedBlobIDs(claims []EmbedClaim) []int {
+	ids := make([]int, len(claims))
+	for i, c := range claims {
+		ids[i] = c.BlobID
+	}
+	return ids
 }
 
 // ContentBlock is a stored block of text to embed.
@@ -252,17 +296,30 @@ type ChunkVector struct {
 }
 
 // StoreEmbeddings replaces the vectors of a blob for the model and marks its
-// queue row done, in one transaction. Vectors of blocks that no longer exist
-// went with them (ON DELETE CASCADE).
-func (d *DB) StoreEmbeddings(ctx context.Context, blobID, modelID int, chunks []ChunkVector) error {
+// queue row done, in one transaction. The row is locked and verified to still
+// belong to the claim before any vector changes: a worker whose row was
+// re-queued (new text arrived) or reclaimed gets ErrLostEmbedClaim and stores
+// nothing. Vectors of blocks that no longer exist went with them (ON DELETE
+// CASCADE).
+func (d *DB) StoreEmbeddings(ctx context.Context, c EmbedClaim, modelID int, chunks []ChunkVector) error {
 	tx, err := d.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var owned bool
+	err = tx.QueryRow(ctx, `
+		SELECT true FROM embed_queue WHERE blob_id = $1 AND claim_id = $2 AND model_id = $3 AND status = 'processing' FOR UPDATE`,
+		c.BlobID, c.ClaimID, modelID).Scan(&owned)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLostEmbedClaim
+	}
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM blob_embeddings e USING blob_content c
-		 WHERE e.content_id = c.id AND c.blob_id = $1 AND e.model_id = $2`, blobID, modelID); err != nil {
+		 WHERE e.content_id = c.id AND c.blob_id = $1 AND e.model_id = $2`, c.BlobID, modelID); err != nil {
 		return err
 	}
 	const page = 500
@@ -281,48 +338,68 @@ func (d *DB) StoreEmbeddings(ctx context.Context, blobID, modelID int, chunks []
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE embed_queue SET status = 'done', locked_by = NULL, locked_at = NULL, last_error = NULL, updated_at = now()
-		 WHERE blob_id = $1 AND model_id = $2 AND status = 'processing'`, blobID, modelID); err != nil { // a re-queue meanwhile stays pending
+		UPDATE embed_queue SET status = 'done', locked_by = NULL, claim_id = NULL, locked_at = NULL, last_error = NULL, updated_at = now()
+		 WHERE blob_id = $1 AND claim_id = $2`, c.BlobID, c.ClaimID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-// ReleaseEmbed gives a row back to pending untouched (an interrupted worker, an
-// endpoint that is not there): no attempt is counted, and it is not claimed
-// again before delay.
-func (d *DB) ReleaseEmbed(ctx context.Context, blobIDs []int, delay time.Duration) error {
-	_, err := d.Pool.Exec(ctx, `
-		UPDATE embed_queue SET status = 'pending', locked_by = NULL, locked_at = NULL, updated_at = now(),
-		       available_after = now() + make_interval(secs => $2)
-		 WHERE blob_id = ANY($1) AND status = 'processing'`, blobIDs, delay.Seconds())
+// settleEmbed applies one update to the rows still owned by the claims.
+func (d *DB) settleEmbed(ctx context.Context, claims []EmbedClaim, set string, args ...any) (int64, error) {
+	if len(claims) == 0 {
+		return 0, nil
+	}
+	ids, keys := make([]int, len(claims)), make([]string, len(claims))
+	for i, c := range claims {
+		ids[i], keys[i] = c.BlobID, c.ClaimID
+	}
+	n := len(args)
+	tag, err := d.Pool.Exec(ctx, fmt.Sprintf(`
+		UPDATE embed_queue q SET %s, locked_by = NULL, claim_id = NULL, locked_at = NULL, updated_at = now()
+		  FROM unnest($%d::int[], $%d::text[]) AS c(blob_id, claim_id)
+		 WHERE q.blob_id = c.blob_id AND q.claim_id = c.claim_id AND q.status = 'processing'`, set, n+1, n+2),
+		append(args, ids, keys)...)
+	return tag.RowsAffected(), err
+}
+
+// ReleaseEmbed gives rows back to pending untouched (an interrupted worker, an
+// endpoint that is not there): no attempt is counted, and they are not claimed
+// again before delay. Rows no longer owned by the claims are left alone.
+func (d *DB) ReleaseEmbed(ctx context.Context, claims []EmbedClaim, delay time.Duration) error {
+	_, err := d.settleEmbed(ctx, claims, `status = 'pending', available_after = now() + make_interval(secs => $1)`, delay.Seconds())
 	return err
 }
 
 // FailEmbed records a failure of one blob: retried after delay while attempts
-// remain, then failed.
-func (d *DB) FailEmbed(ctx context.Context, blobID int, delay time.Duration, maxAttempts int, msg string) (failed bool, err error) {
+// remain, then failed. A claim that was lost returns ErrLostEmbedClaim.
+func (d *DB) FailEmbed(ctx context.Context, c EmbedClaim, delay time.Duration, maxAttempts int, msg string) (failed bool, err error) {
 	var status string
 	err = d.Pool.QueryRow(ctx, `
-		UPDATE embed_queue SET attempts = attempts + 1, last_error = $3, locked_by = NULL, locked_at = NULL, updated_at = now(),
+		UPDATE embed_queue SET attempts = attempts + 1, last_error = $3, locked_by = NULL, claim_id = NULL, locked_at = NULL, updated_at = now(),
 		       available_after = now() + make_interval(secs => $2),
 		       status = CASE WHEN attempts + 1 >= $4 THEN 'failed' ELSE 'pending' END
-		 WHERE blob_id = $1 RETURNING status`, blobID, delay.Seconds(), strings.ToValidUTF8(msg, ""), maxAttempts).Scan(&status)
+		 WHERE blob_id = $1 AND claim_id = $5 AND status = 'processing' RETURNING status`,
+		c.BlobID, delay.Seconds(), strings.ToValidUTF8(msg, ""), maxAttempts, c.ClaimID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrLostEmbedClaim
+	}
 	return status == EmbedFailed, err
 }
 
 // HardFailEmbed fails a blob at once (an input the model will never accept).
-func (d *DB) HardFailEmbed(ctx context.Context, blobID int, msg string) error {
-	_, err := d.Pool.Exec(ctx, `
-		UPDATE embed_queue SET status = 'failed', last_error = $2, locked_by = NULL, locked_at = NULL, updated_at = now()
-		 WHERE blob_id = $1`, blobID, strings.ToValidUTF8(msg, ""))
+func (d *DB) HardFailEmbed(ctx context.Context, c EmbedClaim, msg string) error {
+	n, err := d.settleEmbed(ctx, []EmbedClaim{c}, `status = 'failed', last_error = $1`, strings.ToValidUTF8(msg, ""))
+	if err == nil && n != 1 {
+		return ErrLostEmbedClaim
+	}
 	return err
 }
 
 // ReclaimStaleEmbeds puts back to pending the rows whose lease expired.
 func (d *DB) ReclaimStaleEmbeds(ctx context.Context, lease time.Duration) (int64, error) {
 	tag, err := d.Pool.Exec(ctx, `
-		UPDATE embed_queue SET status = 'pending', locked_by = NULL, locked_at = NULL, updated_at = now()
+		UPDATE embed_queue SET status = 'pending', locked_by = NULL, claim_id = NULL, locked_at = NULL, updated_at = now()
 		 WHERE status = 'processing' AND locked_at < now() - make_interval(secs => $1)`, lease.Seconds())
 	return tag.RowsAffected(), err
 }
@@ -331,7 +408,7 @@ func (d *DB) ReclaimStaleEmbeds(ctx context.Context, lease time.Duration) (int64
 // process starts over (one server per database).
 func (d *DB) ResetEmbedInFlight(ctx context.Context) (int64, error) {
 	tag, err := d.Pool.Exec(ctx, `
-		UPDATE embed_queue SET status = 'pending', locked_by = NULL, locked_at = NULL, updated_at = now()
+		UPDATE embed_queue SET status = 'pending', locked_by = NULL, claim_id = NULL, locked_at = NULL, updated_at = now()
 		 WHERE status = 'processing'`)
 	return tag.RowsAffected(), err
 }

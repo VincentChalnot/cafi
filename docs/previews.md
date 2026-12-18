@@ -18,10 +18,13 @@ name**: only the pixels are kept. The type is decided from the bytes, not from t
 HTML, an encrypted PDF, HEIC (no decoder) and anything off the list are `unsupported`. A decompression bomb (more
 than `max_pixels`, 100 MP) or an input over the limit (512 MB, PDFs 200 MB, videos 8 GB) is `413`.
 
-PDF and video tools run in the same sandbox as the content processors (no network, a private directory,
-rlimits, a watchdog). They are the ones of the extraction toolchain: a server without them answers
-`unsupported` for those kinds. The server never reads a file whose BLAKE3 differs from the index: a file changed
-since the scan is `changed`.
+PDF and video tools run in the same sandbox as the content processors (a private directory, rlimits, a
+watchdog; **no network isolation of its own**: denied egress is a deployment prerequisite, see
+[processors.md](processors.md#sandbox-and-deployment)). They are the ones of the extraction toolchain: a server
+without them answers `unsupported` for those kinds. A file of a local source is first copied to a private
+snapshot whose BLAKE3 is checked, and that snapshot is the only thing sniffed, decoded and rendered: a file
+changed since the scan is `changed`, and replacing or swapping the path afterwards changes nothing
+([processing-integrity.md](processing-integrity.md), D203).
 
 ## Files of a remote source
 

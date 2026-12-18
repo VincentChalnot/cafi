@@ -40,10 +40,7 @@ func TestPreviewOnlyRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := d.MarkDone(ctx, done); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Pool.Exec(ctx, `UPDATE index_queue SET status = 'processing' WHERE blob_id = $1`, busy); err != nil {
+	if _, err := d.Pool.Exec(ctx, `UPDATE index_queue SET status = CASE WHEN blob_id=$1 THEN 'processing' ELSE 'done' END`, busy); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.EnqueueBlob(ctx, text, 10, QueueDone, "", false); err != nil {
@@ -64,13 +61,28 @@ func TestPreviewOnlyRows(t *testing.T) {
 		t.Errorf("a blob with no row gets one: %s %v", st, only)
 	}
 	// Retrying keeps the flag; finishing clears it, so the next ordinary reindex runs the processors.
-	if _, err := d.Retry(ctx, done, 0, 5, "x"); err != nil {
+	claim, err := d.ClaimPull(ctx, "worker", []int{src}, ContentPolicy{}, 1<<30)
+	if err != nil || claim == nil || claim.BlobID != done {
+		t.Fatalf("claim: %+v %v", claim, err)
+	}
+	if _, err := d.Retry(ctx, claim, 0, 5, "x"); err != nil {
 		t.Fatal(err)
 	}
 	if _, only := state(done); !only {
 		t.Error("a retry lost the flag")
 	}
-	if err := d.MarkDone(ctx, done); err != nil {
+	claim, err = d.ClaimPull(ctx, "worker", []int{src}, ContentPolicy{}, 1<<30)
+	if err != nil || claim == nil || claim.BlobID != done {
+		t.Fatalf("claim: %+v %v", claim, err)
+	}
+	if err := d.MarkStaged(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	claim, err = d.ClaimStaged(ctx, "worker")
+	if err != nil || claim == nil || claim.BlobID != done {
+		t.Fatalf("claim: %+v %v", claim, err)
+	}
+	if err := d.MarkDone(ctx, claim); err != nil {
 		t.Fatal(err)
 	}
 	if st, only := state(done); st != QueueDone || only {

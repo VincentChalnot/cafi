@@ -341,9 +341,10 @@ Direct bearer access works too (CLI, tests).
 - **Bounds**: output max 1024 px and 512 KB (re-encoded at lower quality above), input limits above, a decode
   pixel budget (`max_pixels`, default 100 MP, against decompression bombs), CPU time 20 s, memory via the sandbox
   `RLIMIT_AS`, one generation per blob/kind at a time (singleflight), a global concurrency (default 2).
-- **Where it runs**: the same `Runner` and sandbox as the content processors (no network, tmpfs, resource
-  limits, no access to anything but the staged/verified bytes). Bytes come from a `local` source file **verified
-  against the BLAKE3** (like the duplicates provider: a file changed since the scan is `changed`, never previewed
+- **Where it runs**: the same `Runner` and sandbox as the content processors (private directory, resource
+  limits; the network is denied by the deployment, not by the sandbox: `docs/processors.md`). Bytes come from a
+  `local` source file copied to a private snapshot **verified against the BLAKE3** and the only thing read afterwards
+  (like the duplicates provider: a file changed since the scan is `changed`, never previewed
   as the blob it used to be) or from the staging store; for photos from Immich, nothing is read from the NAS.
 - **Cache**: a derived-artifact store keyed `(blake3, kind, generator_version)` on disk with an LRU bound
   (`previews.cache_size`, default 2 GB) and negative caching of failures. Safe to delete at any time.

@@ -197,7 +197,7 @@ stall_timeout = "400ms"
 `
 
 func (r *remoteEnv) stagedFiles() []string {
-	es, _ := os.ReadDir(r.stageDir)
+	es, _ := os.ReadDir(r.staging.Dir())
 	var out []string
 	for _, e := range es {
 		out = append(out, e.Name())
@@ -224,12 +224,16 @@ func TestRemoteBlobsArePulledVerifiedExtractedAndPurged(t *testing.T) {
 	if q.GetSourceCode() != "nas" || q.GetPathHint() != "Documents/a.txt" || q.GetSize() != uint64(len("Facture EDF de mars, 84 euros.\n")) || q.GetChunkSize() != 512<<10 || q.GetRequestId() == "" {
 		t.Errorf("request: %v", q)
 	}
-	// Verified and staged: the bytes wait for the workers under their hash.
+	// Verified bytes wait under the specific transfer's unique key.
 	for blob, hash := range map[int]string{a: ha, b: hb} {
 		if row := r.row(blob); row.Status != db.QueueStaged {
 			t.Errorf("blob %d: %+v", blob, row)
 		}
-		if p, ok := r.staging.Path(hash); !ok {
+		var key string
+		if err := r.d.Pool.QueryRow(context.Background(), `SELECT claim_id FROM index_queue WHERE blob_id=$1`, blob).Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := r.staging.Path(key); !ok {
 			t.Errorf("blob %d not staged", blob)
 		} else if data, _ := os.ReadFile(p); sum(data) != hash {
 			t.Errorf("staged bytes of blob %d do not hash to %s", blob, hash)
@@ -475,10 +479,12 @@ func TestFullStagingAreaHoldsTheSessionBack(t *testing.T) {
 	cfg := strings.Replace(remoteConfig, "[pull]\nconcurrency = 2", "[pull]\nconcurrency = 1\nmax_duration = \"1500ms\"", 1)
 	r := newRemoteEnv(t, cfg)
 	// The staging area fits one 20-byte blob.
+	_ = r.staging.Close()
 	small, err := stagingWithCap(r.stageDir, 25)
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.staging = small
 	r.svc.opts.Staging = small
 	a, _ := r.remoteFile("D", "a.txt", strings.Repeat("a", 19)+"\n")
 	b, _ := r.remoteFile("D", "b.txt", strings.Repeat("b", 19)+"\n")
@@ -497,10 +503,12 @@ func TestFullStagingAreaHoldsTheSessionBack(t *testing.T) {
 
 func TestBlobLargerThanTheStagingAreaIsSkippedNotAwaited(t *testing.T) {
 	r := newRemoteEnv(t, remoteConfig)
+	_ = r.staging.Close()
 	small, err := stagingWithCap(r.stageDir, 25)
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.staging = small
 	r.svc.opts.Staging = small
 	huge, _ := r.remoteFile("D", "huge.txt", strings.Repeat("h", 100)+"\n")
 	if err := r.drain(r.session()); err != nil {
@@ -532,7 +540,7 @@ func TestRestartAfterACrashLeavesNothingBehind(t *testing.T) {
 	if _, err := r.d.Pool.Exec(ctx, `UPDATE index_queue SET status = 'processing', locked_by = 'dead-1', locked_at = now() WHERE blob_id = $1`, proc); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(r.stageDir+"/pull-9.part", []byte("half"), 0o600); err != nil {
+	if err := os.WriteFile(r.staging.Dir()+"/pull-9.part", []byte("half"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.stagedFiles()) < 2 {
@@ -540,10 +548,12 @@ func TestRestartAfterACrashLeavesNothingBehind(t *testing.T) {
 	}
 
 	// Restart: the staging directory is emptied when it is opened, then the queue reset.
+	_ = r.staging.Close()
 	reopened, err := stagingWithCap(r.stageDir, 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.staging = reopened
 	if left := r.stagedFiles(); len(left) != 0 || reopened.Used() != 0 {
 		t.Errorf("staging after a restart: %v", left)
 	}

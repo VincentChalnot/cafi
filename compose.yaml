@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: cafi
       POSTGRES_DB: cafi
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:

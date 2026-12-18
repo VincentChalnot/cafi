@@ -86,15 +86,29 @@ fresh `{output_dir}` whose size is capped, stdout capped, `RLIMIT_AS`/`CPU`
 input read through a link. The limits are applied by the server binary
 re-executed as a helper (`cafi-server __sandbox …`), Linux only.
 
+**What the sandbox is not.** It limits time, memory, file size and descriptors and gives each run a private
+directory. It does **not** isolate the network, the filesystem namespace or the user: a processor still
+has whatever the container gives the server process. Those three are deployment prerequisites, checked by
+the operator, not by Cafi.
+
 Deployment requirements (processors parse untrusted files with parsers that have
 a history of memory bugs):
 
-- run the server as an **unprivileged user**;
+- run the server as an **unprivileged user**. The `cafi-server` image does it itself: `USER 10001:10001`
+  with `HOME=/home/cafi` and `/var/lib/cafi` owned by that numeric id, and **no named account**, so an image
+  built on it may create its own (the reference toolchain image keeps the numeric user). A directory mounted
+  writable (`CAFI_STAGING_DIR`) must be owned by `10001:10001` (or run with `--user` of the volume's
+  owner) and not writable by others: the server refuses it otherwise. A downstream image that needs `apt` switches to `USER root` and back to the numeric id;
 - give its container **no network egress** (a namespace without a route), Go
-  cannot drop the network of a child;
+  cannot drop the network of a child. Verify it from inside the container (a connection attempt must fail),
+  the image cannot guarantee it;
 - mount the sources **read-only**; the staging directory is the only place the
   server writes bytes of user files (`CAFI_STAGING_DIR`, capped by
-  `CAFI_STAGING_MAX_BYTES`, emptied at startup).
+  `CAFI_STAGING_MAX_BYTES`). It must be a dedicated, absolute directory owned exclusively by one server
+  process (a lock), never shared between instances; the server's own leftovers are removed at startup. Files of local sources are read through private
+  snapshots inside it, bounded by the same cap (D203);
+- keep the development database (`compose.yaml`, published credentials `cafi`/`cafi`) on loopback
+  (`127.0.0.1:5434`); publish it elsewhere only on purpose, with other credentials.
 
 ## Commands
 

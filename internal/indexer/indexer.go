@@ -28,6 +28,8 @@ type Options struct {
 	DB      *db.DB
 	Config  *processors.Config
 	Staging staging.Store
+	// LocalOnly keeps the offline administrative worker away from remote transfers.
+	LocalOnly bool
 	// Previews, when set, makes the previews of every pulled blob of a type they are made of, while its bytes are in
 	// staging (spec 10 §G): the server never mounts a remote source, so this is the only time it can.
 	Previews PreviewMaker
@@ -173,6 +175,9 @@ func (s *Service) Start(ctx context.Context) error {
 
 // Wait blocks until the workers have stopped (after the context is cancelled).
 func (s *Service) Wait() { s.wg.Wait() }
+
+// Close releases the store after workers and pulls have stopped.
+func (s *Service) Close() error { return s.opts.Staging.Close() }
 
 // reportStale logs how many blobs hold results of an older processor
 // configuration. Running them again is explicit: `cafi-server reindex`.
@@ -332,11 +337,13 @@ func (s *Service) backfillPreviews(ctx context.Context, mimes []string) {
 
 // next claims staged bytes first (they hold disk), then a local blob.
 func (s *Service) next(ctx context.Context) (*db.Claim, bool, error) {
-	c, err := s.opts.DB.ClaimStaged(ctx, s.instance)
-	if err != nil || c != nil {
-		return c, true, err
+	if !s.opts.LocalOnly {
+		c, err := s.opts.DB.ClaimStaged(ctx, s.instance)
+		if err != nil || c != nil {
+			return c, true, err
+		}
 	}
-	c, err = s.opts.DB.ClaimLocal(ctx, s.instance, s.policy)
+	c, err := s.opts.DB.ClaimLocal(ctx, s.instance, s.policy)
 	return c, false, err
 }
 

@@ -99,8 +99,8 @@ func TestLocalSourceIsExtractedWithNoClient(t *testing.T) {
 	if got := e.content(code)[0]; strings.Contains(got, "more") {
 		t.Errorf("code header: %q", got)
 	}
-	// Nothing was copied: no staging, no leftovers.
-	if es, _ := os.ReadDir(e.stageDir); len(es) != 0 {
+	// No snapshots remain after processing.
+	if es, _ := os.ReadDir(e.staging.Dir()); len(es) != 0 {
 		t.Errorf("staging not empty: %v", es)
 	}
 	// A second run finds nothing to do.
@@ -180,6 +180,37 @@ func TestChangedFileIsNeverIndexedUnderTheWrongHash(t *testing.T) {
 	}
 }
 
+// Two copies of one blob; one is replaced by other bytes of the same length
+// and the same second-resolution mtime. The scan could not tell: nothing
+// computed from the replacement may be stored under the original hash.
+func TestAReplacementWithTheSameSizeAndMtimeNeverReachesTheSharedBlob(t *testing.T) {
+	e := newEnv(t, basicConfig)
+	first := e.write("Notes/a.txt", "original content\n")
+	second := e.write("Copies/a.txt", "original content\n")
+	blob := e.index(first)
+	if other := e.index(second); other != blob {
+		t.Fatalf("copies are two blobs: %d %d", blob, other)
+	}
+	// Only the first copy is replaced.
+	p := filepath.Join(e.root, first)
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("REPLACED content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	for _, block := range e.content(blob) {
+		if strings.Contains(block, "REPLACED") {
+			t.Fatalf("the replacement was published under the original blob: %q", block)
+		}
+	}
+}
+
 func TestSymlinkOutOfTheSourceIsRefused(t *testing.T) {
 	e := newEnv(t, basicConfig)
 	secret := filepath.Join(t.TempDir(), "secret.txt")
@@ -201,14 +232,14 @@ func TestSymlinkOutOfTheSourceIsRefused(t *testing.T) {
 	if got := e.content(blob); len(got) != 0 {
 		t.Errorf("read through the symlink: %q", got)
 	}
-	// A symlink inside the source is fine.
+	// The same no-link rule applies inside the source.
 	e.write("Notes/real.txt", "inside\n")
 	if err := os.Symlink("real.txt", filepath.Join(e.root, "Notes", "inside.txt")); err != nil {
 		t.Fatal(err)
 	}
 	ok := e.index("Notes/inside.txt")
 	e.run()
-	if got := e.content(ok); len(got) != 1 {
+	if got := e.content(ok); len(got) != 0 || e.row(ok).Status != db.QueueFailed {
 		t.Errorf("inner symlink: %q %+v", got, e.row(ok))
 	}
 }

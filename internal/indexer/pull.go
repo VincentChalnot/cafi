@@ -187,24 +187,24 @@ func (d *drain) fill(ctx context.Context) error {
 		}
 		if d.started > 0 && d.bytes+c.Size > int64(cfg.MaxBytes) {
 			s.log.Info("pull budget: byte count reached", "transfers", d.started, "bytes", d.bytes)
-			_ = s.opts.DB.Release(ctx, c.BlobID)
+			_ = s.opts.DB.Release(ctx, c)
 			d.exhausted = true
 			return nil
 		}
 		d.seq++
 		req := "pull-" + strconv.Itoa(d.seq)
-		up, err := s.opts.Staging.TryBegin(req, c.Size)
+		up, err := s.opts.Staging.TryBegin(c.ClaimID, c.Size)
 		switch {
 		case errors.Is(err, staging.ErrFull):
 			// Wait for the workers to free space.
-			_ = s.opts.DB.Release(ctx, c.BlobID)
+			_ = s.opts.DB.Release(ctx, c)
 			return nil
 		case errors.Is(err, staging.ErrTooLarge):
 			s.log.Warn("blob larger than the staging area: skipped", "blob", c.BlobID, "size", c.Size)
-			_ = s.opts.DB.MarkSkipped(ctx, c.BlobID, "too_large")
+			_ = s.opts.DB.MarkSkipped(ctx, c, "too_large")
 			continue
 		case err != nil:
-			_ = s.opts.DB.Release(ctx, c.BlobID)
+			_ = s.opts.DB.Release(ctx, c)
 			return fmt.Errorf("staging: %w", err)
 		}
 		tr := &transfer{req: req, claim: c, up: up, last: time.Now()}
@@ -214,7 +214,7 @@ func (d *drain) fill(ctx context.Context) error {
 		}}})
 		if err != nil {
 			up.Abort()
-			_ = s.opts.DB.AwaitSource(context.WithoutCancel(ctx), c.BlobID, "the session ended while asking for the file")
+			_ = s.opts.DB.AwaitSource(context.WithoutCancel(ctx), c, "the session ended while asking for the file")
 			return err
 		}
 		d.active[req] = tr
@@ -271,8 +271,8 @@ func (d *drain) complete(ctx context.Context, tr *transfer, e *cafiv1.BlobEnd) e
 	if err := tr.up.Commit(c.Blake3); err != nil {
 		return d.record(ctx, c, db.StepVerify, err, failedRetry)
 	}
-	if err := s.opts.DB.MarkStaged(context.WithoutCancel(ctx), c.BlobID); err != nil {
-		s.opts.Staging.Discard(c.Blake3)
+	if err := s.opts.DB.MarkStaged(context.WithoutCancel(ctx), c); err != nil {
+		s.opts.Staging.Discard(c.ClaimID)
 		return fmt.Errorf("recording a staged blob: %w", err)
 	}
 	s.Wake()
@@ -291,9 +291,9 @@ func (d *drain) clientError(ctx context.Context, tr *transfer, e *cafiv1.BlobErr
 		if e.GetCode() == cafiv1.PullErrorCode_PULL_ERROR_BUSY && d.conc > 1 {
 			d.conc-- // the client cannot take that many: ask for fewer
 		}
-		return db_.Release(bg, c.BlobID)
+		return db_.Release(bg, c)
 	case cafiv1.PullErrorCode_PULL_ERROR_TOO_LARGE:
-		return db_.MarkSkipped(bg, c.BlobID, "too_large")
+		return db_.MarkSkipped(bg, c, "too_large")
 	case cafiv1.PullErrorCode_PULL_ERROR_NOT_FOUND, cafiv1.PullErrorCode_PULL_ERROR_CHANGED:
 		return d.record(ctx, c, db.StepVerify, fmt.Errorf("%v (%s)", err, e.GetCode()), changedRetry)
 	default:
@@ -316,8 +316,8 @@ func (d *drain) fail(ctx context.Context, tr *transfer, cancelClient bool, cause
 func (d *drain) record(ctx context.Context, c *db.Claim, step int, cause error, delay time.Duration) error {
 	s, bg := d.p.s, context.WithoutCancel(ctx)
 	s.log.Warn("pull failed", "blob", c.BlobID, "path", path.Join(c.SourceCode+":"+c.Folder, c.Filename), "error", cause)
-	_ = s.opts.DB.RecordError(bg, c.BlobID, "", step, cause.Error())
-	_, err := s.opts.DB.Retry(bg, c.BlobID, delay, s.opts.MaxAttempts, cause.Error())
+	_ = s.opts.DB.RecordError(bg, c, "", step, cause.Error())
+	_, err := s.opts.DB.Retry(bg, c, delay, s.opts.MaxAttempts, cause.Error())
 	return err
 }
 
@@ -342,7 +342,7 @@ func (d *drain) abandon(ctx context.Context) {
 	bg := context.WithoutCancel(ctx)
 	for req, tr := range d.active {
 		tr.up.Abort()
-		_ = d.p.s.opts.DB.AwaitSource(bg, tr.claim.BlobID, "the client disconnected during the transfer")
+		_ = d.p.s.opts.DB.AwaitSource(bg, tr.claim, "the client disconnected during the transfer")
 		delete(d.active, req)
 	}
 }

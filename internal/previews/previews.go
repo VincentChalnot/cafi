@@ -20,12 +20,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/zeebo/blake3"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/VincentChalnot/cafi/internal/authz"
-	"github.com/VincentChalnot/cafi/internal/paths"
 	"github.com/VincentChalnot/cafi/internal/processors"
+	"github.com/VincentChalnot/cafi/internal/staging"
 )
 
 // Kind is a rendition.
@@ -61,7 +60,7 @@ func ParseKind(s string) (Kind, bool) {
 }
 
 // generatorVersion is part of every cache key: a change of how previews are made starts a new cache.
-const generatorVersion = "g1"
+const generatorVersion = "g2"
 
 // Errors a caller maps to answers (docs/api.md): the codes of spec 10 §G.2.
 var (
@@ -409,12 +408,11 @@ func (s *Service) generate(ctx context.Context, b3 string, bi *blobInfo, kind Ki
 			remote = true
 			continue
 		}
-		p := filepath.Join(l.root, filepath.FromSlash(paths.JoinPath(l.folder, l.name)))
-		data, err := s.render(ctx, p, b3, bi, kind)
+		data, err := s.render(ctx, l, b3, bi, kind)
 		switch {
 		case err == nil:
 			return data, nil
-		case errors.Is(err, errChanged):
+		case errors.Is(err, staging.ErrChanged):
 			changed = true
 		case errors.Is(err, os.ErrNotExist):
 		default:
@@ -436,35 +434,18 @@ func (s *Service) generate(ctx context.Context, b3 string, bi *blobInfo, kind Ki
 	return nil, lastErr
 }
 
-var errChanged = errors.New("content differs from the indexed blob")
-
-// verifyFile checks a file is the blob, by size then by BLAKE3, without holding it in memory.
-func verifyFile(path, b3 string, size int64) error {
-	f, err := os.Open(path)
+// Sniff and decode the same private snapshot, never the source path again.
+func (s *Service) render(ctx context.Context, l location, b3 string, bi *blobInfo, kind Kind) ([]byte, error) {
+	maxSize := max(s.cfg.MaxInput, s.cfg.MaxPDF, s.cfg.MaxVideo)
+	if bi.size > maxSize {
+		return nil, ErrTooLarge
+	}
+	snap, err := staging.SnapshotLocal(ctx, "", l.root, l.folder, l.name, bi.size, b3, maxSize)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() != size {
-		return errChanged
-	}
-	h := blake3.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return err
-	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != b3 {
-		return errChanged
-	}
-	return nil
-}
-
-// render makes a rendition from a local file, once verified to be the blob. A file changed since the scan is
-// "changed", never previewed as the blob it used to be.
-func (s *Service) render(ctx context.Context, path, b3 string, bi *blobInfo, kind Kind) ([]byte, error) {
+	defer snap.Close()
+	path := snap.Path
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -489,9 +470,6 @@ func (s *Service) render(ctx context.Context, path, b3 string, bi *blobInfo, kin
 	}
 	if bi.size > limit {
 		return nil, ErrTooLarge
-	}
-	if err := verifyFile(path, b3, bi.size); err != nil {
-		return nil, err
 	}
 	return s.renderFile(ctx, path, b3, bi.size, typ, kind)
 }

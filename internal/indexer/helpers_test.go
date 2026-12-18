@@ -55,6 +55,7 @@ func newEnv(t *testing.T, toml string, mutate ...func(*Options)) *env {
 	if e.staging, err = staging.Open(e.stageDir, 1<<30); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = e.staging.Close() })
 	opts := Options{DB: d, Config: cfg, Staging: e.staging, WorkDir: t.TempDir(), Workers: 1, MaxAttempts: 3}
 	for _, m := range mutate {
 		m(&opts)

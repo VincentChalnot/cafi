@@ -125,7 +125,8 @@ func startContentStack(t *testing.T, strategy int, sourcePath *string, cfg *proc
 	cafiv1.RegisterIndexerServer(srv, grpcIndexer)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
-	return &contentStack{db: database, svc: svc, addr: lis.Addr().String(), token: auth.FormatToken(tokenID, secret), staging: stageDir, sources: []int{sourceID}}
+	t.Cleanup(func() { _ = store.Close() })
+	return &contentStack{db: database, svc: svc, addr: lis.Addr().String(), token: auth.FormatToken(tokenID, secret), staging: store.Dir(), sources: []int{sourceID}}
 }
 
 // inProject: the file is inside a marker-detectable project of the manifest.
