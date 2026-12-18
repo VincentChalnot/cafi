@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // LoadScope compiles what a user may reach: the sources they own (implicit admin),
@@ -138,29 +140,40 @@ func (d *DB) GroupMembers(ctx context.Context, groupID int) ([]string, error) {
 // exactly what the provider said: want maps each mapped Cafi group to whether the
 // user is in it. Memberships an admin added by hand are never removed, and groups
 // the synchronisation does not know are left alone.
-func (d *DB) SyncProviderGroups(ctx context.Context, userID int, want map[string]bool) error {
+//
+// It returns what changed: "+name" for a membership added, "-name" for one removed.
+func (d *DB) SyncProviderGroups(ctx context.Context, userID int, want map[string]bool) ([]string, error) {
 	tx, err := d.Pool.Begin(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var changes []string
 	for name, in := range want {
 		var gid int
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO groups (name, origin) VALUES ($1, 'idp')
 			ON CONFLICT (org_id, name) DO UPDATE SET name = excluded.name RETURNING id`, name).Scan(&gid); err != nil {
-			return err
+			return nil, err
 		}
+		var tag pgconn.CommandTag
 		if in {
-			_, err = tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, origin) VALUES ($1, $2, 'idp') ON CONFLICT DO NOTHING`, gid, userID)
+			tag, err = tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, origin) VALUES ($1, $2, 'idp') ON CONFLICT DO NOTHING`, gid, userID)
+			if err == nil && tag.RowsAffected() > 0 {
+				changes = append(changes, "+"+name)
+			}
 		} else {
-			_, err = tx.Exec(ctx, `DELETE FROM group_members WHERE group_id = $1 AND user_id = $2 AND origin = 'idp'`, gid, userID)
+			tag, err = tx.Exec(ctx, `DELETE FROM group_members WHERE group_id = $1 AND user_id = $2 AND origin = 'idp'`, gid, userID)
+			if err == nil && tag.RowsAffected() > 0 {
+				changes = append(changes, "-"+name)
+			}
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return tx.Commit(ctx)
+	sort.Strings(changes)
+	return changes, tx.Commit(ctx)
 }
 
 // ---- grants ----

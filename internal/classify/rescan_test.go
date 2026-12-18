@@ -177,10 +177,10 @@ func TestAHumanDecisionIsNeverOverwrittenButFlaggedWhenItsFolderChangedALot(t *t
 	s := newEmpty(t, "", false)
 	rescanTree(s)
 	ctx := context.Background()
-	if _, err := s.svc.Correct(ctx, s.src, db.NodeFolder, "Factures/EDF", db.KindBlock, "Énergie", "mine"); err != nil {
+	if _, err := s.svc.Correct(ctx, 1, s.src, db.NodeFolder, "Factures/EDF", db.KindBlock, "Énergie", "mine"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.svc.Correct(ctx, s.src, db.NodeFolder, "Docs/Gros", db.KindBlock, "Documents", ""); err != nil {
+	if _, err := s.svc.Correct(ctx, 1, s.src, db.NodeFolder, "Docs/Gros", db.KindBlock, "Documents", ""); err != nil {
 		t.Fatal(err)
 	}
 	s.enqueue("", false)
@@ -225,13 +225,13 @@ func TestAHumanDecisionIsNeverOverwrittenButFlaggedWhenItsFolderChangedALot(t *t
 	}
 
 	// The human confirms again: the flag closes, and there is nothing left to validate.
-	if _, err := s.svc.Validate(ctx, s.src, "Factures/EDF", ""); err != nil {
+	if _, err := s.svc.Validate(ctx, 1, s.src, "Factures/EDF", ""); err != nil {
 		t.Fatal(err)
 	}
 	if open, _ := s.d.HasOpenFlag(ctx, s.src, "Factures/EDF"); open {
 		t.Error("the flag stays open after a new human decision")
 	}
-	if _, err := s.svc.Validate(ctx, s.src, "Factures/EDF", ""); err != ErrNothingToValidate {
+	if _, err := s.svc.Validate(ctx, 1, s.src, "Factures/EDF", ""); err != ErrNothingToValidate {
 		t.Errorf("validating an unflagged human decision: %v", err)
 	}
 	if f, _ := s.d.FolderOf(ctx, s.src, "Factures/EDF"); f.Class.NeedsReview {

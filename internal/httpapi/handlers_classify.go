@@ -105,6 +105,30 @@ type decisionDTO struct {
 	Note           string   `json:"note"`
 	CreatedAt      string   `json:"created_at"`
 	SummaryVersion int      `json:"summary_version"`
+	// DecidedBy is the author of a human decision; BatchID the bulk action it belongs to.
+	DecidedBy *string `json:"decided_by"`
+	BatchID   *int64  `json:"batch_id"`
+}
+
+// withAuthors fills the author names of decisions.
+func (s *Server) withAuthors(ctx context.Context, ds []decisionDTO, src []db.Decision) {
+	var ids []int
+	for _, d := range src {
+		if d.DecidedBy != nil {
+			ids = append(ids, *d.DecidedBy)
+		}
+	}
+	names, err := s.cfg.DB.UserNames(ctx, ids)
+	if err != nil {
+		return
+	}
+	for i, d := range src {
+		if d.DecidedBy != nil {
+			if n, ok := names[*d.DecidedBy]; ok {
+				ds[i].DecidedBy = &n
+			}
+		}
+	}
 }
 
 func toDecisionDTO(d db.Decision) decisionDTO {
@@ -113,7 +137,7 @@ func toDecisionDTO(d db.Decision) decisionDTO {
 		r = []string{}
 	}
 	return decisionDTO{ID: d.ID, NodeType: d.NodeType, Path: d.Path, Kind: d.Kind, Theme: d.Theme, Confidence: round3(d.Confidence), Reasons: r, Source: d.Source,
-		NeedsReview: d.NeedsReview, PromptVersion: d.PromptVersion, Model: d.Model, Note: d.Note, CreatedAt: d.CreatedAt.UTC().Format(time.RFC3339), SummaryVersion: d.SummaryVersion}
+		NeedsReview: d.NeedsReview, PromptVersion: d.PromptVersion, Model: d.Model, Note: d.Note, CreatedAt: d.CreatedAt.UTC().Format(time.RFC3339), SummaryVersion: d.SummaryVersion, BatchID: d.BatchID}
 }
 
 type coherenceDTO struct {
@@ -154,12 +178,15 @@ func (s *Server) folderClassification(w http.ResponseWriter, r *http.Request, p 
 	for _, d := range hist {
 		history = append(history, toDecisionDTO(d))
 	}
+	s.withAuthors(ctx, history, hist)
 	var current *decisionDTO
 	if cur, err := s.cfg.DB.CurrentDecision(ctx, f.SourceID, db.NodeFolder, f.Path); err != nil {
 		return internalErr(err)
 	} else if cur != nil {
 		d := toDecisionDTO(*cur)
-		current = &d
+		one := []decisionDTO{d}
+		s.withAuthors(ctx, one, []db.Decision{*cur})
+		current = &one[0]
 	}
 	var coh *coherenceDTO
 	if c, err := s.cfg.DB.GetCoherence(ctx, f.SourceID, f.Path); err != nil {
@@ -182,8 +209,16 @@ func (s *Server) folderClassification(w http.ResponseWriter, r *http.Request, p 
 	for _, d := range fds {
 		files = append(files, toDecisionDTO(d))
 	}
+	s.withAuthors(ctx, files, fds)
+	var conflict *conflictDTO
+	if c, err := s.cfg.DB.ConflictOn(ctx, p.Access, f.SourceID, db.NodeFolder, f.Path); err != nil {
+		return internalErr(err)
+	} else if c != nil {
+		d := toConflictDTO(*c, f.SourceCode)
+		conflict = &d
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"folder_id": f.ID, "current": current, "history": history, "coherence": coh, "queue": queue, "files": files,
+		"folder_id": f.ID, "current": current, "history": history, "coherence": coh, "queue": queue, "files": files, "conflict": conflict,
 	})
 	return nil
 }
@@ -214,10 +249,12 @@ func (s *Server) correctFolder(w http.ResponseWriter, r *http.Request, p *authn.
 	if len(body.Theme) > 80 || len(body.Note) > 1000 {
 		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "theme is limited to 80 characters and note to 1000")
 	}
-	id, err := s.curator.Correct(r.Context(), f.SourceID, db.NodeFolder, f.Path, body.Kind, body.Theme, body.Note)
+	had, _ := s.cfg.DB.HasConflict(r.Context(), f.SourceID, db.NodeFolder, f.Path)
+	id, err := s.curator.Correct(r.Context(), p.UserID, f.SourceID, db.NodeFolder, f.Path, body.Kind, body.Theme, body.Note)
 	if err != nil {
 		return curatorError(err)
 	}
+	s.auditDecision(r, p, f, id, had)
 	return s.decisionCreated(w, r, f, id)
 }
 
@@ -239,14 +276,26 @@ func (s *Server) validateFolder(w http.ResponseWriter, r *http.Request, p *authn
 	if e := requirePerm(p, authz.Decide, f); e != nil {
 		return e
 	}
-	id, err := s.curator.Validate(r.Context(), f.SourceID, f.Path, strings.TrimSpace(body.Note))
+	had, _ := s.cfg.DB.HasConflict(r.Context(), f.SourceID, db.NodeFolder, f.Path)
+	id, err := s.curator.Validate(r.Context(), p.UserID, f.SourceID, f.Path, strings.TrimSpace(body.Note))
 	if errors.Is(err, classify.ErrNothingToValidate) {
 		return errf(http.StatusConflict, CodeNothingToValidate, err.Error())
 	}
 	if err != nil {
 		return curatorError(err)
 	}
+	s.auditDecision(r, p, f, id, had)
 	return s.decisionCreated(w, r, f, id)
+}
+
+// auditDecision records a human decision, and the end of a dispute it settled.
+func (s *Server) auditDecision(r *http.Request, p *authn.Principal, f *db.Folder, id int64, hadConflict bool) {
+	s.audit(r, p, "decision", f.SourceID, f.Path, map[string]any{"decision_id": id, "count": 1})
+	if hadConflict {
+		if still, err := s.cfg.DB.HasConflict(r.Context(), f.SourceID, db.NodeFolder, f.Path); err == nil && !still {
+			s.audit(r, p, "conflict_resolved", f.SourceID, f.Path, map[string]any{"decision_id": id})
+		}
+	}
 }
 
 func (s *Server) decisionCreated(w http.ResponseWriter, r *http.Request, f *db.Folder, id int64) *apiError {

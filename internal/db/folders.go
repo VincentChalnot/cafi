@@ -406,7 +406,9 @@ const folderFrom = `FROM folders f JOIN sources s ON s.id = f.source_id
 	      FROM decisions d
 	      LEFT JOIN review_flags rf ON rf.source_id = d.source_id AND rf.path = d.path AND d.source = 'human' AND rf.flagged_at > d.created_at
 	     WHERE d.source_id = f.source_id AND d.node_type = 'folder' AND d.path = f.path
-	     ORDER BY (d.source = 'human') DESC, d.id DESC LIMIT 1) cd ON true
+	       AND NOT EXISTS (SELECT 1 FROM decision_undos u WHERE u.decision_id = d.id)
+	     ORDER BY (d.source = 'human') DESC,
+	              (s.decision_policy = 'owner_priority' AND d.source = 'human' AND is_source_admin(d.source_id, d.decided_by)) DESC, d.id DESC LIMIT 1) cd ON true
 	LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path`
 
 func scanFolder(row pgx.Row) (*Folder, error) {

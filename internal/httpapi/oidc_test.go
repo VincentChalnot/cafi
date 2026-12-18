@@ -219,6 +219,15 @@ func (b *browser) csrf() string {
 	return m["auth"].(map[string]any)["csrf_token"].(string)
 }
 
+func (b *browser) sessionCookie() string {
+	for k, v := range b.cookies {
+		if strings.HasSuffix(k, "cafi_session") {
+			return v
+		}
+	}
+	return ""
+}
+
 func (b *browser) post(path, body, csrf, origin string) (*http.Response, []byte) {
 	b.t.Helper()
 	req, _ := http.NewRequest("POST", b.e.url+path, strings.NewReader(body))
@@ -887,5 +896,96 @@ func TestGroupsFollowTheProviderAndGrantsFollowGroups(t *testing.T) {
 	b2.login("")
 	if ms, _ := e.d.GroupMembers(ctx, other); strings.Join(ms, ",") != "bob" {
 		t.Errorf("an unmapped group changed: %v", ms)
+	}
+}
+
+func auditCount(t *testing.T, e *oidcEnv, action string) int {
+	t.Helper()
+	var n int
+	if err := e.d.Pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE action = $1`, action).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Sign-ins, refusals, provisioning, linking, group changes and the end of sessions leave one row each, and no secret.
+func TestAuthEventsAreAudited(t *testing.T) {
+	ctx := context.Background()
+	e := newOIDCEnv(t, oidcOpts{tail: "[[auth.group_map]]\nclaim_group = \"cafi-family\"\ngroup = \"household\"\n"})
+	alice := oidctest.User{Sub: "sub-alice", Username: "alice", Email: "alice@example.net", Name: "Alice", Groups: []string{"cafi-users", "cafi-family"}}
+	e.idp.SetUser(alice)
+
+	b := e.browser()
+	b.login("")
+	if auditCount(t, e, "login") != 1 || auditCount(t, e, "user_provisioned") != 1 || auditCount(t, e, "group_synced") != 1 {
+		t.Fatalf("after a first login: login %d, provisioned %d, group_synced %d", auditCount(t, e, "login"), auditCount(t, e, "user_provisioned"), auditCount(t, e, "group_synced"))
+	}
+	// A second login of the same person: a login, nothing else.
+	b2 := e.browser()
+	b2.login("")
+	if auditCount(t, e, "login") != 2 || auditCount(t, e, "user_provisioned") != 1 || auditCount(t, e, "group_synced") != 1 {
+		t.Errorf("after a second login: login %d, provisioned %d, group_synced %d", auditCount(t, e, "login"), auditCount(t, e, "user_provisioned"), auditCount(t, e, "group_synced"))
+	}
+	// Refusals.
+	e.idp.AddUser(oidctest.User{Sub: "sub-eve", Username: "eve", Groups: []string{"strangers"}})
+	e.idp.LoginAs("sub-eve")
+	e.browser().login("")
+	if auditCount(t, e, "login_denied") != 1 {
+		t.Errorf("login_denied: %d", auditCount(t, e, "login_denied"))
+	}
+	e.idp.LoginAs("sub-alice")
+	bad := e.idp.Sign(nil, nil, map[string]any{"iss": e.idp.Issuer, "sub": "sub-alice", "aud": "cafi-web", "scope": "cafi:api", "exp": e.clock.Now().Add(-time.Hour).Unix()})
+	bearer(e, bad, "GET", "/api/v1/session")
+	if auditCount(t, e, "bearer_rejected") != 1 {
+		t.Errorf("bearer_rejected: %d", auditCount(t, e, "bearer_rejected"))
+	}
+	// Adoption.
+	sub := "sub-bob"
+	bobID, _ := e.d.CreateUser(ctx, "bob")
+	if err := e.d.AddIdentityLink(ctx, bobID, &sub, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.idp.AddUser(oidctest.User{Sub: "sub-bob", Username: "bob-idp", Groups: []string{"cafi-users"}})
+	e.idp.LoginAs("sub-bob")
+	e.browser().login("")
+	if auditCount(t, e, "identity_linked") != 1 {
+		t.Errorf("identity_linked: %d", auditCount(t, e, "identity_linked"))
+	}
+	e.idp.LoginAs("sub-alice")
+	// A session ended by the provider's side, then a logout.
+	alice.Groups = []string{"other"}
+	e.idp.SetUser(alice)
+	e.clock.Advance(16 * time.Minute)
+	if code, _ := b.session(); code != 401 {
+		t.Fatalf("session: %d", code)
+	}
+	if auditCount(t, e, "session_revoked") != 1 {
+		t.Errorf("session_revoked: %d", auditCount(t, e, "session_revoked"))
+	}
+	alice.Groups = []string{"cafi-users", "cafi-family"}
+	e.idp.SetUser(alice)
+	b3 := e.browser()
+	b3.login("")
+	csrf := b3.csrf()
+	if res, _ := b3.post("/auth/logout", "", csrf, e.url); res.StatusCode != 200 {
+		t.Fatalf("logout: %d", res.StatusCode)
+	}
+	if auditCount(t, e, "logout") != 1 {
+		t.Errorf("logout: %d", auditCount(t, e, "logout"))
+	}
+	// Nothing secret: no cookie, no token, no code.
+	var all string
+	if err := e.d.Pool.QueryRow(ctx, `SELECT coalesce(string_agg(row_to_json(a)::text, ' '), '') FROM audit_log a`).Scan(&all); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{b3.sessionCookie(), csrf, bad, e.token, "eyJ"} {
+		if secret != "" && strings.Contains(all, secret) {
+			t.Errorf("the audit log contains a secret: %.12s", secret)
+		}
+	}
+	// The rows say who, how and from where.
+	var via, ip string
+	if err := e.d.Pool.QueryRow(ctx, `SELECT via, coalesce(host(ip), '') FROM audit_log WHERE action = 'login' ORDER BY id LIMIT 1`).Scan(&via, &ip); err != nil || !strings.HasPrefix(via, "session:") || ip == "" {
+		t.Errorf("login row: via %q ip %q (%v)", via, ip, err)
 	}
 }

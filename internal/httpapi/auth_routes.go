@@ -79,6 +79,7 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.As(err, &denied):
 			s.log.Warn("login denied", "reason", denied.Reason)
+			s.audit(r, nil, "login_denied", 0, "", map[string]any{"reason": denied.Reason})
 			writeAPIError(w, errf(http.StatusForbidden, CodeLoginDenied, denied.Reason))
 		case errors.Is(err, authn.ErrProviderUnavailable):
 			writeAPIError(w, errf(http.StatusServiceUnavailable, CodeAuthUnavailable, "the identity provider is unavailable"))
@@ -90,6 +91,7 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, s.cfg.Auth.SessionCookie(res.SessionValue, int(s.cfg.Auth.St.AbsoluteTTL.Seconds())))
 	s.log.Info("login", "user", res.User.Username)
+	s.audit(r, &authn.Principal{UserID: res.User.ID, Via: "session", Name: res.SessionName}, "login", 0, "", nil)
 	http.Redirect(w, r, res.ReturnTo, http.StatusFound)
 }
 
@@ -108,6 +110,9 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 	if err := s.cfg.Auth.CheckCSRF(c.Value, r); err != nil {
 		writeAPIError(w, errf(http.StatusForbidden, CodeForbidden, "request refused: "+err.Error()))
 		return
+	}
+	if p, err := s.cfg.Auth.FromSession(r.Context(), c.Value); err == nil {
+		s.audit(r, p, "logout", 0, "", nil)
 	}
 	url, err := s.cfg.Auth.Logout(r.Context(), c.Value)
 	if err != nil {

@@ -44,15 +44,19 @@ type Decision struct {
 	SummaryVersion int
 	Note           string
 	CreatedAt      time.Time
+	// DecidedBy is the author of a human decision (nil for markers and models);
+	// BatchID groups the decisions of one bulk action.
+	DecidedBy *int
+	BatchID   *int64
 }
 
-const decisionColumns = `id, source_id, node_type, path, kind, theme, confidence::float8, reasons, source, needs_review, prompt_version, model, input_hash, summary_version, note, created_at`
+const decisionColumns = `id, source_id, node_type, path, kind, theme, confidence::float8, reasons, source, needs_review, prompt_version, model, input_hash, summary_version, note, created_at, decided_by, batch_id`
 
 func scanDecision(row pgx.Row) (*Decision, error) {
 	var d Decision
 	var reasons []byte
 	if err := row.Scan(&d.ID, &d.SourceID, &d.NodeType, &d.Path, &d.Kind, &d.Theme, &d.Confidence, &reasons, &d.Source, &d.NeedsReview,
-		&d.PromptVersion, &d.Model, &d.InputHash, &d.SummaryVersion, &d.Note, &d.CreatedAt); err != nil {
+		&d.PromptVersion, &d.Model, &d.InputHash, &d.SummaryVersion, &d.Note, &d.CreatedAt, &d.DecidedBy, &d.BatchID); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(reasons, &d.Reasons)
@@ -66,11 +70,11 @@ func scanDecision(row pgx.Row) (*Decision, error) {
 func (d *DB) InsertDecision(ctx context.Context, x Decision) (id int64, inserted bool, err error) {
 	reasons, _ := json.Marshal(nonNilStrings(x.Reasons))
 	err = d.Pool.QueryRow(ctx, `
-		INSERT INTO decisions (source_id, node_type, path, kind, theme, confidence, reasons, source, needs_review, prompt_version, model, input_hash, summary_version, note)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		INSERT INTO decisions (source_id, node_type, path, kind, theme, confidence, reasons, source, needs_review, prompt_version, model, input_hash, summary_version, note, decided_by, batch_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		ON CONFLICT (source_id, node_type, path, source, prompt_version, model, input_hash) WHERE source <> 'human' AND kind <> 'unknown' DO NOTHING
 		RETURNING id`, x.SourceID, x.NodeType, x.Path, x.Kind, x.Theme, x.Confidence, reasons, x.Source, x.NeedsReview,
-		x.PromptVersion, x.Model, x.InputHash, x.SummaryVersion, x.Note).Scan(&id)
+		x.PromptVersion, x.Model, x.InputHash, x.SummaryVersion, x.Note, x.DecidedBy, x.BatchID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = d.Pool.QueryRow(ctx, `SELECT id FROM decisions WHERE source_id = $1 AND node_type = $2 AND path = $3 AND source = $4
 			AND prompt_version = $5 AND model = $6 AND input_hash = $7 AND kind <> 'unknown'`, x.SourceID, x.NodeType, x.Path, x.Source, x.PromptVersion, x.Model, x.InputHash).Scan(&id)
@@ -529,7 +533,7 @@ func (d *DB) NearestHumanDecisions(ctx context.Context, m *EmbedModel, vec []flo
 		var reasons []byte
 		var sig string
 		if err := rows.Scan(&x.ID, &x.SourceID, &x.NodeType, &x.Path, &x.Kind, &x.Theme, &x.Confidence, &reasons, &x.Source, &x.NeedsReview,
-			&x.PromptVersion, &x.Model, &x.InputHash, &x.SummaryVersion, &x.Note, &x.CreatedAt, &sig); err != nil {
+			&x.PromptVersion, &x.Model, &x.InputHash, &x.SummaryVersion, &x.Note, &x.CreatedAt, &x.DecidedBy, &x.BatchID, &sig); err != nil {
 			return nil, nil, err
 		}
 		_ = json.Unmarshal(reasons, &x.Reasons)

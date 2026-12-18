@@ -2026,3 +2026,29 @@ record the design of the three specs; nothing is implemented by them.
   user's tokens stop working within the verifier's cache period. Source codes are unique per owner, not per instance: when two
   visible sources share a code the caller's own is meant (a follow-up could make codes unique per organisation).
 - **Why.** The household maps to one provider group; an administrator should never need SQL to answer "why can't I see my folder".
+
+## Attribution, conflicts and audit implementation (I3)
+
+### D154. Who decided, undo without rewriting history, disagreements shown
+
+- **Choices.** `decisions.decided_by` and `batch_id` (migration 00062; existing human decisions go to the source owner); `decision_undos`
+  (append-only) and `current_decisions` redefined to ignore undone decisions, so the previous verdict is effective again with
+  nothing copied; the effective classification joined onto folders follows the same rule (one definition of "effective" in
+  two places, both changed). Undo: author or administrator of the source, while the decision is still the node's effective one,
+  never a model's, and a batch is undone node by node leaving alone what was decided since. `decision_conflicts` lists the nodes
+  where the latest human decision of each author differs in kind or theme under the theme resolver's folding (`theme_key`:
+  case, accents, spacing, a plural *s*); a new decision by either closes it. `sources.decision_policy`: `last_writer` (default) and
+  `owner_priority` (the owner or an administrator outranks others until they change it); `quorum` is refused until v2.
+  `HasConflict` is there for the tidy planner (spec 09 §5 `decision_conflict`).
+- **Why.** The household's two people will disagree about a folder; silently overwriting is wrong and refusing is annoying: show it,
+  keep both, let either settle it.
+
+### D155. The audit log
+
+- **Choices.** An append-only table (trigger; deletion only inside the retention command that sets a session flag, which refuses
+  under 400 days without `--allow-short` and logs itself). Written by the server and by the operator's commands (`via: cli`), a failure
+  to write is logged and never blocks the action. Rows hold identifiers, counts, failure classes and a digest of a search text:
+  never content, a query, a theme, a path beyond the prefix concerned, or a token. Read by administrators (rows about sources they
+  administer entirely and rows about no source) and by each person for their own. Plan and preview events of spec 11 §6.4 arrive with
+  those milestones.
+- **Residual.** One `bearer_rejected` row per invalid token: unauthenticated traffic should be rate-limited at the proxy.

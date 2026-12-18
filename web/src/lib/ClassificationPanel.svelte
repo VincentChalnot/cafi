@@ -123,6 +123,13 @@
     {#if changed}
       <p class="badge review">The content of this folder changed a lot since you decided. Your decision is untouched: confirm it again (Validate) or correct it.</p>
     {:else if cur?.needs_review && cur.source !== 'human'}<p class="badge review">to review</p>{/if}
+    {#if detail?.conflict}
+      <p class="badge review" role="alert">
+        Disagreement:
+        {#each detail.conflict.sides as side, i (side.decision_id)}{i ? ' · ' : ' '}{side.user} said {side.theme || KIND_LABEL[side.kind] || side.kind}{side.note ? ` (“${side.note}”)` : ''}{/each}.
+        A new decision by either settles it.
+      </p>
+    {/if}
     {#if cur}
       {#if reasonsOf(cur).length}
         <ul class="reasons">{#each reasonsOf(cur) as why (why)}<li>{why}</li>{/each}</ul>
@@ -201,7 +208,7 @@
       <ol class="history">
         {#each detail.history as d (d.id)}
           <li>
-            <strong>{d.source}</strong> {formatDate(d.created_at)} — {KIND_LABEL[d.kind] ?? d.kind}{d.theme ? ` · ${d.theme}` : ''} ({percent(d.confidence)})
+            <strong>{d.source}</strong>{d.decided_by ? ` ${d.decided_by}` : ''} {formatDate(d.created_at)} — {KIND_LABEL[d.kind] ?? d.kind}{d.theme ? ` · ${d.theme}` : ''} ({percent(d.confidence)})
             {#if d.prompt_version}<span class="stats">{d.prompt_version}</span>{/if}
             {#if d.note}<span class="stats"> “{d.note}”</span>{/if}
           </li>

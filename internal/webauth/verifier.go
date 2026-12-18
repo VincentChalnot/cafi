@@ -27,6 +27,7 @@ type Principal struct {
 	UserID    int
 	Username  string
 	Scope     string
+	Name      string // the name of the token, for the audit log
 	JTI       string
 	TokenID   int
 	ExpiresAt time.Time
@@ -106,7 +107,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Principal, error) {
 	if t.UserDisabled {
 		return nil, fmt.Errorf("%w: the account is disabled", ErrUnauthorized)
 	}
-	p := Principal{UserID: t.UserID, Username: t.Username, Scope: t.Scope, JTI: t.JTI, TokenID: t.ID, ExpiresAt: t.ExpiresAt, Narrow: t.Narrow}
+	p := Principal{UserID: t.UserID, Username: t.Username, Scope: t.Scope, Name: t.Name, JTI: t.JTI, TokenID: t.ID, ExpiresAt: t.ExpiresAt, Narrow: t.Narrow}
 	v.mu.Lock()
 	v.cache[claims.Jti] = cacheEntry{p: p, expires: now.Add(CacheTTL)}
 	v.mu.Unlock()

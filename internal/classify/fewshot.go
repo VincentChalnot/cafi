@@ -96,10 +96,10 @@ func (s *Curator) examples(ctx context.Context, f *db.Folder, sum *Summary) ([]E
 	return out, nil
 }
 
-// Correct records a human decision on a node: it beats every other decision from
+// Correct records a human decision of user by (0: unattributed) on a node: it beats every other decision from
 // now on and, for a folder, feeds the few-shot examples of similar folders. An
 // empty kind for a file node defaults to "file".
-func (s *Curator) Correct(ctx context.Context, sourceID int, nodeType, p, kind, theme, note string) (int64, error) {
+func (s *Curator) Correct(ctx context.Context, by int, sourceID int, nodeType, p, kind, theme, note string) (int64, error) {
 	if nodeType == db.NodeFileNode {
 		kind = db.KindFile
 	}
@@ -117,7 +117,7 @@ func (s *Curator) Correct(ctx context.Context, sourceID int, nodeType, p, kind, 
 	}
 	id, _, err := s.DB.InsertDecision(ctx, db.Decision{
 		SourceID: sourceID, NodeType: nodeType, Path: p, Kind: kind, Theme: theme, Confidence: 1, Source: db.SrcHuman, Note: note,
-		Reasons: nonEmpty(note),
+		Reasons: nonEmpty(note), DecidedBy: authorOf(by),
 	})
 	if err != nil || nodeType != db.NodeFolder {
 		return id, err
@@ -145,6 +145,14 @@ func (s *Curator) Correct(ctx context.Context, sourceID int, nodeType, p, kind, 
 		return id, nil
 	}
 	return id, s.DB.SaveSignature(ctx, id, s.Embed.ActiveModel().ID, sig, vec)
+}
+
+// authorOf is the author column of a decision: nil when nobody (0) took it.
+func authorOf(by int) *int {
+	if by == 0 {
+		return nil
+	}
+	return &by
 }
 
 func nonEmpty(s string) []string {

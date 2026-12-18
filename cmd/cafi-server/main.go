@@ -41,6 +41,8 @@ func main() {
 	rootCmd.AddCommand(authCmd())
 	rootCmd.AddCommand(grantCmd())
 	rootCmd.AddCommand(groupCmd())
+	rootCmd.AddCommand(policyCmd())
+	rootCmd.AddCommand(auditCmd())
 	rootCmd.AddCommand(foldersCmd())
 	rootCmd.AddCommand(processorsCmd())
 	rootCmd.AddCommand(indexCmd())
@@ -307,6 +309,7 @@ func userCmd() *cobra.Command {
 		},
 	})
 
+	userCmd.AddCommand(accountToggles()...)
 	return userCmd
 }
 
@@ -356,6 +359,7 @@ func sourceCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to create source: %w", err)
 			}
+			cliAudit(ctx, database, "source_added", id, map[string]any{"code": args[1], "owner": args[0], "strategy": strategy})
 			fmt.Printf("Source %q created (id=%d)\n", args[1], id)
 			return nil
 		},
