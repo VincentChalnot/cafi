@@ -38,6 +38,8 @@ type Store struct {
 	Curator *classify.Curator
 	// SkipPaths are the "<source or *>:<folder>" subtrees another tool manages (Immich): never asked about.
 	SkipPaths []string
+	// PreviewURL signs the link of a preview for a user; nil when previews are not enabled.
+	PreviewURL func(blake3, kind string, userID int) string
 	// SimilarThreshold is the cosine above which two siblings look alike (default 0.85).
 	SimilarThreshold float64
 }

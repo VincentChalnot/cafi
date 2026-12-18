@@ -28,6 +28,9 @@ type Options struct {
 	DB      *db.DB
 	Config  *processors.Config
 	Staging staging.Store
+	// Previews, when set, makes the previews of every pulled blob of a type they are made of, while its bytes are in
+	// staging (spec 10 §G): the server never mounts a remote source, so this is the only time it can.
+	Previews PreviewMaker
 	// Imported answers "was this text already extracted by another tool?".
 	// NoImported when nil.
 	Imported ImportedContent
@@ -51,6 +54,9 @@ type Options struct {
 	SweepEvery time.Duration
 	Logger     *slog.Logger
 }
+
+// PreviewMIMEs are the MIME patterns of the blobs previews may be made of (internal/previews.PreviewableMIMEs).
+var PreviewMIMEs = []string{"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/tiff", "application/pdf", "video/"}
 
 // Service runs the workers and the maintenance sweep.
 type Service struct {
@@ -129,8 +135,8 @@ func (s *Service) Wake() {
 // Enqueue records a new blob in the queue: pending when a processor matches,
 // skipped at once otherwise.
 func (s *Service) Enqueue(ctx context.Context, blobID int, mime string, size int64, filename string) error {
-	status, prio, reason := Plan(s.opts.Config, db.BlobRef{ID: blobID, Mime: mime, Size: size, Filename: filename})
-	if err := s.opts.DB.EnqueueBlob(ctx, blobID, prio, status, reason); err != nil {
+	status, prio, reason, previewOnly := PlanWith(s.opts.Config, db.BlobRef{ID: blobID, Mime: mime, Size: size, Filename: filename}, s.opts.Previews)
+	if err := s.opts.DB.EnqueueBlob(ctx, blobID, prio, status, reason, previewOnly); err != nil {
 		return err
 	}
 	if status == db.QueuePending {
@@ -157,7 +163,11 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	s.wg.Add(2)
 	go func() { defer s.wg.Done(); s.sweepLoop(ctx) }()
-	go func() { defer s.wg.Done(); s.backfill(ctx) }()
+	go func() {
+		defer s.wg.Done()
+		s.backfill(ctx)
+		s.backfillPreviews(ctx, PreviewMIMEs)
+	}()
 	return nil
 }
 
@@ -206,13 +216,13 @@ func (s *Service) backfill(ctx context.Context) {
 			}
 			for _, r := range refs {
 				after = r.ID
-				status, prio, reason := Plan(s.opts.Config, r)
+				status, prio, reason, previewOnly := PlanWith(s.opts.Config, r, s.opts.Previews)
 				if requeue {
 					if status == db.QueuePending {
-						err = s.opts.DB.Requeue(ctx, r.ID, prio)
+						err = s.opts.DB.Requeue(ctx, r.ID, prio, previewOnly)
 					}
 				} else {
-					err = s.opts.DB.EnqueueBlob(ctx, r.ID, prio, status, reason)
+					err = s.opts.DB.EnqueueBlob(ctx, r.ID, prio, status, reason, previewOnly)
 				}
 				if err != nil {
 					s.log.Warn("queue backfill", "blob", r.ID, "error", err)
@@ -282,6 +292,41 @@ func (s *Service) worker(ctx context.Context) {
 			continue
 		}
 		s.process(ctx, claim, staged)
+	}
+}
+
+// backfillPreviews asks for the previews of the blobs of remote sources that were indexed before previews were on (or
+// whose previews were lost): each is queued as a preview-only row and made when its client next connects.
+func (s *Service) backfillPreviews(ctx context.Context, mimes []string) {
+	if s.opts.Previews == nil {
+		return
+	}
+	const page = 2000
+	after, queued := 0, 0
+	for ctx.Err() == nil {
+		cands, err := s.opts.DB.PreviewCandidates(ctx, mimes, after, page)
+		if err != nil {
+			s.log.Warn("preview backfill", "error", err)
+			return
+		}
+		if len(cands) == 0 {
+			break
+		}
+		for _, c := range cands {
+			after = c.ID
+			if s.opts.Previews.Has(c.Blake3, c.Mime) {
+				continue
+			}
+			if err := s.opts.DB.EnqueuePreview(ctx, c.ID); err != nil {
+				s.log.Warn("preview backfill", "blob", c.ID, "error", err)
+				continue
+			}
+			queued++
+		}
+	}
+	if queued > 0 {
+		s.log.Info("previews missing for indexed files: they will be made when the files are next pulled", "blobs", queued)
+		s.Wake()
 	}
 }
 

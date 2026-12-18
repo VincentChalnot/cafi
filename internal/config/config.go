@@ -42,6 +42,15 @@ type Config struct {
 	MarkersFile string
 	// TidyFile extends the default tidy layout, the target tree of tidy plans (CAFI_TIDY_FILE).
 	TidyFile string
+	// PreviewsDir enables previews and holds their cache (CAFI_PREVIEWS_DIR); PreviewsCacheSize bounds it
+	// (CAFI_PREVIEWS_CACHE_SIZE, default 2GiB).
+	PreviewsDir       string
+	PreviewsCacheSize int64
+	// PreviewsArtifactSize bounds the previews made while files are pulled (CAFI_PREVIEWS_ARTIFACT_SIZE, default 5GiB).
+	PreviewsArtifactSize int64
+	// ImmichURL and ImmichAPIKey (CAFI_IMMICH_URL, CAFI_IMMICH_API_KEY) let previews of the pictures Immich manages
+	// come from Immich's own thumbnails; the key needs only the asset.view permission.
+	ImmichURL, ImmichAPIKey string
 	// ProcessorsFile is the processors configuration (CAFI_PROCESSORS_FILE).
 	// Empty disables content indexation.
 	ProcessorsFile string
@@ -78,7 +87,7 @@ func load(requireDB bool) (*Config, error) {
 	v.SetDefault("CAFI_MAX_BLOB_SIZE", "2GiB")
 	v.SetDefault("CAFI_INDEX_WORKERS", 2)
 
-	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_MARKERS_FILE", "CAFI_TIDY_FILE",
+	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_MARKERS_FILE", "CAFI_TIDY_FILE", "CAFI_PREVIEWS_DIR", "CAFI_PREVIEWS_CACHE_SIZE", "CAFI_PREVIEWS_ARTIFACT_SIZE", "CAFI_IMMICH_URL", "CAFI_IMMICH_API_KEY",
 		"CAFI_PROCESSORS_FILE", "CAFI_STAGING_DIR", "CAFI_STAGING_MAX_BYTES", "CAFI_MAX_BLOB_SIZE", "CAFI_INDEX_WORKERS", "CAFI_AI_FILE", "CAFI_AUTH_FILE", "CAFI_SESSION_KEY"} {
 		if err := v.BindEnv(name); err != nil {
 			return nil, fmt.Errorf("binding %s: %w", name, err)
@@ -93,6 +102,8 @@ func load(requireDB bool) (*Config, error) {
 	cfg.LogLevel = v.GetString("CAFI_LOG_LEVEL")
 	cfg.MarkersFile = v.GetString("CAFI_MARKERS_FILE")
 	cfg.TidyFile = v.GetString("CAFI_TIDY_FILE")
+	cfg.PreviewsDir = v.GetString("CAFI_PREVIEWS_DIR")
+	cfg.ImmichURL, cfg.ImmichAPIKey = v.GetString("CAFI_IMMICH_URL"), v.GetString("CAFI_IMMICH_API_KEY")
 	cfg.ProcessorsFile = v.GetString("CAFI_PROCESSORS_FILE")
 	cfg.AIFile = v.GetString("CAFI_AI_FILE")
 	cfg.AuthFile = v.GetString("CAFI_AUTH_FILE")
@@ -104,6 +115,16 @@ func load(requireDB bool) (*Config, error) {
 	}
 	if cfg.MaxBlobSize, err = parseBytes(v.GetString("CAFI_MAX_BLOB_SIZE")); err != nil {
 		return nil, fmt.Errorf("CAFI_MAX_BLOB_SIZE: %w", err)
+	}
+	if size := v.GetString("CAFI_PREVIEWS_CACHE_SIZE"); size != "" {
+		if cfg.PreviewsCacheSize, err = parseBytes(size); err != nil {
+			return nil, fmt.Errorf("CAFI_PREVIEWS_CACHE_SIZE: %w", err)
+		}
+	}
+	if size := v.GetString("CAFI_PREVIEWS_ARTIFACT_SIZE"); size != "" {
+		if cfg.PreviewsArtifactSize, err = parseBytes(size); err != nil {
+			return nil, fmt.Errorf("CAFI_PREVIEWS_ARTIFACT_SIZE: %w", err)
+		}
 	}
 	if cfg.IndexWorkers < 1 {
 		return nil, fmt.Errorf("CAFI_INDEX_WORKERS must be at least 1")

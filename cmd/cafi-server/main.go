@@ -16,6 +16,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/folders"
+	"github.com/VincentChalnot/cafi/internal/indexer"
 	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/VincentChalnot/cafi/internal/processors"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
@@ -134,7 +135,15 @@ func serveCmd() *cobra.Command {
 				log.Fatalf("Tidy plans: %v", err)
 			}
 			go runTidySweeps(ctx, tidyStore, 10*time.Minute)
-			httpServer, err := newHTTPServer(cfg, database, append(append(searchOptions(embedder), review...), tidyOptions(tidyStore)...)...)
+			previewSvc, err := newPreviews(cfg, database, tidyStore.Protected)
+			if err != nil {
+				log.Fatalf("Previews: %v", err)
+			}
+			if previewSvc != nil {
+				go prunePreviews(ctx, previewSvc, time.Hour)
+			}
+			opts := append(append(searchOptions(embedder), review...), tidyOptions(tidyStore)...)
+			httpServer, err := newHTTPServer(cfg, database, append(opts, previewsOptions(previewSvc)...)...)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -178,7 +187,11 @@ func serveCmd() *cobra.Command {
 			grpcIndexer.Folders = folderWorker
 
 			// Content indexation: queue, workers, staging (CAFI_PROCESSORS_FILE).
-			content, err := newIndexer(cfg, database)
+			var pv indexer.PreviewMaker
+			if previewSvc != nil {
+				pv = previewSvc
+			}
+			content, err := newIndexer(cfg, database, pv)
 			if err != nil {
 				log.Fatalf("Content indexation: %v", err)
 			}

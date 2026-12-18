@@ -20,6 +20,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/duplicates"
 	dupapi "github.com/VincentChalnot/cafi/internal/duplicates/api"
 	"github.com/VincentChalnot/cafi/internal/markers"
+	"github.com/VincentChalnot/cafi/internal/previews"
 	"github.com/VincentChalnot/cafi/internal/tidy"
 	"github.com/VincentChalnot/cafi/internal/triage"
 	"github.com/VincentChalnot/cafi/internal/webauth"
@@ -38,6 +39,9 @@ func (s *Server) capabilities() []string {
 	caps := append([]string(nil), Capabilities...)
 	if s.cfg.Embedder != nil {
 		caps = append(caps, "search.semantic", "search.hybrid")
+	}
+	if s.cfg.Previews != nil {
+		caps = append(caps, "previews")
 	}
 	return caps
 }
@@ -70,6 +74,8 @@ type Config struct {
 	// built when nil: everything works but theme consolidation and the
 	// nearest-by-meaning few-shot examples.
 	Curator *classify.Curator
+	// Previews serves renditions of files (spec 10 §G); nil: the route answers preview_unavailable and the capability is not advertised.
+	Previews *previews.Service
 	// Tidy is the tidy plan store (spec 09); the default layout when nil.
 	Tidy *tidy.Store
 	// LLMConfigured tells the dashboard whether a model endpoint is configured.
@@ -115,8 +121,10 @@ type Server struct {
 	cfg     Config
 	log     *slog.Logger
 	limiter *limiter
-	origins map[string]bool
-	now     func() time.Time
+	// previewLimiter is per user: 120 previews a minute.
+	previewLimiter *limiter
+	origins        map[string]bool
+	now            func() time.Time
 }
 
 // New builds a Server, filling defaults.
@@ -155,6 +163,9 @@ func New(cfg Config) *Server {
 	}
 	if cfg.DB != nil {
 		s.triage = triage.New(cfg.DB, s.curator, s.cfg.Tidy.Protected)
+		if cfg.Previews != nil {
+			s.triage.PreviewURL = func(b3, kind string, user int) string { return cfg.Previews.SignedURL(b3, previews.Kind(kind), user) }
+		}
 	}
 	for _, o := range cfg.CORSOrigins {
 		if o = strings.TrimSpace(o); o != "" {
@@ -162,6 +173,7 @@ func New(cfg Config) *Server {
 		}
 	}
 	s.limiter = newLimiter(cfg.RateLimit, cfg.RateBurst, now)
+	s.previewLimiter = newLimiter(2, 120, now)
 	return s
 }
 
@@ -223,6 +235,7 @@ func (s *Server) routes() []route {
 	routes = append(routes, s.authRoutes()...)
 	routes = append(routes, s.tidyRoutes()...)
 	routes = append(routes, s.triageRoutes()...)
+	routes = append(routes, s.previewRoute())
 	return append(routes, s.duplicateRoutes()...)
 }
 

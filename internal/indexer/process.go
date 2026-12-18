@@ -35,6 +35,19 @@ func (s *Service) process(ctx context.Context, c *db.Claim, staged bool) {
 		s.acquireFailed(ctx, c, err)
 		return
 	}
+	// The bytes of a pulled blob are here and verified: make the previews now, whatever else happens to the blob. A
+	// failure is the preview's, never the blob's. A file of a local source needs none: the server can read it again.
+	if pv := s.opts.Previews; pv != nil && pv.Previewable(c.Mime) {
+		if staged {
+			if err := pv.Pregenerate(ctx, c.Blake3, path, c.Mime, c.Size); err != nil {
+				s.log.Warn("making previews", "blob", c.BlobID, "error", firstLine(err.Error()))
+			}
+		}
+		if c.PreviewOnly {
+			s.settle(ctx, c, d.MarkDone(ctx2(ctx), c.BlobID))
+			return
+		}
+	}
 	procs := s.opts.Config.For(processors.Subject{MIME: c.Mime, Size: c.Size, Filename: c.Filename})
 	if len(procs) == 0 {
 		// The configuration changed since the blob was queued.

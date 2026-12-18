@@ -103,6 +103,10 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | 422 | `unknown_source` | A filter names a source that does not exist |
 | 422 | `mode_unavailable` | Search mode not advertised in `capabilities` |
 | 422 | `result_window_exceeded` | `offset` above 10 000: narrow the query |
+| 403 | `preview_forbidden` | A preview needs `content` on a live path of the blob |
+| 404 | `preview_unavailable` | No readable bytes or an unsupported format (`details.reason`) |
+| 413 | `preview_too_large` | The file is over the preview limits |
+| 422 | `preview_failed` | The tool refused or timed out (`Retry-After`) |
 | 429 | `rate_limited` | `Retry-After` in seconds |
 | 500 | `internal` | |
 | 503 | `not_ready` | `/readyz`: the database does not answer |
@@ -124,6 +128,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | `GET /api/v1/folders?q=&source=&limit=&offset=` | Folders whose name contains `q` (case-insensitive), most files first |
 | `POST /api/v1/search` | Filename search and browse (below) |
 | `GET /api/v1/blobs/{blake3}` | One blob: all paths, metadata, content blocks, availability |
+| `GET /api/v1/blobs/{blake3}/preview?kind=thumb\|page\|poster\|preview` | A rendition of the file, never the original (capability `previews`, [docs/previews.md](previews.md)); errors `preview_forbidden`, `preview_unavailable`, `preview_too_large`, `preview_failed` |
 
 ### Classification, review and themes (C8)
 

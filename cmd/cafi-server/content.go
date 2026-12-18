@@ -21,7 +21,7 @@ import (
 // newIndexer builds content indexation from the configuration: nil (and no
 // error) when CAFI_PROCESSORS_FILE is not set, which disables it. The staging
 // directory is emptied here: a crash mid-transfer must not leak disk.
-func newIndexer(cfg *config.Config, database *db.DB) (*indexer.Service, error) {
+func newIndexer(cfg *config.Config, database *db.DB, pv indexer.PreviewMaker) (*indexer.Service, error) {
 	if cfg.ProcessorsFile == "" {
 		return nil, nil
 	}
@@ -39,7 +39,7 @@ func newIndexer(cfg *config.Config, database *db.DB) (*indexer.Service, error) {
 	}
 	exe, _ := os.Executable()
 	return indexer.New(indexer.Options{
-		DB: database, Config: pc, Staging: store, Workers: cfg.IndexWorkers, Imported: indexer.DBImported{DB: database},
+		DB: database, Config: pc, Staging: store, Previews: pv, Workers: cfg.IndexWorkers, Imported: indexer.DBImported{DB: database},
 		WorkDir: work, SandboxExe: exe, MaxBlobSize: cfg.MaxBlobSize, Logger: newLogger(cfg.LogLevel),
 	})
 }
@@ -224,7 +224,7 @@ func indexCmd() *cobra.Command {
 				return err
 			}
 			defer pool.Close()
-			svc, err := newIndexer(cfg, database)
+			svc, err := newIndexer(cfg, database, nil)
 			if err != nil {
 				return err
 			}

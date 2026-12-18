@@ -2168,3 +2168,43 @@ record the design of the three specs; nothing is implemented by them.
   everyone's: the "setting" of the spec for the partner is not implemented (provisional, D150).
 - **Not implemented.** Previews on a card are references (`blake3`, file name, preview kind); the route that serves them is the
   previews milestone. Targets such as "4 decisions per minute" remain hypotheses to be replaced by measured values.
+
+## Previews implementation (V1)
+
+### D165. Previews: our own pixels, rights checked on every request
+
+- **Choices.** One route, kinds `thumb`, `page`, `poster`, `preview`. Pictures are decoded and **re-encoded as JPEG from the pixels** (Go decoders for
+  JPEG, PNG, GIF, WebP, BMP, TIFF; the EXIF orientation is read and applied, nothing else is kept), so EXIF, GPS and profiles
+  cannot reach a preview by construction. The type is sniffed from the bytes. PDFs and videos go through `pdftoppm`, `ffprobe` and
+  `ffmpeg` with the content processors' runner (`Runner.RunFile`: same sandbox, limits and watchdog); a missing tool is `unsupported`.
+  Local files are verified against the BLAKE3 (streaming) before use. The cache is content-addressed with a generator version, bounded
+  by least-recent use, with negative entries for failures (an hour); one generation per key at a time (singleflight), two at once,
+  a daily budget per person, 120 a minute. Signed links: HMAC over `blake3|kind|user|exp`, key derived from the JWT secret, five
+  minutes, **the user and the grants are looked up on every use**, so a disabled user or a removed grant stops a link at once.
+  Cards carry the signed URL of up to six files, for people with `content`.
+- **Immich.** A blob matched in an Immich import is served from Immich's thumbnail (`thumbnail` or `preview`), re-encoded through the same
+  pipeline; a file under a `skip_paths` subtree that is not matched is `unsupported` and the disk is not read.
+- **Audit and logs.** Nothing about content, names or paths is logged; a serve is logged at debug level by the first 12 characters of the blob's hash,
+  a denial is an audit row (`preview_denied`, same prefix). A serve is not an audit row: a gallery of cards would write thousands a minute.
+- **Residual.** (1) The spec's "queued" answer (a pull of a remote file at low priority) is not implemented: a file the server cannot read is
+  `not_local`. (2) A link is signed for the user, not for a narrowed web token: a token narrowed to a subtree gets links that the user's whole
+  grants would allow, for five minutes. (3) Between the verification of a local file and the moment the tool reads it, the file can change;
+  the preview would then show the new content for that one rendition (cached under the old hash). (4) Videos are read by the tool from the
+  verified path; hashing a multi-gigabyte file costs a read of it on every cache miss.
+
+### D166. Previews of remote files are made while the bytes are in staging, kept as artifacts
+
+- **Choices.** The real deployment's sources are remote: the server never mounts the NAS and only sees file bytes through the pulls of
+  content indexation. So the previews of a pulled blob are made by the extraction worker, as soon as the bytes are claimed from staging and
+  before the processors (a failure of a preview never fails the blob), two renditions per type (thumb and preview, page and preview, poster and
+  preview), with the same sandbox, limits and generator version as on-demand previews. They go to a separate **artifact store**
+  (`<previews dir>/artifacts`), not to the evictable cache: what cannot be remade must not be evicted. It has its own quota (default 5 GiB, `CAFI_PREVIEWS_ARTIFACT_SIZE`);
+  when it is full nothing more is made (never an eviction), and a preview is deleted only with the last live path of its blob. The queue gains a
+  `preview_only` flag (migration 00065): a blob no processor matches is still pulled when its type is previewable (it used to be skipped), and
+  a row for previews only does not run the extraction again. Local sources keep on-demand generation into the cache.
+- **On-demand pull: yes.** The shared mechanism made it cheap: a preview missing for a remote file queues a preview-only row (`EnqueuePreview`) and the
+  route answers `pending` with `Retry-After`; at startup the same is done for finished remote blobs whose previews are missing (backfill: a deployment
+  that turns previews on later gets them at the next sessions). It needs content indexation enabled, since that is what pulls.
+- **Not done / residual.** The policy that keeps project internals and Immich subtrees out of content indexation also keeps them out of previews (they are
+  not cards anyway); a `pending` request for such a blob stays pending. The 1024 px variant doubles the work per picture: it was kept because a card's full-size view
+  needs it and a remote file cannot be remade later. Quota exhaustion is logged per blob, not as a metric.
