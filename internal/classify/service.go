@@ -466,11 +466,11 @@ func (s *Service) classifyFiles(ctx context.Context, f *db.Folder, sum *Summary,
 		if err != nil {
 			return err
 		}
-		in := fileContext{Folder: &lite, Vocabulary: sum.Vocabulary}
+		entries := make([]fileEntry, len(batch))
 		for i, b := range batch {
-			in.Files = append(in.Files, fileEntry{Index: i, Name: clip(b.Filename, 120), SizeKB: b.Size >> 10, Type: b.Mime, Modified: day(b.Mtime), Excerpt: excerpts[b.Filename]})
+			entries[i] = fileEntry{Index: i, Name: clip(b.Filename, 120), SizeKB: b.Size >> 10, Type: b.Mime, Modified: day(b.Mtime), Excerpt: excerpts[b.Filename]}
 		}
-		user := compactJSON(in)
+		user := compactJSON(fileContext{Folder: &lite, Vocabulary: sum.Vocabulary, Files: entries})
 		sh := sha256.Sum256([]byte(user))
 		hash := hex.EncodeToString(sh[:16])
 		first := path.Join(f.Path, batch[0].Filename)
@@ -479,12 +479,7 @@ func (s *Service) classifyFiles(ctx context.Context, f *db.Folder, sum *Summary,
 		} else if prior != nil {
 			continue
 		}
-		var answers []FileAnswer
-		invalid, err := s.ask(ctx, s.Prompts.Files.Text, user, "files_classification", filesSchema, filesTokens(len(batch), s.LLMCfg.MaxTokens), func(r *llm.Result) error {
-			a, err := ParseFilesAnswer(r, len(batch))
-			answers = a
-			return err
-		})
+		answers, invalid, err := s.askFiles(ctx, user, len(batch))
 		if err != nil {
 			return err
 		}
@@ -512,3 +507,14 @@ func (s *Service) classifyFiles(ctx context.Context, f *db.Folder, sum *Summary,
 // theme, confidence and a reason) on top of the JSON frame, at least the
 // configured limit.
 func filesTokens(n, configured int) int { return max(configured, 80*n+200) }
+
+// askFiles sends a batch of n files (the JSON of a fileContext) and returns the
+// answers, or the reason the model's answer stayed unusable after the retry.
+func (s *Service) askFiles(ctx context.Context, user string, n int) (answers []FileAnswer, invalid string, err error) {
+	invalid, err = s.ask(ctx, s.Prompts.Files.Text, user, "files_classification", filesSchema, filesTokens(n, s.LLMCfg.MaxTokens), func(r *llm.Result) error {
+		a, err := ParseFilesAnswer(r, n)
+		answers = a
+		return err
+	})
+	return answers, invalid, err
+}

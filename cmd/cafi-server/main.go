@@ -44,6 +44,7 @@ func main() {
 	rootCmd.AddCommand(reindexCmd())
 	rootCmd.AddCommand(embedCmd())
 	rootCmd.AddCommand(classifyCmd())
+	rootCmd.AddCommand(pdfEvalCmd())
 	rootCmd.AddCommand(importCmd())
 	rootCmd.AddCommand(duplicatesCmd())
 

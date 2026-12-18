@@ -102,3 +102,28 @@ weight_semantic = 1.0
 # [classify.rescan]                  # after a sync session changed a classified source
 # enabled = true                     # changed folders and their ancestors go back in the queue
 # human_change = 0.3                 # a human decision is flagged "to review" when its folder changed this much
+
+# ---------------------------------------------------------------------------
+# I8: which way of reading a PDF changes the classifier's decision?
+# `cafi-server pdfeval` (docs/pdf-eval.md). Without [[pdf_eval.method]] the three
+# below are compared; docling is skipped until configured.
+# ---------------------------------------------------------------------------
+# [pdf_eval]
+# sample = 30
+# excerpt_chars = 0                  # 0: [classify.summary] excerpt_chars, what classification really sends
+# min_text_chars = 20                # a shorter extract counts as empty
+#
+# [[pdf_eval.method]]
+# name = "pdftotext-2p"
+# command = ["pdftotext", "-layout", "-enc", "UTF-8", "-f", "1", "-l", "2", "{input}", "-"]
+# [[pdf_eval.method]]
+# name = "pdf2md"
+# command = ["pdf2md", "{input}"]
+# timeout = "5m"
+# [[pdf_eval.method]]
+# name = "docling"                   # docling-serve over HTTP ...
+# url = "http://docling:5001"
+# timeout = "10m"
+# # path = "/v1/convert/file"        # ... and these if your release differs
+# # health = "/health"
+# # result = "document.md_content"

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -205,6 +206,45 @@ type Config struct {
 	Embedder Embedder `toml:"embedder"`
 	LLM      LLM      `toml:"llm"`
 	Classify Classify `toml:"classify"`
+	PDFEval  PDFEval  `toml:"pdf_eval"`
+}
+
+// PDFEval configures the I8 harness (cafi-server pdfeval): which extraction
+// methods are compared on a sample of PDFs.
+type PDFEval struct {
+	// Sample is the default number of PDFs (the --sample flag overrides it).
+	Sample int `toml:"sample"`
+	// ExcerptChars is how much of an extract the classifier gets; 0 takes
+	// [classify.summary] excerpt_chars, i.e. what classification really sees.
+	ExcerptChars int `toml:"excerpt_chars"`
+	// MinTextChars: an extract shorter than this counts as empty.
+	MinTextChars int `toml:"min_text_chars"`
+	// Methods are compared pairwise. Empty: pdftotext on two pages, pdf2md, and
+	// Docling (reported skipped until configured).
+	Methods []EvalMethod `toml:"method"`
+}
+
+// EvalMethod is one way to turn a PDF into text. Either Command (an argv run in
+// the processors' sandbox: {input} and {output_dir} are substituted, the text is
+// read from stdout) or URL (an HTTP service, Docling-serve's convert endpoint).
+// With neither, the method is reported as not configured and skipped.
+type EvalMethod struct {
+	Name    string   `toml:"name"`
+	Command []string `toml:"command"`
+	Timeout Duration `toml:"timeout"`
+
+	// HTTP service.
+	URL string `toml:"url"`
+	// Path of the conversion endpoint (default /v1/convert/file), Health the path
+	// asked at startup to know whether the service is there (default /health).
+	Path   string `toml:"path"`
+	Health string `toml:"health"`
+	// Field is the multipart field carrying the PDF (default "files"), Form the
+	// other fields (default to_formats = "md"), Result the dotted path of the text in
+	// the JSON answer (default document.md_content).
+	Field  string            `toml:"field"`
+	Form   map[string]string `toml:"form"`
+	Result string            `toml:"result"`
 }
 
 // On reports whether the embedder is enabled.
@@ -237,6 +277,9 @@ func Parse(data []byte, name string) (*Config, error) {
 		return nil, fmt.Errorf("AI configuration %s: %w", name, err)
 	}
 	if err := c.Classify.finish(); err != nil {
+		return nil, fmt.Errorf("AI configuration %s: %w", name, err)
+	}
+	if err := c.PDFEval.finish(); err != nil {
 		return nil, fmt.Errorf("AI configuration %s: %w", name, err)
 	}
 	return &c, nil
@@ -434,3 +477,63 @@ func (e Embedder) NormalizeOn() bool { return e.Normalize == nil || *e.Normalize
 
 // APIKey is the bearer token of the embedding service, from the environment.
 func APIKey() string { return os.Getenv("CAFI_EMBEDDER_API_KEY") }
+
+var methodName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+
+func (p *PDFEval) finish() error {
+	if p.Sample == 0 {
+		p.Sample = 30
+	}
+	if p.Sample < 1 || p.ExcerptChars < 0 {
+		return fmt.Errorf("[pdf_eval] sample must be positive and excerpt_chars not negative")
+	}
+	if p.MinTextChars == 0 {
+		p.MinTextChars = 20
+	}
+	if len(p.Methods) == 0 {
+		p.Methods = []EvalMethod{
+			{Name: "pdftotext-2p", Command: []string{"pdftotext", "-layout", "-enc", "UTF-8", "-f", "1", "-l", "2", "{input}", "-"}},
+			{Name: "pdf2md", Command: []string{"pdf2md", "{input}"}, Timeout: Duration(5 * time.Minute)},
+			{Name: "docling"},
+		}
+	}
+	if len(p.Methods) < 2 {
+		return fmt.Errorf("[pdf_eval] at least two methods are needed to compare")
+	}
+	seen := map[string]bool{}
+	for i := range p.Methods {
+		m := &p.Methods[i]
+		if !methodName.MatchString(m.Name) || seen[m.Name] {
+			return fmt.Errorf("[pdf_eval] method #%d: the name %q must be lower case letters, digits, . _ - and unique", i+1, m.Name)
+		}
+		seen[m.Name] = true
+		if len(m.Command) > 0 && m.URL != "" {
+			return fmt.Errorf("[pdf_eval] method %s: give a command or a url, not both", m.Name)
+		}
+		if m.Timeout == 0 {
+			m.Timeout = Duration(2 * time.Minute)
+		}
+		if m.URL != "" {
+			if !strings.HasPrefix(m.URL, "http://") && !strings.HasPrefix(m.URL, "https://") {
+				return fmt.Errorf("[pdf_eval] method %s: url must be http(s)", m.Name)
+			}
+			m.URL = strings.TrimRight(m.URL, "/")
+			if m.Path == "" {
+				m.Path = "/v1/convert/file"
+			}
+			if m.Health == "" {
+				m.Health = "/health"
+			}
+			if m.Field == "" {
+				m.Field = "files"
+			}
+			if m.Form == nil {
+				m.Form = map[string]string{"to_formats": "md"}
+			}
+			if m.Result == "" {
+				m.Result = "document.md_content"
+			}
+		}
+	}
+	return nil
+}

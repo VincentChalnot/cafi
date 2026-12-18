@@ -121,9 +121,8 @@ func Evaluate(ctx context.Context, d *db.DB, sourceID int, m *fixtures.Manifest,
 }
 
 func themeAgrees(dir *fixtures.DirLabel, got string, res *ThemeResolver) bool {
-	g := res.Canonical(got)
 	for _, want := range append([]string{dir.Theme}, dir.ThemeAliases...) {
-		if res.Canonical(want) == g || singular(Normalize(want)) == singular(Normalize(got)) {
+		if res.Same(want, got) {
 			return true
 		}
 	}

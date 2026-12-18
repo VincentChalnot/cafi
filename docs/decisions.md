@@ -1517,3 +1517,71 @@ The web UI for duplicates is still not built.
 `blob_phash` (hash as the same 64 bits in a signed bigint, flat flag, origin, band
 columns), `blob_phash_errors`, `duplicate_builds` / `_clusters` / `_members`. Down drops
 them. Numbered after C3's `00020`; renumbering expected at the rebase.
+
+## C10 — I8 harness (PDF extraction for classification), generic part
+
+### D121. Aggregates only, by construction
+
+The report type holds counts, rates and durations; there is no field in which a
+path, a name, a hash or a text could go, and tool errors are reduced to a kind
+(`timeout`, `tool_error`, `output_limit`, `other`) because a tool's stderr can quote
+the document. A test searches the text and JSON output for every file name, folder
+name, hash and expected word of the fixtures. The rationale is plan I8: whoever
+reads the results must not see the archive.
+
+### D122. Methods are configuration; Docling is optional and reported, not assumed
+
+`[pdf_eval]` lists methods: an argv run through the processors' sandbox runner
+(the same limits as indexing), or an HTTP service (multipart `files` + `to_formats=md`
+to a configurable path, text read at a configurable JSON path). A tool that is not
+installed, a service that does not answer its health check, or a method with
+neither command nor url is **skipped** with its reason and left out of the
+agreement table. The default Docling shape is docling-serve's as I know it
+(`/v1/convert/file`, `document.md_content`); it was **not** run against a real
+Docling here (none was available), only against a fake of that shape, which is why
+every part of it is a setting.
+
+### D123. What is classified, and what "kind" is for a file
+
+The file classifier of C7 is reused (`classify.Service.JudgeDocument`, the `files`
+prompt asked for one document in the context of its folder, nothing recorded), with
+the extract clipped to what classification really sends. A file decision has no
+project/block/mixed kind, so "kind" agreement is on the **outcome**: a verdict the
+model stands behind, an unsure one (under 0.5) or none. Theme agreement folds case,
+accents and plurals and honours the taxonomy's categories. `--blind-names` hides
+the file name, because names carry the topic and then hide what the extract adds.
+Empty extracts (scans: none of these methods OCR) classify on the name alone and are
+counted, not hidden.
+
+### D124. Sampling
+
+`ORDER BY md5(seed || blake3)`: the same seed on the same data draws the same PDFs
+independently of insertion order, and a larger sample contains a smaller one (no
+shuffling per call). Only PDFs reachable through a local source are sampled; those
+that live only on remote sources are counted and reported as unreadable here. A
+file that moved or changed since it was indexed is *unavailable* (hash checked, as
+the indexer does through the newly exported `indexer.AcquireLocal`), never a
+failure of a method.
+
+### D125. Verified, and what is not
+
+CI: fixtures + fake model, the real command and HTTP extractors against fakes.
+Run once with the real tools (poppler, pdf2md from the toolchain image) and the real
+model on the fixtures: both methods extract 12/12, 5 of the 12 are scans (empty
+for text methods), the decisions agree 100 % on those fixtures (a synthetic tree
+whose PDFs say little: it proves the harness, not the question). Not measured: the
+answer to I8 itself (needs real PDFs and Docling), Docling's real API.
+
+### D126. `pdfeval --root CODE=DIR`: a remote source read from a mounted directory
+
+Asked by the instance worker: the harness sampled only local sources, but the
+instance's PDFs live on a remote one. `--root CODE=DIR` (repeatable) is the same flag
+as `duplicates phash --root`: it says where a source's files are on this machine. A
+source with a root is readable like a local one (it enters the sample and the
+population); the rest is still counted as "only on remote sources". Two choices:
+the check is **always the BLAKE3** of the file, by asking the indexer's guard-railed
+`AcquireLocal` with a size and mtime that never match (a mount shows other mtimes, a
+copy can be corrupt, and the sample must never classify content under the wrong
+blob), and a file that fails it, is missing or lies outside the root is
+*unavailable*, never a failure of a method. The root is a command-line matter, not
+configuration: where a mount lives is a fact of one machine and one session.
