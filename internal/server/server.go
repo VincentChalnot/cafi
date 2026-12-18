@@ -14,6 +14,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/indexer"
 	"github.com/VincentChalnot/cafi/internal/paths"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
+	"github.com/VincentChalnot/cafi/internal/transfer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -380,6 +381,7 @@ func (s *IndexerServer) pullSession(ctx context.Context, hs *cafiv1.Handshake, s
 	}
 	sess.MaxConcurrent = int(hs.GetMaxConcurrentPulls())
 	sess.MaxBlobSize = hs.GetMaxBlobSize()
+	sess.Chunked = slices.Contains(hs.GetCapabilities(), transfer.Capability)
 	return sess
 }
 

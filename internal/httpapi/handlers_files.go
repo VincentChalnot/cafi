@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"mime"
 	"net/http"
@@ -97,7 +100,16 @@ func (s *Server) fileDownload(w http.ResponseWriter, r *http.Request, p *authn.P
 		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 		return errf(http.StatusTooManyRequests, CodeRateLimited, "too many downloads: slow down")
 	}
-	rc, err := s.cfg.Downloads.Open(r.Context(), targetOf(f))
+	// The rights are those of the moment bytes leave: checked once the file is open and again, by the
+	// stream itself, while a long transfer runs.
+	stillAllowed := func(ctx context.Context) error {
+		again, err := s.cfg.DB.FileFor(ctx, p.Access, f.FileID, true)
+		if err == nil && (again.Blake3 != f.Blake3 || again.SourceID != f.SourceID) {
+			err = db.ErrNotFound
+		}
+		return err
+	}
+	rc, err := s.cfg.Downloads.Open(download.WithCheck(r.Context(), stillAllowed), targetOf(f))
 	switch {
 	case err == nil:
 	case errors.Is(err, download.ErrOffline):
@@ -113,10 +125,8 @@ func (s *Server) fileDownload(w http.ResponseWriter, r *http.Request, p *authn.P
 		return internalErr(err)
 	}
 	defer func() { _ = rc.Close() }()
-	// The fetch can be long: the rights are those of the moment the bytes leave, not of the request.
-	again, aerr := s.cfg.DB.FileFor(r.Context(), p.Access, f.FileID, true)
-	if aerr != nil || again.Blake3 != f.Blake3 || again.SourceID != f.SourceID {
-		if aerr != nil && !errors.Is(aerr, db.ErrNotFound) && !errors.Is(aerr, db.ErrNoContentAccess) {
+	if aerr := stillAllowed(r.Context()); aerr != nil {
+		if !errors.Is(aerr, db.ErrNotFound) && !errors.Is(aerr, db.ErrNoContentAccess) {
 			return internalErr(aerr)
 		}
 		s.audit(r, p, "download_denied", f.SourceID, "", map[string]any{"file": f.FileID})
@@ -131,8 +141,21 @@ func (s *Server) fileDownload(w http.ResponseWriter, r *http.Request, p *authn.P
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	// The bytes of a digest never change: a validator derived from it lets a browser resume an
+	// interrupted download (If-Range) without being told the digest itself.
+	h.Set("ETag", downloadETag(f.Blake3))
 	http.ServeContent(w, r, "", time.Time{}, rc)
+	// ServeContent cannot report a failure after its headers left: the connection is cut short of
+	// the length it announced, which is what a truncated download must look like.
+	if e, ok := rc.(interface{ Err() error }); ok && e.Err() != nil {
+		s.log.Warn("download interrupted", "request_id", requestID(r), "file", f.FileID, "error", e.Err().Error())
+	}
 	return nil
+}
+
+func downloadETag(blake3 string) string {
+	sum := sha256.Sum256([]byte("cafi-download-etag:" + blake3))
+	return `"` + hex.EncodeToString(sum[:16]) + `"`
 }
 
 // attachment is a Content-Disposition that cannot be turned into a path or a header injection.

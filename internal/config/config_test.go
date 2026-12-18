@@ -76,3 +76,36 @@ func TestLoadHTTPSettings(t *testing.T) {
 		t.Errorf("configured: %+v", cfg)
 	}
 }
+
+func TestTransferSettings(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/test")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TransferGroup != 1<<20 || cfg.TransferWindow != 8 || cfg.DownloadReserve != 128<<20 || cfg.TransferResumeTTL.Minutes() != 30 {
+		t.Fatalf("defaults: group %d window %d reserve %d ttl %v", cfg.TransferGroup, cfg.TransferWindow, cfg.DownloadReserve, cfg.TransferResumeTTL)
+	}
+	t.Setenv("CAFI_TRANSFER_GROUP", "256KiB")
+	t.Setenv("CAFI_TRANSFER_WINDOW", "16")
+	t.Setenv("CAFI_TRANSFER_RESUME_TTL", "5m")
+	if cfg, err = Load(); err != nil || cfg.TransferGroup != 256<<10 || cfg.TransferWindow != 16 || cfg.TransferResumeTTL.Minutes() != 5 {
+		t.Fatalf("settings not read: %v %+v", err, cfg)
+	}
+	for name, bad := range map[string]string{
+		"CAFI_TRANSFER_GROUP":      "3MiB", // over 2 MiB: a slice would not fit a gRPC message
+		"CAFI_TRANSFER_WINDOW":     "0",
+		"CAFI_TRANSFER_RESUME_TTL": "soon",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, bad)
+			if _, err := Load(); err == nil {
+				t.Fatalf("%s=%s accepted", name, bad)
+			}
+		})
+	}
+	t.Setenv("CAFI_TRANSFER_GROUP", "3000")
+	if _, err := Load(); err == nil {
+		t.Fatal("a group that is not a power of two was accepted")
+	}
+}

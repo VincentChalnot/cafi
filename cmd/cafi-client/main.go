@@ -23,6 +23,7 @@ import (
 
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"github.com/VincentChalnot/cafi/internal/scanner"
+	"github.com/VincentChalnot/cafi/internal/transfer"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -765,7 +766,7 @@ func runScan(ctx context.Context, opts scanOptions) error {
 		}
 		hs := &cafiv1.Handshake{ClientVersion: "v1.0.0", SourceCode: sources[0].Code, SourceCodes: codes}
 		if pullOptions.MaxConcurrent > 0 {
-			hs.Capabilities = []string{"content-pull"}
+			hs.Capabilities = []string{"content-pull", transfer.Capability}
 			hs.MaxConcurrentPulls = uint32(pullOptions.MaxConcurrent)
 			hs.MaxBlobSize = pullOptions.MaxBlobSize
 		}
@@ -876,6 +877,10 @@ func runScan(ctx context.Context, opts scanOptions) error {
 					pulls.handle(msg.PullRequest)
 				case *cafiv1.ServerMessage_CancelPull:
 					pulls.cancel(msg.CancelPull.GetRequestId())
+				case *cafiv1.ServerMessage_ReadRange:
+					pulls.readRange(msg.ReadRange)
+				case *cafiv1.ServerMessage_CloseTransfer:
+					pulls.cancel(msg.CloseTransfer.GetRequestId())
 				case *cafiv1.ServerMessage_Heartbeat:
 					// Activity, already counted above.
 				case *cafiv1.ServerMessage_Stop:

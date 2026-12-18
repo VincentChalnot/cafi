@@ -17,6 +17,7 @@ import (
 
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"github.com/VincentChalnot/cafi/internal/staging"
+	"github.com/VincentChalnot/cafi/internal/transfer"
 	"github.com/zeebo/blake3"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -35,18 +36,32 @@ type AttachStream interface {
 // Options bound what a download can cost the server. Zero values take the
 // defaults.
 type Options struct {
-	// TempDir holds the private files a download is verified in (default: the
-	// system temporary directory). They are unlinked at creation: nothing
-	// persists, whatever happens to the process.
+	// Store is where a download's window of verified groups lives: a private,
+	// unlinked file counted in the staging quota while it is open (see
+	// staging.Transient.Window). Without a Store every client is served by the
+	// whole-file path below.
+	Store staging.Store
+	// Group is the size of the groups a chunked download is verified in, a power
+	// of two between 2 KiB and 2 MiB (default 1 MiB); Window is how many are
+	// fetched ahead of the reader (default 8). A download holds at most
+	// Window*Group bytes of the quota, whatever the size of the file.
+	Group  int64
+	Window int
+	// TempDir holds the private files the whole-file path (clients that do not
+	// speak chunked transfers) verifies a download in (default: the system
+	// temporary directory). They are unlinked at creation: nothing persists,
+	// whatever happens to the process.
 	TempDir string
 	// PerSession is the concurrent downloads one attached client serves (2),
 	// further capped by what the client announces.
 	PerSession int
-	// MaxBytes is the disk all running downloads may hold at once (8 GiB); a
-	// file larger than it can never be downloaded.
+	// MaxBytes is the disk all running whole-file downloads may hold at once
+	// (8 GiB); a file larger than it can never be downloaded through that path.
+	// Chunked downloads are not bounded by it.
 	MaxBytes int64
-	// Timeout bounds a whole download (1 h); Stall the wait for the next
-	// bytes (60 s).
+	// Timeout bounds a whole-file download, and the opening of a chunked one
+	// (the client reads the file once to build its tree) (1 h); Stall the
+	// silence after which a transfer is given up (60 s).
 	Timeout, Stall time.Duration
 	// Heartbeat is how often the server proves it is alive to an attached
 	// client (30 s); a client silent for Silence (90 s) is dropped.
@@ -54,6 +69,12 @@ type Options struct {
 }
 
 func (o *Options) defaults() {
+	if o.Group <= 0 {
+		o.Group = 1 << 20
+	}
+	if o.Window <= 0 {
+		o.Window = 8
+	}
 	if o.PerSession <= 0 {
 		o.PerSession = 2
 	}
@@ -100,6 +121,7 @@ func NewRelay(o Options) *Relay {
 }
 
 type session struct {
+	chunked bool // the client serves chunked transfers
 	relay   *Relay
 	stream  AttachStream
 	sources map[int]string // source id -> the code the client knows it by
@@ -108,7 +130,7 @@ type session struct {
 
 	sendMu   sync.Mutex
 	mu       sync.Mutex
-	active   map[string]*transfer
+	active   map[string]*pending
 	replaced bool
 	gone     chan struct{} // closed when the attachment ends
 }
@@ -134,7 +156,7 @@ func (r *Relay) Attach(ctx context.Context, stream AttachStream, granted map[str
 	if !slices.Contains(hs.GetCapabilities(), Capability) || hs.GetMaxConcurrentPulls() == 0 {
 		return status.Error(codes.FailedPrecondition, "the client does not serve downloads")
 	}
-	s := &session{relay: r, stream: stream, sources: map[int]string{}, active: map[string]*transfer{},
+	s := &session{chunked: slices.Contains(hs.GetCapabilities(), transfer.Capability), relay: r, stream: stream, sources: map[int]string{}, active: map[string]*pending{},
 		gone: make(chan struct{}), max: min(r.opts.PerSession, int(hs.GetMaxConcurrentPulls())), maxBlob: hs.GetMaxBlobSize()}
 	for _, code := range append([]string{hs.GetSourceCode()}, hs.GetSourceCodes()...) {
 		if id, ok := granted[code]; ok {
@@ -204,9 +226,11 @@ func (r *Relay) Attach(ctx context.Context, stream AttachStream, granted map[str
 
 // transfer is a download waiting for its answers; done is closed when it no
 // longer reads them, so the stream is never held by an answer nobody wants.
-type transfer struct {
+type pending struct {
 	ch   chan *cafiv1.ClientMessage
 	done chan struct{}
+	// onMsg, when set, takes every answer instead of ch (chunked transfers).
+	onMsg func(*cafiv1.ClientMessage)
 }
 
 // route hands an answer to the download waiting for it. An answer nobody waits
@@ -220,6 +244,12 @@ func (s *session) route(m *cafiv1.ClientMessage) {
 		id = x.BlobEnd.GetRequestId()
 	case *cafiv1.ClientMessage_BlobError:
 		id = x.BlobError.GetRequestId()
+	case *cafiv1.ClientMessage_BlobOpened:
+		id = x.BlobOpened.GetRequestId()
+	case *cafiv1.ClientMessage_BlobSlice:
+		id = x.BlobSlice.GetRequestId()
+	case *cafiv1.ClientMessage_BlobProgress:
+		id = x.BlobProgress.GetRequestId()
 	default:
 		return // heartbeats: the silence timer already counted them
 	}
@@ -227,6 +257,10 @@ func (s *session) route(m *cafiv1.ClientMessage) {
 	tr := s.active[id]
 	s.mu.Unlock()
 	if tr == nil {
+		return
+	}
+	if tr.onMsg != nil {
+		tr.onMsg(m)
 		return
 	}
 	select {
@@ -324,6 +358,9 @@ func (r *Relay) Open(ctx context.Context, t Target) (io.ReadSeekCloser, error) {
 	if uint64(t.Size) > s.maxBlob && s.maxBlob > 0 {
 		return nil, ErrRefused
 	}
+	if s.chunked && r.opts.Store != nil {
+		return s.openChunked(ctx, t)
+	}
 	if !r.reserve(t.Size) {
 		return nil, ErrBusy
 	}
@@ -339,7 +376,7 @@ func (r *Relay) Open(ctx context.Context, t Target) (io.ReadSeekCloser, error) {
 func (s *session) fetch(ctx context.Context, t Target) (*snapshot, error) {
 	r := s.relay
 	id := "dl-" + strconv.FormatUint(r.seq.Add(1), 10)
-	tr := &transfer{ch: make(chan *cafiv1.ClientMessage, 8), done: make(chan struct{})}
+	tr := &pending{ch: make(chan *cafiv1.ClientMessage, 8), done: make(chan struct{})}
 	s.mu.Lock()
 	if len(s.active) >= s.max {
 		s.mu.Unlock()

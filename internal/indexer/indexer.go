@@ -47,6 +47,11 @@ type Options struct {
 	// MaxBlobSize is the largest blob that is ever pulled from a client
 	// (default 2 GiB; 0 after defaulting is not possible: set it large).
 	MaxBlobSize int64
+	// TransferGroup is the size of the groups a chunked pull is verified in, a
+	// power of two from 2 KiB to 2 MiB (default 1 MiB); TransferWindow how many are
+	// asked for at once (default 8).
+	TransferGroup  int64
+	TransferWindow int
 	// MaxAttempts is how many times a blob is tried before it fails (default 3).
 	MaxAttempts int
 	// Lease is how long a claimed row may go unrenewed before it is reclaimed
@@ -85,6 +90,15 @@ func New(o Options) (*Service, error) {
 	}
 	if o.MaxBlobSize <= 0 {
 		o.MaxBlobSize = 2 << 30
+	}
+	if o.TransferGroup <= 0 {
+		o.TransferGroup = 1 << 20
+	}
+	if o.TransferGroup < 2048 || o.TransferGroup > 2<<20 || o.TransferGroup&(o.TransferGroup-1) != 0 {
+		return nil, fmt.Errorf("indexer: a transfer group is a power of two between 2 KiB and 2 MiB, not %d", o.TransferGroup)
+	}
+	if o.TransferWindow <= 0 {
+		o.TransferWindow = 8
 	}
 	if o.MaxAttempts <= 0 {
 		o.MaxAttempts = 3
