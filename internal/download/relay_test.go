@@ -280,12 +280,20 @@ func TestOpenBoundsCancellationsAndLoss(t *testing.T) {
 	if o := wait(t, ch); !errors.Is(o.err, ErrTimeout) {
 		t.Fatalf("stalled: %v", o.err)
 	}
+	// The stalled transfer told the client to stop before it returned: take that
+	// message off the queue so the next reads are the requests below.
+	if m := c.next(t).GetCancelPull(); m.GetRequestId() != req.GetRequestId() {
+		t.Fatalf("no CancelPull for the stalled %s: %v", req.GetRequestId(), m)
+	}
 
-	// Concurrency: two at once, the third is refused at once.
+	// Concurrency: two at once, the third is refused at once. A request reaching the
+	// client means its transfer holds its slot.
 	var pend []<-chan opened
 	for range 2 {
 		pend = append(pend, open(r, t.Context(), target("abc")))
-		c.next(t)
+		if c.next(t).GetPullRequest() == nil {
+			t.Fatal("the client was not sent a request")
+		}
 	}
 	if _, err := r.Open(t.Context(), target("abc")); !errors.Is(err, ErrBusy) {
 		t.Fatalf("third download: %v", err)
