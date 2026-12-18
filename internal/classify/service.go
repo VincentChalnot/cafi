@@ -336,6 +336,10 @@ func (s *Service) process(ctx context.Context, c *db.ClassifyClaim) error {
 	if err := s.scoreCoherence(ctx, f, cur); err != nil {
 		return err
 	}
+	// The baseline of the next rescan.
+	if err := s.DB.SnapshotFolder(ctx, f.SourceID, f.Path); err != nil {
+		return err
+	}
 	if cur.Kind == db.KindMixed {
 		return s.classifyFiles(ctx, f, sum, model)
 	}

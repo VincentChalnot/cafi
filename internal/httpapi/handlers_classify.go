@@ -37,7 +37,10 @@ type classificationDTO struct {
 	Confidence  float64 `json:"confidence"`
 	Source      string  `json:"source"`
 	NeedsReview bool    `json:"needs_review"`
-	DecidedAt   string  `json:"decided_at"`
+	// ReviewReason is content_changed for a human decision whose folder changed a
+	// lot after it was taken; null otherwise.
+	ReviewReason *string `json:"review_reason"`
+	DecidedAt    string  `json:"decided_at"`
 	// Score is the coherence score computed without the model.
 	Score *float64 `json:"score"`
 	// Candidate: the score says this folder is a thematic block.
@@ -50,7 +53,7 @@ func toClassificationDTO(c *db.FolderClass) *classificationDTO {
 	if c == nil {
 		return nil
 	}
-	return &classificationDTO{Kind: c.Kind, Theme: c.Theme, Confidence: round3(c.Confidence), Source: c.Source, NeedsReview: c.NeedsReview,
+	return &classificationDTO{Kind: c.Kind, Theme: c.Theme, Confidence: round3(c.Confidence), Source: c.Source, NeedsReview: c.NeedsReview, ReviewReason: c.ReviewReason,
 		DecidedAt: c.DecidedAt.UTC().Format(time.RFC3339), Score: round3p(c.Score), Candidate: c.Candidate, Disagreement: c.Disagreement}
 }
 

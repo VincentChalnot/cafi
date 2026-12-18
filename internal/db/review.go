@@ -59,7 +59,7 @@ func (f ReviewFilter) conditions(userID int) (string, []any, error) {
 	case ReviewDisagreement:
 		w += ` AND cd.source <> 'human' AND co.disagreement IS NOT NULL`
 	case ReviewNeedsReview:
-		w += ` AND cd.source <> 'human' AND cd.needs_review`
+		w += ` AND cd.needs_review`
 	case ReviewCandidates:
 		w += ` AND cd.source <> 'human' AND co.candidate AND (cd.id IS NULL OR cd.kind <> 'thematic_block')`
 	default:
@@ -117,7 +117,7 @@ func (d *DB) ReviewCounts(ctx context.Context, userID int, f ReviewFilter, maxCo
 		       count(*) FILTER (WHERE cd.id IS NULL),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND cd.confidence < $%d),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.disagreement IS NOT NULL),
-		       count(*) FILTER (WHERE cd.source <> 'human' AND cd.needs_review),
+		       count(*) FILTER (WHERE cd.needs_review),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.candidate AND (cd.id IS NULL OR cd.kind <> 'thematic_block'))
 		  `+folderFrom+` WHERE `+w, m), args...).Scan(&all, &un, &low, &dis, &rev, &cand)
 	return map[string]int64{ReviewAll: all, ReviewUnclassified: un, ReviewLowConfidence: low, ReviewDisagreement: dis, ReviewNeedsReview: rev, ReviewCandidates: cand}, err
@@ -273,7 +273,7 @@ func (d *DB) ClassificationProgress(ctx context.Context, userID int, source stri
 	p := &ClassificationProgress{ByKind: map[string]int64{}, BySource: map[string]int64{}, Prompts: map[string]int64{}, Queue: map[string]int64{}}
 	err := d.Pool.QueryRow(ctx, `
 		SELECT count(*), count(cd.id),
-		       count(*) FILTER (WHERE cd.source <> 'human' AND cd.needs_review),
+		       count(*) FILTER (WHERE cd.needs_review),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.candidate AND (cd.id IS NULL OR cd.kind <> 'thematic_block')),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.disagreement IS NOT NULL)
 		  `+folderFrom+` WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root')`,

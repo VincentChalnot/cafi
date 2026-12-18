@@ -269,3 +269,26 @@ names the paths.
 - `web/`: vitest on the marker (colour by kind, shade by confidence, human is
   certain, flags), the filters, the routes and the export file name;
   `svelte-check` and the build.
+
+## Incremental rescan (C9)
+
+- `internal/classify/rescan_test.go`, on PostgreSQL with the fake model: a source
+  never classified is left alone; nothing changed queues nothing; a new file queues
+  its folder and exactly its ancestors, and the model is asked about those and no
+  other; a file modified in place is detected; a vanished folder changes its
+  parent and leaves no queue or baseline row behind (its history stays); a new
+  folder gets its verdict; folders classified before snapshots existed are
+  baselined, not requeued; **a human decision is never overwritten, the model is
+  not asked about it, it is flagged only when its folder changed a lot (1 file in
+  10 does not, 1 in 2 does), the flag shows in the folder, the review list and
+  the API, and confirming again closes it**; the change measure on its own.
+- `cmd/cafi-client/rescan_acceptance_test.go`: **the real client and server**.
+  Scan the fixtures, classify the whole tree, rescan untouched (nothing queued),
+  edit a file in place (the folder and the root are looked at, the model is not
+  asked: nothing it sees changed), add a file (the folder and the root go back to
+  the model, nobody else).
+- `cmd/cafi-client/schedule_test.go`: the schedule specs (nightly slot, interval,
+  bad specs) and the loop on a fake clock (a failing scan is retried before the
+  next slot and the schedule goes on; it stops with its context).
+- `internal/folders`: the maintainer tells when a source was rebuilt (after a
+  scheduled rebuild and after a refresh).

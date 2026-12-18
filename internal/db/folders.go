@@ -43,13 +43,16 @@ type Folder struct {
 
 // FolderClass is the effective decision on a folder and its coherence.
 type FolderClass struct {
-	DecisionID  int64
-	Kind        string
-	Theme       string
-	Confidence  float64
-	Source      string
-	NeedsReview bool
-	DecidedAt   time.Time
+	DecisionID int64
+	Kind       string
+	Theme      string
+	Confidence float64
+	Source     string
+	// NeedsReview: marked to review, or a human decision whose folder changed a
+	// lot since (ReviewReason content_changed).
+	NeedsReview  bool
+	ReviewReason *string
+	DecidedAt    time.Time
 	// Score is the coherence score; nil when none was computed.
 	Score             *float64
 	Candidate         bool
@@ -113,7 +116,8 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 		{"direct statistics", `
 			CREATE TEMP TABLE cafi_direct ON COMMIT DROP AS
 			SELECT fp.folder, count(*)::bigint AS cnt, coalesce(sum(b.size), 0)::bigint AS size,
-			       min(fp.mtime) AS min_mtime, max(fp.mtime) AS max_mtime
+			       min(fp.mtime) AS min_mtime, max(fp.mtime) AS max_mtime,
+			       md5(string_agg(fp.filename || ':' || fp.blob_id || ':' || fp.mtime, ',' ORDER BY fp.filename COLLATE "C")) AS sig
 			  FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
 			 WHERE fp.source_id = $1 AND fp.deleted_at IS NULL
 			 GROUP BY fp.folder`, []any{sourceID}},
@@ -145,13 +149,13 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 			  ADD COLUMN project_role text, ADD COLUMN project_type text, ADD COLUMN project_category text,
 			  ADD COLUMN project_confidence text, ADD COLUMN project_markers text[] NOT NULL DEFAULT '{}',
 			  ADD COLUMN project_root_path text, ADD COLUMN subproject_count int NOT NULL DEFAULT 0,
-			  ADD COLUMN needs_review boolean NOT NULL DEFAULT false`, nil},
+			  ADD COLUMN needs_review boolean NOT NULL DEFAULT false, ADD COLUMN direct_sig text`, nil},
 		{"names", `
 			UPDATE cafi_nodes SET
 			  name = CASE WHEN depth = 0 THEN '' ELSE (string_to_array(path, '/'))[depth] END,
 			  parent_path = CASE WHEN depth = 0 THEN NULL ELSE array_to_string((string_to_array(path, '/'))[1:depth - 1], '/') END`, nil},
 		{"direct values", `
-			UPDATE cafi_nodes n SET direct_count = d.cnt, direct_size = d.size
+			UPDATE cafi_nodes n SET direct_count = d.cnt, direct_size = d.size, direct_sig = d.sig
 			  FROM cafi_direct d WHERE d.folder = n.path`, nil},
 		{"sub-folder counts", `
 			UPDATE cafi_nodes n SET folder_count = c.k
@@ -194,11 +198,11 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 			INSERT INTO folders (source_id, path, name, parent_id, depth, folder_count, direct_file_count, file_count,
 			                     direct_size, total_size, min_mtime, max_mtime, mime_counts, markers, updated_at,
 			                     project_role, project_type, project_category, project_confidence, project_markers,
-			                     project_root_id, subproject_count, needs_review)
+			                     project_root_id, subproject_count, needs_review, direct_sig)
 			SELECT $1, n.path, n.name, p.id, n.depth, n.folder_count, n.direct_count, n.file_count,
 			       n.direct_size, n.total_size, n.min_mtime, n.max_mtime, n.mime, n.markers, now(),
 			       n.project_role, n.project_type, n.project_category, n.project_confidence, n.project_markers,
-			       rt.id, n.subproject_count, n.needs_review
+			       rt.id, n.subproject_count, n.needs_review, n.direct_sig
 			  FROM cafi_nodes n
 			  LEFT JOIN folders p ON p.source_id = $1 AND p.path = n.parent_path
 			  LEFT JOIN folders rt ON rt.source_id = $1 AND rt.path = n.project_root_path
@@ -212,7 +216,8 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 			  project_role = EXCLUDED.project_role, project_type = EXCLUDED.project_type,
 			  project_category = EXCLUDED.project_category, project_confidence = EXCLUDED.project_confidence,
 			  project_markers = EXCLUDED.project_markers, project_root_id = EXCLUDED.project_root_id,
-			  subproject_count = EXCLUDED.subproject_count, needs_review = EXCLUDED.needs_review`,
+			  subproject_count = EXCLUDED.subproject_count, needs_review = EXCLUDED.needs_review,
+			  direct_sig = EXCLUDED.direct_sig`,
 			sourceID, depth); err != nil {
 			return 0, fmt.Errorf("writing folders of source %d at depth %d: %w", sourceID, depth, err)
 		}
@@ -347,7 +352,7 @@ const folderColumns = `f.id, f.source_id, s.code, f.path, f.name, f.parent_id, f
 	f.mime_counts, f.markers, f.updated_at, s.folders_built_at, s.index_changed_at,
 	f.project_role, f.project_type, f.project_category, f.project_confidence, f.project_markers, f.project_root_id,
 	f.subproject_count, f.needs_review,
-	cd.id, cd.kind, cd.theme, cd.confidence, cd.source, cd.needs_review, cd.created_at,
+	cd.id, cd.kind, cd.theme, cd.confidence, cd.source, cd.needs_review, cd.created_at, cd.review_reason,
 	co.score::float8, co.candidate, co.same_theme_children, co.disagreement`
 
 // folderFrom is the FROM clause of folderColumns: the folder, its source, its
@@ -355,8 +360,10 @@ const folderColumns = `f.id, f.source_id, s.code, f.path, f.name, f.parent_id, f
 // coherence row. The lateral join reads the decisions index, not the whole view.
 const folderFrom = `FROM folders f JOIN sources s ON s.id = f.source_id
 	LEFT JOIN LATERAL (
-	    SELECT d.id, d.kind, d.theme, d.confidence::float8 AS confidence, d.source, d.needs_review, d.created_at
+	    SELECT d.id, d.kind, d.theme, d.confidence::float8 AS confidence, d.source, d.created_at,
+	           d.needs_review OR rf.reason IS NOT NULL AS needs_review, rf.reason AS review_reason
 	      FROM decisions d
+	      LEFT JOIN review_flags rf ON rf.source_id = d.source_id AND rf.path = d.path AND d.source = 'human' AND rf.flagged_at > d.created_at
 	     WHERE d.source_id = f.source_id AND d.node_type = 'folder' AND d.path = f.path
 	     ORDER BY (d.source = 'human') DESC, d.id DESC LIMIT 1) cd ON true
 	LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path`
@@ -370,12 +377,12 @@ func scanFolder(row pgx.Row) (*Folder, error) {
 	var dConf, score *float64
 	var dReview, candidate, sameTheme *bool
 	var dAt *time.Time
-	var disagreement *string
+	var disagreement, reviewReason *string
 	err := row.Scan(&f.ID, &f.SourceID, &f.SourceCode, &f.Path, &f.Name, &f.ParentID, &f.Depth, &f.FolderCount,
 		&f.DirectFileCount, &f.FileCount, &f.DirectSize, &f.TotalSize, &f.MinMtime, &f.MaxMtime,
 		&f.MimeCounts, &f.Markers, &f.UpdatedAt, &f.FoldersBuiltAt, &f.IndexChangedAt,
 		&role, &pi.Type, &pi.Category, &pi.Confidence, &pi.Markers, &pi.RootID, &pi.SubprojectCount, &pi.NeedsReview,
-		&dID, &dKind, &dTheme, &dConf, &dSource, &dReview, &dAt, &score, &candidate, &sameTheme, &disagreement)
+		&dID, &dKind, &dTheme, &dConf, &dSource, &dReview, &dAt, &reviewReason, &score, &candidate, &sameTheme, &disagreement)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -387,7 +394,7 @@ func scanFolder(row pgx.Row) (*Folder, error) {
 		f.Project = &pi
 	}
 	if dID != nil {
-		c := &FolderClass{DecisionID: *dID, Kind: *dKind, Theme: *dTheme, Confidence: *dConf, Source: *dSource, NeedsReview: *dReview, DecidedAt: *dAt}
+		c := &FolderClass{DecisionID: *dID, Kind: *dKind, Theme: *dTheme, Confidence: *dConf, Source: *dSource, NeedsReview: *dReview, DecidedAt: *dAt, ReviewReason: reviewReason}
 		if score != nil {
 			c.Score, c.Candidate, c.SameThemeChildren, c.Disagreement = score, *candidate, *sameTheme, disagreement
 		}

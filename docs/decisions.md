@@ -1217,3 +1217,70 @@ the request: a few hundred labels embed in well under a second once cached.
   lists (Review) that link into the tree.
 - No live push: the dashboard polls every 5 s.
 - No bulk validation (validate-all-above-0.9): one folder at a time, on purpose.
+
+## C9 — Incremental rescan
+
+### D99. Change detection: a signature per folder, a baseline per classification
+
+The server cannot tell "changed" from "re-sent" with `last_seen_at`, so
+`folders.direct_sig` (md5 of the direct files' name, blob and mtime, computed in
+the same pass as the other folder statistics) says what a folder holds, and
+`classify_state` keeps what it held when it was last classified or decided. A
+rescan compares the two: changed = own files differ, new eligible folder with no
+verdict, or a folder that vanished (its parent changed). It is set-based SQL in
+one transaction under the source's advisory lock, like the rebuild. Folders
+classified before C9 have no baseline and take their present state as one at their
+first rescan (changes between their classification and the upgrade are not seen).
+
+### D100. Ancestors are requeued, siblings are not; the model is still not asked twice
+
+The changed folders and every ancestor up to the root that is worth a verdict
+return to the queue (a change inside a project requeues its root, which is the
+eligible ancestor). Bottom-up order and the idempotence of D79 do the rest: a
+folder requeued because a child changed is asked again only if its summary (the
+child decisions are in it) differs, and a file modified in place changes the
+signature but not what the model sees, so costs nothing. A source never
+classified is skipped, so a nightly rescan cannot start a classification of the
+whole NAS nobody asked for.
+
+### D101. Human decisions are flagged, not touched
+
+Append-only decisions cannot carry a flag, so `review_flags` does: a rescan
+flags a human decision when its folder changed by at least
+`[classify.rescan] human_change` (default 0.3) since the decision. The measure is
+the biggest of three things anyone would call "a lot": files added or removed
+(recursive count), names that differ (Jaccard on hashes of the direct names, at
+most 512 kept), size change. The flag is open while it is newer than the
+decision; *Validate* (re-confirm) or *Correct* writes a newer human decision and
+closes it, and snapshots the folder again so the next rescan measures from there.
+The folder reports `needs_review` with `review_reason: content_changed`; Review's
+"To review" list, the dashboard and the export include it. Validate on a human
+decision is `409 nothing_to_validate` unless it is flagged.
+
+### D102. Where the rescan runs
+
+After every rebuild of a source's folders (`Maintainer.OnRebuilt`), i.e. after any
+sync session, in the rebuilding goroutine; workers are woken if the process has
+any. `cafi-server classify rescan` does it by hand (rebuild + rescan, reports what
+changed). `[classify.rescan] enabled = false` turns the requeue off. Every rescan
+is logged in `rescan_log` (changed, requeued, flagged, baselined), shown on the
+dashboard.
+
+### D103. The schedule is the client's
+
+Scanning is the client's job (it owns the file system and the size+mtime state;
+the server has no scanner for client sources), so "scheduled rescan" is
+`cafi-client scan --schedule 03:00|6h`: a long-running mode, not a cron emulation
+on the server. A failed scan (server down, volume not mounted) retries after
+`--retry` or at the next slot, whichever first; it never exits on its own. Run it
+under systemd or a container with a restart policy.
+
+### D104. Not done in C9
+
+- No server-initiated scan: the server has no way to ask an offline client to
+  scan (daemon mode is a later phase).
+- The change measure is deliberately crude (counts, names, size). A document
+  rewritten in place with the same size is a change the signature sees (the folder
+  is requeued) but the human measure does not flag.
+- A moved folder is a vanished folder and a new one: its human decision stays on
+  the old path.

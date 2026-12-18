@@ -65,3 +65,37 @@ func TestMaintainerRebuildsScheduledSourcesAndBackfills(t *testing.T) {
 		t.Errorf("still needing folders: %v", ids)
 	}
 }
+
+func TestMaintainerTellsWhenASourceWasRebuilt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	d := db.New(testdb.Pool(t))
+	if err := d.RunMigrations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uid, _ := d.CreateUser(ctx, "vincent")
+	id, _ := d.CreateSource(ctx, uid, "a", 0, nil)
+	blob, _ := d.UpsertBlob(ctx, "h", "text/plain", 10)
+	_ = d.UpsertFilePath(ctx, id, "dir", "f.txt", blob, 100)
+
+	m := NewMaintainer(d, 10*time.Millisecond)
+	got := make(chan int, 4)
+	m.OnRebuilt(func(_ context.Context, sourceID int) {
+		// What the callback sees is the rebuilt state.
+		if f, err := d.GetFolderByPath(ctx, uid, "a", "dir"); err != nil || f.FileCount != 1 {
+			t.Errorf("not rebuilt yet: %v", err)
+		}
+		got <- sourceID
+	})
+	go m.Run(ctx)
+	m.Schedule(id)
+	if sid := <-got; sid != id {
+		t.Errorf("source %d", sid)
+	}
+	if err := m.Refresh(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if sid := <-got; sid != id {
+		t.Errorf("refresh: source %d", sid)
+	}
+}

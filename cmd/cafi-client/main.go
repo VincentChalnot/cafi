@@ -10,12 +10,14 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	ignore "github.com/sabhiram/go-gitignore"
@@ -448,14 +450,42 @@ func scanCmd() *cobra.Command {
 	var resetState bool
 	var allowEmpty bool
 	var verbose bool
+	var scheduleSpec string
+	var runNow bool
+	var retry time.Duration
 
 	cmd := &cobra.Command{
 		Use:   "scan",
-		Short: "Scan all configured sources and sync to server",
+		Short: "Scan all configured sources and sync to server (once, or on a schedule)",
+		Long: `Scan all configured sources and sync what changed to the server.
+
+Only files whose size or mtime moved are read again; the server then puts the
+folders that changed, and their ancestors, back in the classification queue.
+
+With --schedule the command keeps running and rescans on its own: "03:00" every
+night at that local time, "6h" every six hours. A failed scan is tried again
+after --retry. Run it under systemd, or a container with a restart policy.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runScan(parallelism, dryRun, resetState, verbose, allowEmpty)
+			if scheduleSpec == "" {
+				return runScan(parallelism, dryRun, resetState, verbose, allowEmpty)
+			}
+			next, err := parseSchedule(scheduleSpec)
+			if err != nil {
+				return err
+			}
+			if dryRun || resetState {
+				return fmt.Errorf("--schedule cannot be combined with --dry-run or --reset-state")
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runScheduled(ctx, next, runNow, retry, func() error {
+				return runScan(parallelism, false, false, verbose, allowEmpty)
+			}, time.Now, sleepCtx)
 		},
 	}
+	cmd.Flags().StringVar(&scheduleSpec, "schedule", "", `Keep running and scan on a schedule: a time of day ("03:00", local) or an interval ("6h")`)
+	cmd.Flags().BoolVar(&runNow, "run-now", false, "With --schedule: scan at startup too, not only at the next slot")
+	cmd.Flags().DurationVar(&retry, "retry", 15*time.Minute, "With --schedule: wait this long before trying again after a failed scan")
 	cmd.Flags().IntVar(&parallelism, "parallelism", 4, "Number of concurrent file readers (hashing); raise it on a network filesystem")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Scan only, do not connect to server or modify state")
 	cmd.Flags().BoolVar(&resetState, "reset-state", false, "Clear scan_state before scanning")

@@ -79,7 +79,7 @@ func renderExport(root *db.Folder, nodes []db.Folder, depth int, truncated bool,
 	for _, n := range nodes {
 		if n.Class != nil {
 			decided++
-			if n.Class.NeedsReview && n.Class.Source != db.SrcHuman {
+			if n.Class.NeedsReview {
 				review++
 			}
 		}
@@ -107,6 +107,8 @@ func renderExport(root *db.Folder, nodes []db.Folder, depth int, truncated bool,
 			fmt.Fprintf(&b, " (%.2f, %s)", c.Confidence, c.Source)
 			if c.NeedsReview && c.Source != db.SrcHuman {
 				b.WriteString(" ⚠ to review")
+			} else if c.NeedsReview {
+				b.WriteString(" ⚠ content changed since you decided")
 			}
 			if c.Disagreement != nil && c.Source != db.SrcHuman {
 				fmt.Fprintf(&b, " ⚠ %s", strings.ReplaceAll(*c.Disagreement, "_", " "))
@@ -203,6 +205,12 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *webauth.Pr
 		llmState["endpoint"] = ls.Endpoint
 	}
 	eligible := cp.Eligible
+	var rescan any
+	if lr, err := s.cfg.DB.LastRescan(ctx, p.UserID, source); err != nil {
+		return internalErr(err)
+	} else if lr != nil {
+		rescan = map[string]any{"at": lr.At.UTC().Format(time.RFC3339), "changed": lr.Changed, "requeued": lr.Requeued, "flagged": lr.Flagged, "baselined": lr.Baseline}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"source": source,
 		"inventory": map[string]any{
@@ -215,7 +223,8 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *webauth.Pr
 			"by_kind": cp.ByKind, "by_source": cp.BySource, "needs_review": cp.NeedsReview, "candidates": cp.Candidates,
 			"disagreements": cp.Disagreement, "file_decisions": cp.Files, "prompts": cp.Prompts, "queue": cp.Queue,
 		},
-		"llm": llmState,
+		"llm":    llmState,
+		"rescan": rescan,
 	})
 	return nil
 }

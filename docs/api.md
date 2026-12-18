@@ -99,14 +99,15 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 Every folder carries `classification` (null when not classified): `kind`
 (`project`, `thematic_block`, `mixed`, `unknown`), `theme`, `confidence`, `source`
 (`marker`, `llm`, `human`: a human decision always wins), `needs_review`,
-`decided_at`, and the coherence `score`, `candidate` and `disagreement`
-(`candidate_vs_llm`, `low_vs_block`) computed without the model.
+`decided_at`, `review_reason` (`content_changed`: a human decision whose folder changed a lot
+after a rescan; it stands, but is to confirm again) and the coherence `score`, `candidate` and
+`disagreement` (`candidate_vs_llm`, `low_vs_block`) computed without the model.
 
 | Method and path | What |
 |---|---|
 | `GET /api/v1/folders/{id}/classification` | The decision, its history (append-only, newest first), the coherence components, the place in the queue, and the decisions on the files of a mixed folder |
 | `POST /api/v1/folders/{id}/classification` | **Correct**: record a human decision `{kind, theme, note}`. Never sent to the model again; becomes a few-shot example |
-| `POST /api/v1/folders/{id}/classification/validate` | Confirm the current verdict as a human decision (`409 nothing_to_validate` if there is none) |
+| `POST /api/v1/folders/{id}/classification/validate` | Confirm the current verdict as a human decision, or confirm a flagged human decision again (`409 nothing_to_validate` if there is none to confirm) |
 | `POST /api/v1/folders/{id}/classification/prioritize` | Queue the subtree and put it ahead `{priority 0–99 (default 10), force}` |
 | `GET /api/v1/classification/review` | Folders to review: `filter` = `unclassified`, `low_confidence` (`max_confidence`, default 0.6), `disagreement`, `needs_review`, `candidates`, `all`; `source`, `path` (and below), `kind`, `limit`, `offset`. `counts` gives every filter's size in the same scope |
 | `GET /api/v1/folders/{id}/export?depth=&reasons=` | Markdown of the structure under a folder: statistics, decisions, reasons. No file names, no content. At most 3 000 folders |
@@ -115,7 +116,7 @@ Every folder carries `classification` (null when not classified): `kind`
 | `PATCH /api/v1/taxonomy/categories/{id}` | `{canonical?, status?}`: rename; `validated` offers it to the model, `rejected` hides it |
 | `POST /api/v1/taxonomy/categories/{id}/merge` | `{into}`: move its labels to another category (pinned) |
 | `POST /api/v1/taxonomy/labels/move` | `{label, category_id \| null}`: put a label in a category (pinned) or in none |
-| `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it |
+| `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it, and the latest rescan (what changed, what was queued, which human decisions were flagged) |
 
 All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
 `classification.edit`, `taxonomy`, `dashboard`, `export`.

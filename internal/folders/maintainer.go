@@ -32,6 +32,7 @@ type Maintainer struct {
 	Debounce time.Duration
 
 	mu      sync.Mutex
+	after   func(ctx context.Context, sourceID int)
 	pending map[int]bool
 	busy    bool
 	wake    chan struct{}
@@ -43,6 +44,24 @@ func NewMaintainer(database *db.DB, debounce time.Duration) *Maintainer {
 		debounce = DefaultDebounce
 	}
 	return &Maintainer{DB: database, Debounce: debounce, pending: map[int]bool{}, wake: make(chan struct{}, 1)}
+}
+
+// OnRebuilt sets a function called after the folders of a source were
+// recomputed (the classification rescan hangs here). It runs in the rebuilding
+// goroutine, so a slow one delays the next rebuild.
+func (m *Maintainer) OnRebuilt(f func(ctx context.Context, sourceID int)) {
+	m.mu.Lock()
+	m.after = f
+	m.mu.Unlock()
+}
+
+func (m *Maintainer) rebuilt(ctx context.Context, sourceID int) {
+	m.mu.Lock()
+	f := m.after
+	m.mu.Unlock()
+	if f != nil {
+		f(ctx, sourceID)
+	}
 }
 
 // Schedule requests a rebuild of a source's folders.
@@ -69,6 +88,7 @@ func (m *Maintainer) Refresh(ctx context.Context, sourceID int) error {
 		return err
 	}
 	log.Printf("folders: source %d rebuilt: %d folders in %s", sourceID, n, time.Since(start).Round(time.Millisecond))
+	m.rebuilt(ctx, sourceID)
 	return nil
 }
 
@@ -119,6 +139,7 @@ func (m *Maintainer) Run(ctx context.Context) {
 				continue
 			}
 			log.Printf("folders: source %d rebuilt: %d folders in %s", id, n, time.Since(start).Round(time.Millisecond))
+			m.rebuilt(ctx, id)
 		}
 		m.mu.Lock()
 		m.busy = false

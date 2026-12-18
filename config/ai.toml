@@ -98,3 +98,7 @@ weight_semantic = 1.0
 #
 # [classify.taxonomy]
 # similarity = 0.88                  # labels this similar join one category
+#
+# [classify.rescan]                  # after a sync session changed a classified source
+# enabled = true                     # changed folders and their ancestors go back in the queue
+# human_change = 0.3                 # a human decision is flagged "to review" when its folder changed this much
