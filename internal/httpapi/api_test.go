@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/testdb"
 	"github.com/VincentChalnot/cafi/internal/webauth"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const jwtSecret = "an-api-test-secret-of-at-least-32-bytes!!"
@@ -309,6 +312,42 @@ func TestPrivateHTTPDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("POST", "/api/v1/search", `{"filters":{"has_content":true}}`, 500, CodeInternal)
+	// The cause is still diagnosable: the type chain and the SQLSTATE (undefined_table), not the SQL.
+	if l := logs.String(); !strings.Contains(l, `"sqlstate":"42P01"`) || !strings.Contains(l, "pgconn.PgError") || !strings.Contains(l, `"level":"ERROR"`) {
+		t.Errorf("the 500 is not logged with its redacted cause: %s", l)
+	}
+}
+
+func TestInternalErrorCauseIsRedacted(t *testing.T) {
+	const secret = "secret-sentinel"
+	cause := fmt.Errorf("open /home/vincent/%s.pdf: %w", secret, errors.Join(context.DeadlineExceeded,
+		&pgconn.PgError{Code: "23505", ConstraintName: "uq_paths", Message: `duplicate key value (` + secret + `)`}))
+	serve := func(sensitive bool) (logs, body string) {
+		var buf bytes.Buffer
+		s := New(Config{Logger: slog.New(slog.NewJSONHandler(&buf, nil)), LogSensitive: sensitive})
+		h := s.accessLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeAPIError(w, internalErr(cause)) }))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/x/"+secret, nil))
+		id := rec.Header().Get("X-Request-ID")
+		if rec.Code != 500 || !strings.Contains(buf.String(), id) || !strings.Contains(rec.Body.String(), id) {
+			t.Fatalf("request ID missing: %s / %s", buf.String(), rec.Body.String())
+		}
+		return buf.String(), rec.Body.String()
+	}
+	logs, body := serve(false)
+	for _, want := range []string{`"sqlstate":"23505"`, `"constraint":"uq_paths"`, `"deadline_exceeded":true`, "pgconn.PgError", `"level":"ERROR"`} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log lacks %s: %s", want, logs)
+		}
+	}
+	if strings.Contains(logs+body, secret) || strings.Contains(logs, "/home/vincent") || strings.Contains(body, "sqlstate") {
+		t.Errorf("a secret or path leaked: %s | %s", logs, body)
+	}
+	// Opt-in, dangerous: the full text is logged, still never sent to the caller.
+	logs, body = serve(true)
+	if !strings.Contains(logs, secret+".pdf") || strings.Contains(body, secret) {
+		t.Errorf("CAFI_LOG_SENSITIVE: %s | %s", logs, body)
+	}
 }
 
 func TestPanicDiagnosticsArePrivate(t *testing.T) {

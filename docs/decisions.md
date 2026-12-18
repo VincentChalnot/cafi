@@ -2260,5 +2260,7 @@ record the design of the three specs; nothing is implemented by them.
 
 - Every response carries a server-generated `X-Request-ID` (128 random bits, hex; a caller-supplied value is ignored), repeated in `error.request_id`; the access log records it with the
   route template (never the URL, query, credentials or JTI), status, duration and, for errors, the code. Slow searches (≥ 500 ms) log timing and result count at WARN, never the request body.
-- 5xx answers and logs never contain the text of the underlying database, provider or embedder error: a message is a fixed phrase, and operators correlate by request ID with the access log.
-  Panics log the ID only, not the value or stack.
+- 5xx answers never contain the text of the underlying database, provider or embedder error: a message is a fixed phrase.
+- The cause is not lost: every 5xx access-log line (level `error`) carries the request ID, the route, the Go types of the error chain, the PostgreSQL SQLSTATE and constraint name, and whether a
+  context was canceled or timed out; never the query, paths, file names, tokens or search bodies. Panics log the ID, route and value type.
+- `CAFI_LOG_SENSITIVE=1` (dangerous, off by default, announced by a warning at startup) also logs the full error text, and the panic value and stack, for debugging.

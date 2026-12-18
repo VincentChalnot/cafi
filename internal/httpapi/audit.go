@@ -35,7 +35,7 @@ func (s *Server) audit(r *http.Request, p *authn.Principal, action string, sourc
 		e.SourceID = &sourceID
 	}
 	if err := s.cfg.DB.Audit(r.Context(), e); err != nil {
-		s.log.Error("writing the audit log", "action", action, "request_id", e.RequestID)
+		s.log.Error("writing the audit log", append([]any{"action", action, "request_id", e.RequestID}, s.causeAttrs(err)...)...)
 	}
 }
 

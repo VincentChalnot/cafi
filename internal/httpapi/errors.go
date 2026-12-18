@@ -40,6 +40,8 @@ type apiError struct {
 	Code    string
 	Message string
 	Details map[string]any
+	// cause is the internal error behind a 500: logged (redacted), never sent.
+	cause error
 }
 
 func (e *apiError) Error() string { return e.Code + ": " + e.Message }
@@ -68,7 +70,7 @@ type errorBody struct {
 func writeAPIError(w http.ResponseWriter, e *apiError) {
 	var b errorBody
 	if sw, ok := w.(*statusWriter); ok {
-		sw.code = e.Code
+		sw.code, sw.cause = e.Code, e.cause
 	}
 	b.Error.RequestID = w.Header().Get("X-Request-ID")
 	b.Error.Code, b.Error.Message, b.Error.Details = e.Code, e.Message, e.Details

@@ -260,6 +260,7 @@ are used for verification.
 | `HTTP_CORS_ORIGINS` | *(empty)* | Comma-separated allowed browser origins. |
 | `CAFI_JWT_SECRET` | —    | HMAC key (≥ 32 bytes) signing web tokens; required by `serve` and `webtoken create`. |
 | `CAFI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (HTTP access log). |
+| `CAFI_LOG_SENSITIVE` | *(unset)* | `1`: **dangerous**, also logs the full text of internal errors and panics, which can quote queries, paths, file names and tokens. Off, a 500 is logged with its request ID, route, error types, PostgreSQL SQLSTATE and constraint. Debugging only. |
 | `CAFI_AI_FILE` | *(unset: off)* | Model services configuration: embeddings ([docs/semantic-search.md](docs/semantic-search.md)) and the classification LLM ([docs/classification.md](docs/classification.md)); `CAFI_EMBEDDER_URL`, `CAFI_EMBEDDER_API_KEY`, `LLM_BASE_URL` and `LLM_API_KEY` override the endpoints and carry the keys. |
 | `CAFI_AUTH_FILE` | *(unset: web tokens only)* | Sign-in with an OIDC identity provider ([docs/identity.md](docs/identity.md), example `config/auth.toml`); `CAFI_SESSION_KEY` (32 random bytes, base64) encrypts the stored refresh tokens and `CAFI_OIDC_CLIENT_SECRET` carries the client secret. |
 | `CAFI_PROCESSORS_FILE` | *(unset: off)* | Content processors configuration ([docs/processors.md](docs/processors.md)). |

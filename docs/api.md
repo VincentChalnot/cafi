@@ -18,6 +18,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/sources
 | `HTTP_CORS_ORIGINS` | *(empty)* | Comma-separated allowlist of browser origins; no wildcard |
 | `CAFI_JWT_SECRET` | *(required by `serve` and `webtoken create`)* | HMAC key, at least 32 bytes. `cafi-server secret generate` prints one |
 | `CAFI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (HTTP access log, structured, on stderr) |
+| `CAFI_LOG_SENSITIVE` | *(unset)* | `1`: **dangerous**, also logs the full text of internal errors and panics (queries, paths, file names, tokens). Off, each 500 is logged at `error` level with `request_id`, `route`, `error_chain` (Go types), `sqlstate`/`constraint` for PostgreSQL errors and `canceled`/`deadline_exceeded` |
 
 `cafi-server serve` refuses to start without a valid `CAFI_JWT_SECRET`. TLS is
 terminated by a reverse proxy, as for gRPC.
@@ -111,7 +112,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | 413 | `preview_too_large` | The file is over the preview limits |
 | 422 | `preview_failed` | The tool refused or timed out (`Retry-After`) |
 | 429 | `rate_limited` | `Retry-After` in seconds |
-| 500 | `internal` | Unexpected server failure; database and provider diagnostics are not exposed |
+| 500 | `internal` | Unexpected server failure; the answer carries only `request_id`: the cause is in the server log (redacted) |
 | 503 | `not_ready` | `/readyz`: the database does not answer |
 | 503 | `auth_unavailable` | The identity provider cannot be reached (login only: web tokens and live sessions keep working) |
 | 503 | `embedder_unavailable` | `mode: semantic` and the embedding service does not answer (`hybrid` degrades instead) |

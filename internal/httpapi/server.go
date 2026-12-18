@@ -8,8 +8,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -64,6 +66,9 @@ type Config struct {
 	RateBurst int
 	// SearchTimeout is the statement timeout of every search.
 	SearchTimeout time.Duration
+	// LogSensitive also logs the full text of internal errors and panics
+	// (CAFI_LOG_SENSITIVE=1): it can quote queries, paths, file names and tokens.
+	LogSensitive bool
 	// SlowQuery is the duration above which search metrics are logged at WARN.
 	SlowQuery time.Duration
 	// Embedder turns a query into a vector for semantic search; nil disables the
@@ -360,9 +365,12 @@ func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, *authn
 }
 
 // Errors from providers and the database can include tokens, queries and paths.
-// Neither the public message nor operational logs may include their text.
-func internalErr(_ error) *apiError {
-	return errf(http.StatusInternalServerError, CodeInternal, "internal error")
+// The answer never carries their text; the access log records the cause in a
+// redacted form (causeAttrs) under the request ID.
+func internalErr(err error) *apiError {
+	e := errf(http.StatusInternalServerError, CodeInternal, "internal error")
+	e.cause = err
+	return e
 }
 
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
@@ -380,6 +388,7 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	code   string
+	cause  error
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -431,6 +440,7 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		}
 		if sw.status >= 500 {
 			level = slog.LevelError
+			attrs = append(attrs, s.causeAttrs(sw.cause)...)
 		}
 		s.log.Log(r.Context(), level, msg, attrs...)
 	})
@@ -439,8 +449,12 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			if recover() != nil {
-				s.log.Error("panic in handler", "request_id", requestID(r))
+			if v := recover(); v != nil {
+				attrs := []any{"request_id", requestID(r), "route", r.Pattern, "panic_type", fmt.Sprintf("%T", v)}
+				if s.cfg.LogSensitive {
+					attrs = append(attrs, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+				}
+				s.log.Error("panic in handler", attrs...)
 				if sw, ok := w.(*statusWriter); !ok || sw.status == 0 {
 					writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
 				}
