@@ -948,3 +948,194 @@ building the index at startup on a big corpus and leaves it to
 parallel maintenance workers. Until the index exists, queries stay exact (a
 sequential scan: correct but slow). The plan's 2 M-file target is therefore not
 claimed.
+
+## C7 — Classification by an LLM
+
+### D78. The LLM client: "unavailable" is a moment, never a verdict
+
+`internal/llm` calls `/v1/chat/completions` with `response_format: json_schema`
+(llama.cpp builds a grammar from it). Everything that means "the endpoint did
+not answer" — connection refused, DNS, timeout, a body cut in the middle (EOF
+while reading), HTTP 408/429/5xx (a model still loading answers 503) and a body
+that is not an answer — is an `UnavailableError`. The worker puts the folder
+back untouched, **without counting an attempt**, and polls `GET /v1/models`
+every `poll_interval` (60 s) until it answers, with no time window (decision 7).
+Only an answer that arrives and is unusable, or a 4xx, counts against the folder
+(`max_attempts`). Concurrency is a semaphore in the client (default 1) and the
+request timeout (default 5 min) is the "mid-request cut" guard: a 35B model on a
+desktop is slow, so it is generous. Our caller cancelling is not the endpoint's
+fault and is not reported as unavailable.
+
+### D79. Decisions: append-only, effective = human, else latest
+
+One table for folders and files (`node_type`), a trigger refusing `UPDATE`, a
+view `current_decisions` (human first, then the highest id). Kinds: the three of
+the plan plus `file` and `unknown` (a "to review" mark when the model gave no
+usable answer twice; never a guess). Idempotence is a **unique index** on node,
+source, prompt version, model and input hash (not on `unknown` rows, which are
+not verdicts and may be superseded by a later try); the runner also checks before
+asking, so an identical re-run costs no request. Marker decisions are recorded
+for project roots before the model runs (baseline theme from the tool, 0.9 or
+0.4 for weak markers, *to review* when weak); the model's verdict goes on top,
+and a disagreement with strong markers is flagged, not overridden. A human
+decision is never sent to the model again.
+
+### D80. The queue: folders worth a verdict, bottom-up, leases
+
+`classify_queue` holds folders with files that are not inside or nested in a
+project (a project is judged from its root). A folder is claimable only when no
+queued folder one level below it is pending or processing; order is priority,
+then depth descending. `prioritize` lowers the priority of a subtree. Leases and
+the reset at startup follow the other queues (one server per database).
+Enqueueing is explicit (`classify enqueue`): classifying a NAS is a decision of
+the owner, not a side effect of a scan. `[classify] run = true` lets `serve`
+work the queue.
+
+### D81. The summary: bounded, deterministic, versioned
+
+A JSON object (`summary_version` 1): path segments with an informative/generic
+flag, stats, a sample of names, sub-folders with their decisions, text excerpts,
+the project detection, the validated vocabulary and the few-shot examples.
+`Fit` shrinks it to `max_chars` by dropping the least valuable parts first. The
+sample is proportional per extension and evenly spread through the sorted names,
+so it is deterministic and covers the whole range. Generic names: a built-in
+French/English list, camera/hash/short-number patterns, trailing counters
+stripped ("Nouveau dossier (2)"), and `generic_names`/`generic_patterns` to
+extend. Only **validated** categories form the vocabulary: using the themes in
+use would make the input of a folder depend on the order of processing, and break
+idempotence. The coherence score is deliberately not in the summary.
+
+### D82. Prompts: English files in the repository, versioned, overridable
+
+`internal/classify/prompts/{folder,files}.md`, first line `version: folder.4`,
+embedded. `[llm] prompts_dir` overrides a prompt by file name; an override's
+version is its declared version plus a hash of its text. A test pins the hash of
+each shipped version, so editing a prompt without bumping its version fails the
+build. The theme is written in French whatever the prompt's language. Output
+schemas are in Go; values are checked after decoding (kind, confidence range,
+theme presence, reasons, one entry per file index). Unusable: one retry with the
+reason appended to the request, then `unknown` + *to review*.
+
+### D83. Coherence: a score and a candidate flag, not a second verdict
+
+`coherence(score, theme_share, date_score, prefix_score, candidate,
+same_theme_children, disagreement)` is derived data recomputed with each
+classification. Theme share groups the children's labels by embedding cosine
+(`theme_similarity` 0.85) weighted by file count, a mixed/undecided child weighing
+against; dates decay as `exp(-span/365 days)`; prefixes are the first two
+alphabetic words of the names, ignoring generic starts. The "parent of blocks of
+one theme becomes a block" rule and the threshold produce a **candidate** flag
+rather than a decision row: the plan says the disagreement between score and
+model is kept, and a rule-made decision with no author (`marker`, `llm` or
+`human`) would hide it. A UI or `classify status` can surface candidates and
+disagreements as the review list. Weights and thresholds are untuned defaults to
+judge on real data.
+
+### D84. Files of a mixed folder
+
+Classified in batches of `file_batch` (20) with the folder summary (without
+names, excerpts and examples), the vocabulary, and per file name, size, MIME,
+date and a short excerpt; one entry per index is required, else the batch is
+retried then marked *to review*. Each file gets a `file` decision with a theme;
+the batch hash is the input hash, so a batch is not asked twice. At most 5000
+files per folder are classified.
+
+### D85. Few-shot examples from human corrections
+
+A correction (`classify correct`) stores the embedding of the folder's
+*signature* (path, top types, a few names). For a folder to classify, the nearest
+corrections by cosine are its examples; without an embedder (or when it does not
+answer) the corrections nearest in the tree complete or replace them. Examples
+are in the summary, hence in its hash: a new correction re-opens the folders it
+resembles, which is the point.
+
+### D86. Taxonomy consolidation
+
+`classify taxonomy consolidate` embeds the distinct theme labels (normalised:
+case, accents), attaches each to the nearest existing non-rejected category when
+at least `similarity` (0.88) similar to its canonical name or a member, otherwise
+starts a **pending** category named by its most used spelling. Nothing a human
+touched moves (pinned labels, validated and rejected categories). Validate,
+rename, merge (pins), reject are CLI commands; a rejected category's labels are
+not proposed again. Comparison and evaluation resolve a theme to its category, so
+"Billing" and "Factures" agree once grouped.
+
+### D87. Reclassify, compare, evaluate
+
+`reclassify` requeues a subtree; with another prompt (a directory or an edit) the
+version differs, so the model is asked and the new verdicts sit beside the old
+ones. `compare --a V1 --b V2` reports per folder. The evaluation harness scores
+decisions against the fixtures manifest: confusion on `kind`, theme agreement
+(label, alias or category), coherence candidates against expected blocks. CI runs
+it with an oracle fake (answers read from the manifest, optionally wrong on
+purpose): that validates the pipeline and the harness, **not the quality of any
+model**. A real endpoint is evaluated on demand (`CAFI_EVAL_LLM_URL`).
+
+### D88. Not done in C7
+
+- No real model was run (none reachable from the build host): prompts are
+  untested against a real LLM and the thresholds are guesses. The evaluation
+  harness exists to tune them.
+- No API or UI exposure of decisions, candidates and the review list
+  (`classify status` and the SQL views are the interface); the Folder DTO does not
+  carry the classification yet.
+- Files outside mixed folders are not classified (a block's files follow their
+  folder); a mixed folder's sub-folders are classified as folders of their own.
+
+### D89. A reasoning model must be told not to think; answers get a token budget that fits
+
+First run against the real endpoint (llama.cpp serving Qwen3.6-35B): the model
+"thinks" before answering, the grammar does not apply to the thinking, and the
+thinking ate `max_tokens` — the answer came back empty with `finish_reason:
+length` (20 s per request instead of 3). `[llm.extra_body]` merges any fields into
+the request body; for llama.cpp, `[llm.extra_body.chat_template_kwargs]
+enable_thinking = false` fixes it. It is a generic pass-through because other
+servers reject unknown fields. Second finding: a batch of 20 files needs about
+1 700 tokens of answer, not 1 024: a batch gets `max(max_tokens, 80 × files +
+200)`, and an answer cut by the limit is asked again with **twice** the budget
+(the identical request would be cut at the same place).
+
+### D90. Evaluation of the real model on the fixtures tree, and the prompt iterations
+
+`classify` against `qwen3.6-35b` (llama.cpp, thinking off, concurrency 1,
+temperature 0), the 59 labelled directories of the fixtures tree (synthetic),
+seed 42, 65 requests, ~4 min 10 s per run (**≈ 800–860 folders/hour**, 3–4 s per
+request; the file batches are the slow part):
+
+| Prompt | Kind accuracy | Theme agreement | Unusable first answers | Marked to review |
+|---|---|---|---|---|
+| `folder.1` | 53/59 (90 %) | 12/45 (27 %)¹ | 1/65 (cut by thinking budget) | 1 |
+| `folder.2` | 58/59 (98 %) | 31/46 (67 %)¹ | 1/65 | 20 files (batch cut at 1 024 tokens) |
+| `folder.3` (+ token budget) | 56/59 (95 %) | 30/45 (67 %)¹ | 0/64 | 0 |
+| `folder.4` (shipped) | 57/59 (97 %) | 37/46 (80 %)² | 0/64 | 0 |
+
+¹ strict label comparison; ² plural folded ("Jeux vidéo" = "Jeu vidéo").
+
+What the runs showed, and what changed in the prompt: (1) containers of projects
+("Créations/3D") were called blocks → "a folder that merely groups projects is
+mixed"; (2) sub-folders that are blocks of one broad domain make a block of that
+domain ("Photos"), not "mixed"; (3) themes carried details (years, project names:
+"Impôts 2021", "Montage vidéo Vacances Corse 2021") → "name the broad domain, not
+the details", children keep the parent's theme; (4) software projects were all
+"Développement logiciel" → domain list (games, websites, electronics, data
+analysis, video, music, photos), which in turn made a Reaper project a "Montage
+vidéo" until music and photos were listed too.
+
+Remaining misses of `folder.4` are arguable rather than wrong: `Créations/Photo`
+(one Lightroom catalogue) and `Notes` called a block, `Photos/2019` called "Photos
+de voyage" and not "Photos" (the model names the subject of the year folder),
+"Dossiers médicaux" for "Santé". The confusion matrix: 0 projects missed, 0 blocks
+called mixed, 2 mixed folders called blocks. Coherence candidates: 10 of the 20
+expected blocks, 4 false positives among mixed folders, 5 score/model
+disagreements.
+
+**Caveat on overfitting.** The prompt was tuned on this synthetic tree, which also
+produced the expectations; the examples in the prompt were chosen not to repeat
+the manifest's themes, but the 59 folders are the only evidence. The numbers say
+the pipeline and the prompt work on a model of this class; they do not predict
+the accuracy on the real NAS, which Vincent has to judge (and correct: the few-shot
+examples are made for that).
+
+Operational data: the model is free of rate limits but the box is shared; at
+~800 folders/hour a home of 20 000 folders is a day of GPU time, bottom-up and
+resumable.

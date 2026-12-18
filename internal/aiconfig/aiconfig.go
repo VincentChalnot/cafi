@@ -7,6 +7,7 @@ package aiconfig
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -81,9 +82,112 @@ type SearchWeights struct {
 	Semantic float64 `toml:"weight_semantic"`
 }
 
+// LLM configures the chat model used by classification (C7): any server that
+// speaks the OpenAI chat completions API with JSON-schema constrained output
+// (llama.cpp's server, vLLM, OpenAI).
+type LLM struct {
+	Enabled *bool `toml:"enabled"`
+	// Endpoint is the base URL ("http://desktop:8080"); LLM_BASE_URL overrides it
+	// and LLM_API_KEY carries a bearer token.
+	Endpoint string `toml:"endpoint"`
+	// Model is sent with every request; empty takes the first model the server
+	// lists (llama.cpp serves one).
+	Model string `toml:"model"`
+	// Timeout bounds one request (a 35B model on a desktop GPU is slow: minutes).
+	// A request that exceeds it is cut and the node goes back to the queue.
+	Timeout Duration `toml:"timeout"`
+	// PollInterval: an absent endpoint is asked again this often, with no time
+	// window and no definitive failure (plan decision 7).
+	PollInterval Duration `toml:"poll_interval"`
+	// Concurrency is the number of simultaneous requests (1: the model is the
+	// bottleneck and the machine is shared).
+	Concurrency int     `toml:"concurrency"`
+	Temperature float64 `toml:"temperature"`
+	MaxTokens   int     `toml:"max_tokens"`
+	// Seed makes sampling reproducible where the server supports it (0 = unset).
+	Seed int `toml:"seed"`
+	// ExtraBody is merged into every request body, for what the server needs
+	// beyond the OpenAI API. llama.cpp with a reasoning model (Qwen3...) must be
+	// told not to think, or the thinking eats max_tokens and the answer is cut:
+	//   [llm.extra_body.chat_template_kwargs]
+	//   enable_thinking = false
+	ExtraBody map[string]any `toml:"extra_body"`
+	// PromptsDir holds instance-level prompt overrides (see internal/classify).
+	PromptsDir string `toml:"prompts_dir"`
+}
+
+// On reports whether the LLM is enabled: explicitly, or by having an endpoint.
+func (l LLM) On() bool {
+	if l.Enabled != nil {
+		return *l.Enabled
+	}
+	return l.Endpoint != ""
+}
+
+// Classify tunes classification: what the summary of a folder holds, how
+// coherence is scored, how themes are consolidated.
+type Classify struct {
+	// Run starts the classification workers inside "serve" (otherwise the queue is
+	// worked by "cafi-server classify run"). Enqueueing is always explicit.
+	Run bool `toml:"run"`
+	// MaxAttempts is how often a node is tried when the answer is unusable
+	// before it is left "to review" (an unavailable endpoint never counts).
+	MaxAttempts int `toml:"max_attempts"`
+	// GenericNames and GenericPatterns extend the built-in list of folder names
+	// that say nothing ("Nouveau dossier", "tmp"): case- and accent-insensitive
+	// exact names, and regular expressions.
+	GenericNames    []string `toml:"generic_names"`
+	GenericPatterns []string `toml:"generic_patterns"`
+	// FileBatch is how many files of a mixed folder go in one request.
+	FileBatch int `toml:"file_batch"`
+	// Taxonomy names the themes already validated: offered to the model as the
+	// vocabulary to reuse.
+	VocabularySize int `toml:"vocabulary_size"`
+
+	Summary   Summary   `toml:"summary"`
+	Coherence Coherence `toml:"coherence"`
+	Taxonomy  Taxonomy  `toml:"taxonomy"`
+}
+
+// Summary bounds the summary of a folder sent to the model.
+type Summary struct {
+	SampleNames  int `toml:"sample_names"`
+	Excerpts     int `toml:"excerpts"`
+	ExcerptChars int `toml:"excerpt_chars"`
+	Children     int `toml:"children"`
+	FewShot      int `toml:"few_shot"`
+	// MaxChars is the hard cap of the whole summary.
+	MaxChars int `toml:"max_chars"`
+}
+
+// Coherence tunes the score computed without the LLM.
+type Coherence struct {
+	// Threshold above which a folder is a candidate thematic_block.
+	Threshold float64 `toml:"threshold"`
+	// LowThreshold below which a thematic_block verdict of the LLM disagrees
+	// with the score.
+	LowThreshold float64 `toml:"low_threshold"`
+	// ThemeSimilarity: two theme labels at least this similar (cosine of their
+	// embeddings) count as the same theme.
+	ThemeSimilarity float64 `toml:"theme_similarity"`
+	WeightTheme     float64 `toml:"weight_theme"`
+	WeightDates     float64 `toml:"weight_dates"`
+	WeightPrefix    float64 `toml:"weight_prefix"`
+	// DateScaleDays: the date component is exp(-span/scale).
+	DateScaleDays float64 `toml:"date_scale_days"`
+}
+
+// Taxonomy tunes the consolidation of theme labels.
+type Taxonomy struct {
+	// Similarity: labels at least this similar join one category.
+	Similarity float64 `toml:"similarity"`
+}
+
 // Config is the AI configuration file.
 type Config struct {
 	Embedder Embedder `toml:"embedder"`
+	LLM      LLM      `toml:"llm"`
+	Classify Classify `toml:"classify"`
 }
 
 // On reports whether the embedder is enabled.
@@ -112,14 +216,114 @@ func Parse(data []byte, name string) (*Config, error) {
 	if err := c.Embedder.finish(); err != nil {
 		return nil, fmt.Errorf("AI configuration %s: %w", name, err)
 	}
+	if err := c.LLM.finish(); err != nil {
+		return nil, fmt.Errorf("AI configuration %s: %w", name, err)
+	}
+	if err := c.Classify.finish(); err != nil {
+		return nil, fmt.Errorf("AI configuration %s: %w", name, err)
+	}
 	return &c, nil
 }
+
+func (l *LLM) finish() error {
+	if u := os.Getenv("LLM_BASE_URL"); u != "" {
+		l.Endpoint = u
+	}
+	if !l.On() {
+		return nil
+	}
+	if l.Endpoint == "" {
+		return fmt.Errorf("[llm] endpoint is required (or LLM_BASE_URL)")
+	}
+	if !strings.HasPrefix(l.Endpoint, "http://") && !strings.HasPrefix(l.Endpoint, "https://") {
+		return fmt.Errorf("[llm] endpoint %q must be an http(s) URL", l.Endpoint)
+	}
+	if l.Timeout == 0 {
+		l.Timeout = Duration(5 * time.Minute)
+	}
+	if l.PollInterval == 0 {
+		l.PollInterval = Duration(60 * time.Second)
+	}
+	if l.Concurrency == 0 {
+		l.Concurrency = 1
+	}
+	if l.Concurrency < 1 {
+		return fmt.Errorf("[llm] concurrency must be positive")
+	}
+	if l.MaxTokens == 0 {
+		l.MaxTokens = 1024
+	}
+	if l.Temperature < 0 || l.Temperature > 2 {
+		return fmt.Errorf("[llm] temperature must be between 0 and 2")
+	}
+	return nil
+}
+
+func (c *Classify) finish() error {
+	if c.MaxAttempts == 0 {
+		c.MaxAttempts = 3
+	}
+	if c.FileBatch == 0 {
+		c.FileBatch = 20
+	}
+	if c.VocabularySize == 0 {
+		c.VocabularySize = 30
+	}
+	sm := &c.Summary
+	for _, d := range []struct {
+		v   *int
+		def int
+	}{{&sm.SampleNames, 30}, {&sm.Excerpts, 3}, {&sm.ExcerptChars, 300}, {&sm.Children, 25}, {&sm.FewShot, 3}, {&sm.MaxChars, 12000}} {
+		if *d.v == 0 {
+			*d.v = d.def
+		}
+		if *d.v < 0 {
+			return fmt.Errorf("[classify.summary] values must not be negative")
+		}
+	}
+	co := &c.Coherence
+	if co.Threshold == 0 {
+		co.Threshold = 0.75
+	}
+	if co.LowThreshold == 0 {
+		co.LowThreshold = 0.35
+	}
+	if co.ThemeSimilarity == 0 {
+		co.ThemeSimilarity = 0.85
+	}
+	if co.WeightTheme == 0 && co.WeightDates == 0 && co.WeightPrefix == 0 {
+		co.WeightTheme, co.WeightDates, co.WeightPrefix = 0.5, 0.2, 0.3
+	}
+	if co.DateScaleDays == 0 {
+		co.DateScaleDays = 365
+	}
+	if co.Threshold <= co.LowThreshold || co.Threshold > 1 || co.LowThreshold < 0 {
+		return fmt.Errorf("[classify.coherence] threshold must be above low_threshold, both within 0 and 1")
+	}
+	if co.ThemeSimilarity <= 0 || co.ThemeSimilarity > 1 {
+		return fmt.Errorf("[classify.coherence] theme_similarity must be within 0 and 1")
+	}
+	if c.Taxonomy.Similarity == 0 {
+		c.Taxonomy.Similarity = 0.88
+	}
+	if c.Taxonomy.Similarity <= 0 || c.Taxonomy.Similarity > 1 {
+		return fmt.Errorf("[classify.taxonomy] similarity must be within 0 and 1")
+	}
+	return nil
+}
+
+// LLMKey is the bearer token of the LLM server, from the environment.
+func LLMKey() string { return os.Getenv("LLM_API_KEY") }
 
 // finish applies defaults and validates. A disabled embedder is not validated
 // beyond its syntax: its section may be a placeholder.
 func (e *Embedder) finish() error {
 	if u := os.Getenv("CAFI_EMBEDDER_URL"); u != "" {
 		e.Endpoint = u
+	}
+	if reflect.ValueOf(*e).IsZero() { // no [embedder] section, no environment: the service is not configured
+		off := false
+		e.Enabled = &off
 	}
 	if !e.On() {
 		return nil

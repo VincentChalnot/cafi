@@ -49,3 +49,52 @@ rrf_k = 60
 weight_filename = 1.0
 weight_content = 1.0
 weight_semantic = 1.0
+
+# ---------------------------------------------------------------------------
+# Classification (C7): a chat model that says what each folder is.
+# Any OpenAI-compatible server with JSON-schema constrained output: llama.cpp's
+# `llama-server` (a Qwen-class model on the desktop GPU), vLLM, OpenAI...
+# Commented out = classification off. See docs/classification.md.
+# ---------------------------------------------------------------------------
+# [llm]
+# endpoint = "http://desktop:8080"   # or LLM_BASE_URL; LLM_API_KEY carries a bearer token
+# model = ""                         # empty: the first model the server lists
+# timeout = "5m"                     # one request; beyond it the request is cut and the folder goes back to the queue
+# poll_interval = "60s"              # an absent endpoint is asked again this often, forever, never a failure
+# concurrency = 1
+# temperature = 0.0
+# max_tokens = 1024
+# seed = 0                           # 0: unset
+# prompts_dir = ""                   # instance-level prompt overrides: folder.md, files.md (see docs/classification.md)
+# Anything else the server needs in the request body, as sub-tables (keep them after the keys above):
+# llama.cpp with a reasoning model (Qwen3...) must be told not to think, or the thinking eats max_tokens:
+# [llm.extra_body.chat_template_kwargs]
+# enable_thinking = false
+#
+# [classify]
+# run = false                        # true: "serve" works the queue itself; otherwise "cafi-server classify run"
+# max_attempts = 3                   # unusable answers or rejected requests (an unavailable endpoint never counts)
+# generic_names = ["Chantier"]       # more folder names that say nothing, besides the built-in list
+# generic_patterns = ['^zz.*$']      # and regular expressions (on the folded name)
+# file_batch = 20                    # files of a mixed folder per request
+# vocabulary_size = 30               # validated themes offered to the model
+#
+# [classify.summary]                 # what the model sees of a folder (bounded)
+# sample_names = 30
+# excerpts = 3
+# excerpt_chars = 300
+# children = 25
+# few_shot = 3
+# max_chars = 12000
+#
+# [classify.coherence]               # the score computed without the model
+# threshold = 0.75                   # above: candidate thematic_block
+# low_threshold = 0.35               # below: a thematic_block verdict disagrees with the score
+# theme_similarity = 0.85            # two theme labels this similar (embeddings) are one theme
+# weight_theme = 0.5
+# weight_dates = 0.2
+# weight_prefix = 0.3
+# date_scale_days = 365
+#
+# [classify.taxonomy]
+# similarity = 0.88                  # labels this similar join one category

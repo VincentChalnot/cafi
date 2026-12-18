@@ -27,6 +27,10 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
 - **Embeddings and semantic search**: vectors of the extracted content from an HTTP
   service (TEI, OpenAI-compatible), BM25 + vector + filename retrieval fused in
   one ranking ([docs/semantic-search.md](docs/semantic-search.md)).
+- **Classification by an LLM**: every folder is a project, a thematic block or
+  mixed, with a theme and reasons; bottom-up, append-only decisions, human
+  corrections win, coherence score, theme taxonomy, prompt comparison and an
+  evaluation harness ([docs/classification.md](docs/classification.md)).
 - **HTTP API and web UI** — folder tree with statistics, search, project list
   ([docs/api.md](docs/api.md), [`web/`](web/README.md)).
 - **Content extraction** on the server with sandboxed, declarative processors
@@ -208,7 +212,7 @@ are used for verification.
 | `HTTP_CORS_ORIGINS` | *(empty)* | Comma-separated allowed browser origins. |
 | `CAFI_JWT_SECRET` | —    | HMAC key (≥ 32 bytes) signing web tokens; required by `serve` and `webtoken create`. |
 | `CAFI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (HTTP access log). |
-| `CAFI_AI_FILE` | *(unset: off)* | Embedding service configuration ([docs/semantic-search.md](docs/semantic-search.md)); `CAFI_EMBEDDER_URL` and `CAFI_EMBEDDER_API_KEY` override the endpoint and carry the key. |
+| `CAFI_AI_FILE` | *(unset: off)* | Model services configuration: embeddings ([docs/semantic-search.md](docs/semantic-search.md)) and the classification LLM ([docs/classification.md](docs/classification.md)); `CAFI_EMBEDDER_URL`, `CAFI_EMBEDDER_API_KEY`, `LLM_BASE_URL` and `LLM_API_KEY` override the endpoints and carry the keys. |
 | `CAFI_PROCESSORS_FILE` | *(unset: off)* | Content processors configuration ([docs/processors.md](docs/processors.md)). |
 | `CAFI_STAGING_DIR`, `CAFI_STAGING_MAX_BYTES`, `CAFI_MAX_BLOB_SIZE`, `CAFI_INDEX_WORKERS` | `/var/lib/cafi/staging`, `10GiB`, `2GiB`, `2` | Staging area, its cap, the largest blob pulled, parallel extractions. |
 | `CAFI_MARKERS_FILE` | *(empty)* | YAML file extending the project marker table ([docs/projects.md](docs/projects.md)). |

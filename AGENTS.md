@@ -106,6 +106,7 @@ internal/fixtures fixture tree + manifest oracle   internal/fakellm  fake LLM AP
 internal/testdb   PostgreSQL pool for tests        internal/paths    path normalisation
 internal/markers  project marker table, detection  internal/httpapi  HTTP API (api/openapi.yaml)
 internal/embed    embedding client, chunker, service  internal/aiconfig  CAFI_AI_FILE (config/ai.toml)
+internal/llm      OpenAI-compatible chat client      internal/classify  summaries, prompts, decisions, coherence
 internal/indexer  content queue, workers, pull       internal/processors  processor config, sandbox runner
 internal/staging  transient staging store            config/processors.toml  reference processors
 web/              Svelte + Vite UI (static bundle) internal/folders  folder maintenance worker
