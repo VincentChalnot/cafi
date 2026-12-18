@@ -1,0 +1,51 @@
+# Reference configuration of the model services of cafi-server (CAFI_AI_FILE).
+# Unset: no embeddings, no semantic search. Unknown keys are errors.
+
+# Text embeddings (spec 06): the vectors of the extracted content, of search
+# queries and of theme labels, from an HTTP service.
+#
+# The default model of the instance is intfloat/multilingual-e5-small served by
+# text-embeddings-inference (TEI) on CPU: multilingual (the corpus is mostly
+# French), 384 dimensions (a 2.3M-chunk corpus is ~1.8 GB of halfvec, ~3.5 GB
+# with HNSW), 512 tokens of context. e5 models are trained with "query: " and
+# "passage: " prefixes: they are configuration, not constants.
+[embedder]
+enabled = true
+# Base URL; CAFI_EMBEDDER_URL overrides it, CAFI_EMBEDDER_API_KEY is a bearer token.
+endpoint = "http://embeddings:80"
+# openai: POST /v1/embeddings (OpenAI, llama.cpp, TEI's compatible route);
+# tei: POST /embed (TEI native); ollama: POST /api/embed.
+api = "openai"
+model = "intfloat/multilingual-e5-small"
+dimension = 384            # at most 768: stored as halfvec
+normalize = true
+query_prefix = "query: "
+passage_prefix = "passage: "
+label_prefix = "query: "   # theme labels are compared with one another (e5: symmetric task)
+batch_size = 32            # texts per request, also blobs claimed per step
+concurrency = 2
+timeout = "60s"
+poll_interval = "60s"      # an unreachable service is tried again this often, never a failure
+max_attempts = 3
+max_chunks_per_blob = 2000
+index_max_rows = 200000    # the HNSW index is built at startup up to this many vectors; beyond: `cafi-server embed index`
+
+# A block longer than max_chars is cut in chunks that overlap and never cross
+# the block (a "page 7" hit stays page 7). 1500 characters is about 400 tokens:
+# within the 512 of e5-small, for French.
+[embedder.chunking]
+max_chars = 1500
+overlap = 150
+
+# Do not embed the blocks of a processor when the blob also has the content of
+# another one: the first pages of a PDF are in its full Markdown.
+[embedder.supersede]
+pdftext = ["pdf2md"]
+
+# Fusion of the arms of a hybrid search (reciprocal rank fusion).
+[embedder.search]
+k = 200
+rrf_k = 60
+weight_filename = 1.0
+weight_content = 1.0
+weight_semantic = 1.0

@@ -1,0 +1,318 @@
+package embed
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/VincentChalnot/cafi/internal/aiconfig"
+	"github.com/VincentChalnot/cafi/internal/db"
+)
+
+// Service embeds the extracted content of blobs in the background. It uses the
+// same mechanics as content indexation: a durable queue (embed_queue), leases
+// that survive restarts, retries with backoff, and workers that need neither an
+// online client nor the original file.
+type Service struct {
+	DB     *db.DB
+	Client *Client
+	Model  *db.EmbedModel
+	Log    *slog.Logger
+	// Lease is how long a claimed row may go unrenewed (default 15 minutes).
+	Lease time.Duration
+
+	cfg      aiconfig.Embedder
+	instance string
+	wake     chan struct{}
+	wg       sync.WaitGroup
+}
+
+// New records the configured model, makes it the active one, and returns the
+// service. It does not start anything.
+func New(ctx context.Context, database *db.DB, client *Client, log *slog.Logger) (*Service, error) {
+	cfg := client.Config()
+	m, err := database.EnsureModel(ctx, cfg.Model, cfg.Dimension, cfg.NormalizeOn())
+	if err != nil {
+		return nil, err
+	}
+	if err := database.ActivateModel(ctx, m.ID); err != nil {
+		return nil, err
+	}
+	m.Active = true
+	if log == nil {
+		log = slog.Default()
+	}
+	var id [4]byte
+	_, _ = rand.Read(id[:])
+	host, _ := os.Hostname()
+	return &Service{DB: database, Client: client, Model: m, Log: log, Lease: 15 * time.Minute, cfg: cfg,
+		instance: fmt.Sprintf("embed-%s-%d-%s", host, os.Getpid(), hex.EncodeToString(id[:])), wake: make(chan struct{}, 1)}, nil
+}
+
+// Wake tells the workers there may be something to do.
+func (s *Service) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Start resets what a previous process left in flight, queues the content that
+// has no vectors yet, makes sure the HNSW index exists (unless there are too
+// many vectors to build it at startup), and launches the workers.
+func (s *Service) Start(ctx context.Context) error {
+	if n, err := s.DB.ResetEmbedInFlight(ctx); err != nil {
+		return err
+	} else if n > 0 {
+		s.Log.Info("embedding rows in flight at the last stop restarted", "rows", n)
+	}
+	n, err := s.DB.EnqueueEmbeddings(ctx, s.Model.ID, 0)
+	if err != nil {
+		return fmt.Errorf("queueing content to embed: %w", err)
+	}
+	if n > 0 {
+		s.Log.Info("content queued for embedding", "blobs", n, "model", s.Model.Code)
+	}
+	if built, err := s.DB.EnsureVectorIndex(ctx, s.Model, s.cfg.IndexMaxRows); err != nil {
+		return fmt.Errorf("building the vector index: %w", err)
+	} else if built {
+		s.Log.Info("vector index built", "model", s.Model.Code)
+	} else if ok, _ := s.DB.HasVectorIndex(ctx, s.Model); !ok {
+		s.Log.Warn("no vector index yet: semantic search scans every vector; run `cafi-server embed index` once the backfill is done", "model", s.Model.Code)
+	}
+	for i := 0; i < s.cfg.Concurrency; i++ {
+		s.wg.Add(1)
+		go s.worker(ctx)
+	}
+	s.wg.Add(1)
+	go func() { defer s.wg.Done(); s.sweep(ctx) }()
+	return nil
+}
+
+// Wait blocks until the workers have stopped (after ctx is cancelled).
+func (s *Service) Wait() { s.wg.Wait() }
+
+func (s *Service) sweep(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := s.DB.ReclaimStaleEmbeds(ctx, s.Lease); err != nil {
+				s.Log.Warn("reclaiming stale embedding leases", "error", err)
+			} else if n > 0 {
+				s.Log.Warn("reclaimed embedding rows whose worker disappeared", "rows", n)
+			}
+		}
+	}
+}
+
+func (s *Service) worker(ctx context.Context) {
+	defer s.wg.Done()
+	for ctx.Err() == nil {
+		n, err := s.Step(ctx)
+		switch {
+		case err != nil && Transient(err):
+			// The service is not there: poll it, never fail a blob for that.
+			s.Log.Warn("the embedding service is unavailable, trying again later", "error", err, "poll", time.Duration(s.cfg.PollInterval))
+			sleep(ctx, time.Duration(s.cfg.PollInterval))
+		case err != nil:
+			s.Log.Error("embedding", "error", err)
+			sleep(ctx, 5*time.Second)
+		case n == 0:
+			select {
+			case <-ctx.Done():
+			case <-s.wake:
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+// RunOnce embeds, in this goroutine, everything that is queued and claimable,
+// until nothing is left: what `cafi-server embed` and the tests use. A service
+// that is not there is an error (nothing is lost: the rows are released).
+func (s *Service) RunOnce(ctx context.Context) (blobs int, err error) {
+	for ctx.Err() == nil {
+		n, err := s.Step(ctx)
+		if err != nil {
+			return blobs, err
+		}
+		if n == 0 {
+			return blobs, nil
+		}
+		blobs += n
+	}
+	return blobs, ctx.Err()
+}
+
+type item struct {
+	blob      int
+	contentID int64
+	chunk     int
+	span      Span
+	text      string
+}
+
+// Step claims a batch of blobs, embeds their chunks and stores the vectors.
+// It returns the number of blobs claimed (0: nothing to do). A transient error
+// (the service is down) releases the rows without counting an attempt.
+func (s *Service) Step(ctx context.Context) (int, error) {
+	ids, err := s.DB.ClaimEmbedBatch(ctx, s.instance, s.Model.ID, s.cfg.BatchSize)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	bg := context.WithoutCancel(ctx)
+	blocks, err := s.DB.BlocksToEmbed(ctx, ids, s.cfg.Supersede)
+	if err != nil {
+		_ = s.DB.ReleaseEmbed(bg, ids, 0)
+		return 0, err
+	}
+	perBlob := map[int]int{}
+	var items []item
+	for _, b := range blocks {
+		runes := []rune(b.Text)
+		for i, sp := range Chunks(b.Text, s.cfg.Chunking.MaxChars, s.cfg.Chunking.Overlap) {
+			if perBlob[b.BlobID] >= s.cfg.MaxChunksPerBlob {
+				s.Log.Warn("a blob has more chunks than max_chunks_per_blob: the rest is not embedded", "blob", b.BlobID, "max", s.cfg.MaxChunksPerBlob)
+				break
+			}
+			perBlob[b.BlobID]++
+			items = append(items, item{blob: b.BlobID, contentID: b.ID, chunk: i, span: sp, text: Slice(runes, sp)})
+		}
+	}
+
+	vectors := make([][]float32, len(items))
+	bad := map[int]string{} // blob -> why it cannot be embedded
+	for from := 0; from < len(items); from += s.cfg.BatchSize {
+		part := items[from:min(from+s.cfg.BatchSize, len(items))]
+		texts := make([]string, len(part))
+		for i, it := range part {
+			texts[i] = it.text
+		}
+		vecs, failed, err := s.embedIsolating(ctx, texts)
+		if err != nil {
+			// Not the blobs' fault: give them back, to be tried later.
+			_ = s.DB.ReleaseEmbed(bg, ids, time.Duration(s.cfg.PollInterval)/4)
+			var dim *DimensionError
+			if errors.As(err, &dim) {
+				for _, id := range ids {
+					_ = s.DB.HardFailEmbed(bg, id, err.Error())
+				}
+			}
+			return 0, err
+		}
+		for i := range part {
+			if failed[i] != "" {
+				bad[part[i].blob] = failed[i]
+			} else {
+				vectors[from+i] = vecs[i]
+			}
+		}
+	}
+
+	byBlob := map[int][]db.ChunkVector{}
+	for i, it := range items {
+		if vectors[i] != nil {
+			byBlob[it.blob] = append(byBlob[it.blob], db.ChunkVector{ContentID: it.contentID, Chunk: it.chunk, Start: it.span.Start, End: it.span.End, Vec: vectors[i]})
+		}
+	}
+	for _, id := range ids {
+		if why, ok := bad[id]; ok {
+			s.Log.Warn("a blob cannot be embedded", "blob", id, "why", why)
+			_ = s.DB.HardFailEmbed(bg, id, why)
+			continue
+		}
+		if err := s.DB.StoreEmbeddings(bg, id, s.Model.ID, byBlob[id]); err != nil {
+			s.Log.Warn("storing embeddings", "blob", id, "error", err)
+			if _, ferr := s.DB.FailEmbed(bg, id, time.Minute, s.cfg.MaxAttempts, err.Error()); ferr != nil {
+				s.Log.Warn("recording an embedding failure", "blob", id, "error", ferr)
+			}
+		}
+	}
+	return len(ids), nil
+}
+
+// embedIsolating embeds a batch; when the service rejects it as a whole (one
+// input it cannot take), it halves the batch until the culprit is alone, so one
+// bad chunk does not condemn its neighbours. failed[i] explains a rejected text.
+func (s *Service) embedIsolating(ctx context.Context, texts []string) (vecs [][]float32, failed map[int]string, err error) {
+	vecs = make([][]float32, len(texts))
+	failed = map[int]string{}
+	var rec func(lo, hi int) error
+	rec = func(lo, hi int) error {
+		v, err := s.Client.Passages(ctx, texts[lo:hi])
+		switch {
+		case err == nil:
+			copy(vecs[lo:hi], v)
+			return nil
+		case Rejected(err) && hi-lo == 1:
+			failed[lo] = err.Error()
+			return nil
+		case Rejected(err):
+			mid := (lo + hi) / 2
+			if err := rec(lo, mid); err != nil {
+				return err
+			}
+			return rec(mid, hi)
+		}
+		return err
+	}
+	if err := rec(0, len(texts)); err != nil {
+		return nil, nil, err
+	}
+	return vecs, failed, nil
+}
+
+// ActiveModel is the model whose vectors queries are compared with.
+func (s *Service) ActiveModel() *db.EmbedModel { return s.Model }
+
+// QueryVector embeds a search query.
+func (s *Service) QueryVector(ctx context.Context, q string) ([]float32, error) {
+	return s.Client.Query(ctx, q)
+}
+
+// LabelVectors returns the vectors of theme labels, embedding (and storing)
+// the ones not seen before: C7 groups labels by meaning with them.
+func (s *Service) LabelVectors(ctx context.Context, labels []string) (map[string][]float32, error) {
+	have, err := s.DB.LabelEmbeddings(ctx, s.Model.ID, labels)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, l := range labels {
+		if _, ok := have[l]; !ok {
+			missing = append(missing, l)
+			have[l] = nil // dedupe
+		}
+	}
+	for from := 0; from < len(missing); from += s.cfg.BatchSize {
+		part := missing[from:min(from+s.cfg.BatchSize, len(missing))]
+		vecs, err := s.Client.Labels(ctx, part)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.DB.UpsertLabelEmbeddings(ctx, s.Model.ID, part, vecs); err != nil {
+			return nil, err
+		}
+		for i, l := range part {
+			have[l] = vecs[i]
+		}
+	}
+	return have, nil
+}

@@ -1,5 +1,13 @@
 # Phase 5 — Embeddings, Vector Search and Hybrid Ranking
 
+> **Implementation status (C6).** Built as specified, with these differences,
+> recorded in `docs/decisions.md` D70–D77 and described in
+> `docs/semantic-search.md`: the embedder has its own file (`CAFI_AI_FILE`), the
+> `halfvec` column has no fixed dimension and HNSW indexes are per model
+> (§2), prefixes (e5) are configuration, the embedder shapes are `openai`, `tei`
+> and `ollama`, the embed queue is blob-level, and the `content` arm is also a
+> search mode of its own.
+
 Semantic retrieval alongside BM25, fused into one ranked list. Depends on
 Phase 3, because embeddings are computed from `blob_content` blocks — the
 page-level structure established there is exactly what makes this tractable.

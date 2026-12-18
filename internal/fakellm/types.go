@@ -89,10 +89,23 @@ type JSONSchema struct {
 // Embed returns the deterministic embedding of text: a hashed bag of words,
 // L2-normalised. Texts sharing words get a higher cosine similarity, which is
 // all clustering tests need.
-func Embed(text string, dim int) []float64 {
+func Embed(text string, dim int) []float64 { return EmbedWith(text, dim, nil) }
+
+// EmbedWith is Embed with concepts: every word of a group is replaced by the
+// first word of the group before hashing, so texts that share a concept but no
+// word ("car", "vehicle") get close vectors. A leading "query:" or "passage:"
+// (the prefixes e5 models need) is ignored.
+func EmbedWith(text string, dim int, concepts map[string]string) []float64 {
 	v := make([]float64, dim)
+	text = strings.TrimSpace(text)
+	for _, p := range []string{"query:", "passage:"} {
+		text = strings.TrimPrefix(text, p)
+	}
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	for _, w := range words {
+		if c, ok := concepts[w]; ok {
+			w = c
+		}
 		h := fnv.New64a()
 		_, _ = h.Write([]byte(w))
 		sum := h.Sum64()

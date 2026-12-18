@@ -71,6 +71,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | 429 | `rate_limited` | `Retry-After` in seconds |
 | 500 | `internal` | |
 | 503 | `not_ready` | `/readyz`: the database does not answer |
+| 503 | `embedder_unavailable` | `mode: semantic` and the embedding service does not answer (`hybrid` degrades instead) |
 
 ## Endpoints
 
@@ -202,8 +203,21 @@ advertises the endpoint in `capabilities` (`projects`).
   is a lower bound. `offset` > 10 000 is refused (`result_window_exceeded`).
 - `facets` are computed over the 1 000 best blobs; `facets_approximate` says when
   the result set is larger. Requested facets always appear, possibly empty.
-- Modes `content`, `semantic` and `hybrid` answer `422 mode_unavailable` until
-  `capabilities` advertises them. Every search has a statement timeout.
+- **Modes** (`mode`): `filename` (the above), `content` (BM25 over the extracted
+  text, terms ORed and ranked), `semantic` (nearest chunks to the query's
+  vector), `hybrid` (filename + content + semantic, fused with reciprocal rank
+  fusion). The three need `q`. `auto` is `hybrid` when the server has an
+  embedding service, otherwise `filename`. `semantic` and `hybrid` answer
+  `422 mode_unavailable` unless `capabilities` has `search.semantic` /
+  `search.hybrid`; `content` is `search.content`. See
+  [semantic-search.md](semantic-search.md).
+- In the fused modes each result has `matched_on` (the arms that found it) and up
+  to three `highlights`: `{processor_code, block_kind, block_index, char_start,
+  char_end, snippet, arm}` (`arm`: `content` or `semantic`; a content snippet marks
+  the terms with `<mark>`). A fused search has at most 600 results
+  (`total_is_estimate` when an arm was full), facets are approximate, and
+  `degraded: ["semantic"]` says the embedding service did not answer and the
+  other arms did. Every search has a statement timeout.
 
 ### Blob detail
 

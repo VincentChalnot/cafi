@@ -51,7 +51,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, p *webauth.Prin
 		"expires_at": p.ExpiresAt.UTC().Format(time.RFC3339),
 		"server": map[string]any{
 			"version":      Version,
-			"capabilities": Capabilities,
+			"capabilities": s.capabilities(),
 		},
 	})
 	return nil

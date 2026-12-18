@@ -27,6 +27,12 @@ services:
 #      DATABASE_URL: "postgres://cafi:cafi@paradedb:5432/cafi"
 #      # Required by the HTTP API: generate one with `cafi-server secret generate`.
 #      CAFI_JWT_SECRET: "change-me-at-least-32-bytes-long-xxxxxxxx"
+#      # Embeddings and semantic search (docs/semantic-search.md): config/ai.toml
+#      # mounted below, the endpoint taken from the environment.
+#      CAFI_AI_FILE: /etc/cafi/ai.toml
+#      CAFI_EMBEDDER_URL: http://embeddings:80
+#    volumes:
+#      - ./config/ai.toml:/etc/cafi/ai.toml:ro
 #    depends_on:
 #      paradedb:
 #        condition: service_healthy
@@ -34,5 +40,14 @@ services:
 #      - "50051:50051"
 #      - "8080:8080"
 
+# The embedding service of the reference configuration (config/ai.toml): TEI on
+# CPU, multilingual-e5-small, 384 dimensions. Model weights are cached in a volume.
+#  embeddings:
+#    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9
+#    command: ["--model-id", "intfloat/multilingual-e5-small"]
+#    volumes:
+#      - embeddings-models:/data
+
 volumes:
   pgdata:
+#  embeddings-models:

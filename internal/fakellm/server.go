@@ -134,6 +134,8 @@ type Server struct {
 	fault     Fault
 	requests  []Request
 	chatCount int
+	concepts  map[string]string
+	rejects   []string
 }
 
 // Option configures New.
@@ -145,6 +147,29 @@ func WithModels(ids ...string) Option { return func(s *Server) { s.models = ids 
 
 // WithEmbeddingDim sets the dimension of /v1/embeddings vectors (default 64).
 func WithEmbeddingDim(n int) Option { return func(s *Server) { s.embedDim = n } }
+
+// WithEmbeddingConcepts declares groups of words that mean the same thing to
+// the embedding model (see EmbedWith): a query shares no word with a document
+// yet finds it, as a real model would.
+func WithEmbeddingConcepts(groups ...[]string) Option {
+	return func(s *Server) {
+		s.concepts = map[string]string{}
+		for _, g := range groups {
+			for _, w := range g {
+				s.concepts[strings.ToLower(w)] = strings.ToLower(g[0])
+			}
+		}
+	}
+}
+
+// RejectEmbeddingInputsContaining makes every embedding request that holds an
+// input with this text fail with HTTP 400 (an input the model cannot take),
+// whichever route it came by.
+func (s *Server) RejectEmbeddingInputsContaining(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejects = append(s.rejects, text)
+}
 
 // WithAPIKey requires "Authorization: Bearer <key>" on every /v1 request.
 func WithAPIKey(key string) Option { return func(s *Server) { s.apiKey = key } }
@@ -249,6 +274,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/chat/completions", s.guard(s.chat))
 	mux.HandleFunc("GET /v1/models", s.guard(s.listModels))
 	mux.HandleFunc("POST /v1/embeddings", s.guard(s.embeddings))
+	mux.HandleFunc("POST /embed", s.guard(s.teiEmbed))
+	mux.HandleFunc("POST /api/embed", s.guard(s.ollamaEmbed))
 	mux.HandleFunc("GET /health", s.guard(func(w http.ResponseWriter, r *http.Request, _ []byte) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}))
@@ -416,6 +443,43 @@ func (s *Server) listModels(w http.ResponseWriter, _ *http.Request, _ []byte) {
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
+// inputsOf reads the "input" (or "inputs") field of an embedding request: a
+// string or a list of strings.
+func inputsOf(v any) ([]string, error) {
+	switch in := v.(type) {
+	case string:
+		return []string{in}, nil
+	case []any:
+		var out []string
+		for _, e := range in {
+			str, ok := e.(string)
+			if !ok {
+				return nil, fmt.Errorf("only strings are supported")
+			}
+			out = append(out, str)
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("input is required")
+}
+
+// embedAll computes the vectors, or the error message of a rejected request.
+func (s *Server) embedAll(inputs []string, dim int) ([][]float64, string) {
+	s.mu.Lock()
+	rejects, concepts := append([]string(nil), s.rejects...), s.concepts
+	s.mu.Unlock()
+	out := make([][]float64, len(inputs))
+	for i, in := range inputs {
+		for _, r := range rejects {
+			if strings.Contains(in, r) {
+				return nil, "input " + fmt.Sprint(i) + " cannot be embedded"
+			}
+		}
+		out[i] = EmbedWith(in, dim, concepts)
+	}
+	return out, ""
+}
+
 func (s *Server) embeddings(w http.ResponseWriter, _ *http.Request, body []byte) {
 	var req struct {
 		Model      string `json:"model"`
@@ -426,21 +490,9 @@ func (s *Server) embeddings(w http.ResponseWriter, _ *http.Request, body []byte)
 		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid JSON body: "+err.Error())
 		return
 	}
-	var inputs []string
-	switch in := req.Input.(type) {
-	case string:
-		inputs = []string{in}
-	case []any:
-		for _, e := range in {
-			str, ok := e.(string)
-			if !ok {
-				writeError(w, http.StatusBadRequest, "invalid_request_error", "input: only strings are supported")
-				return
-			}
-			inputs = append(inputs, str)
-		}
-	default:
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "input is required")
+	inputs, err := inputsOf(req.Input)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", "input: "+err.Error())
 		return
 	}
 	s.mu.Lock()
@@ -452,16 +504,74 @@ func (s *Server) embeddings(w http.ResponseWriter, _ *http.Request, body []byte)
 	if req.Model != "" {
 		model = req.Model
 	}
+	vecs, bad := s.embedAll(inputs, dim)
+	if bad != "" {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", bad)
+		return
+	}
 	data := make([]any, 0, len(inputs))
 	tokens := 0
 	for i, in := range inputs {
-		data = append(data, map[string]any{"object": "embedding", "index": i, "embedding": Embed(in, dim)})
+		data = append(data, map[string]any{"object": "embedding", "index": i, "embedding": vecs[i]})
 		tokens += countTokens(in)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list", "data": data, "model": model,
 		"usage": map[string]int{"prompt_tokens": tokens, "total_tokens": tokens},
 	})
+}
+
+// teiEmbed is HuggingFace text-embeddings-inference's native route: POST /embed
+// {"inputs": "text" | ["text", ...]} answers [[...], ...].
+func (s *Server) teiEmbed(w http.ResponseWriter, _ *http.Request, body []byte) {
+	var req struct {
+		Inputs any `json:"inputs"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "invalid JSON body: " + err.Error(), "error_type": "Validation"})
+		return
+	}
+	inputs, err := inputsOf(req.Inputs)
+	if err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "inputs: " + err.Error(), "error_type": "Validation"})
+		return
+	}
+	s.mu.Lock()
+	dim := s.embedDim
+	s.mu.Unlock()
+	vecs, bad := s.embedAll(inputs, dim)
+	if bad != "" {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": bad, "error_type": "Validation"})
+		return
+	}
+	writeJSON(w, http.StatusOK, vecs)
+}
+
+// ollamaEmbed is Ollama's route: POST /api/embed {"model", "input"} answers
+// {"model", "embeddings": [[...]]}.
+func (s *Server) ollamaEmbed(w http.ResponseWriter, _ *http.Request, body []byte) {
+	var req struct {
+		Model string `json:"model"`
+		Input any    `json:"input"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	inputs, err := inputsOf(req.Input)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "input: " + err.Error()})
+		return
+	}
+	s.mu.Lock()
+	dim := s.embedDim
+	s.mu.Unlock()
+	vecs, bad := s.embedAll(inputs, dim)
+	if bad != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": bad})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"model": req.Model, "embeddings": vecs})
 }
 
 // setAvailable is a control endpoint for standalone runs.

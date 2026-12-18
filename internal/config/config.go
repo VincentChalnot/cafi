@@ -46,6 +46,9 @@ type Config struct {
 	StagingDir      string
 	StagingMaxBytes int64
 	MaxBlobSize     int64
+	// AIFile is the configuration of the embedding service and, later, the LLM
+	// (CAFI_AI_FILE). Unset: no embeddings, no semantic search.
+	AIFile string
 	// IndexWorkers is the number of blobs processed at once (CAFI_INDEX_WORKERS).
 	IndexWorkers int
 	// LogLevel is the slog level of the HTTP API: debug, info, warn, error.
@@ -71,7 +74,7 @@ func load(requireDB bool) (*Config, error) {
 	v.SetDefault("CAFI_INDEX_WORKERS", 2)
 
 	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_MARKERS_FILE",
-		"CAFI_PROCESSORS_FILE", "CAFI_STAGING_DIR", "CAFI_STAGING_MAX_BYTES", "CAFI_MAX_BLOB_SIZE", "CAFI_INDEX_WORKERS"} {
+		"CAFI_PROCESSORS_FILE", "CAFI_STAGING_DIR", "CAFI_STAGING_MAX_BYTES", "CAFI_MAX_BLOB_SIZE", "CAFI_INDEX_WORKERS", "CAFI_AI_FILE"} {
 		if err := v.BindEnv(name); err != nil {
 			return nil, fmt.Errorf("binding %s: %w", name, err)
 		}
@@ -85,6 +88,7 @@ func load(requireDB bool) (*Config, error) {
 	cfg.LogLevel = v.GetString("CAFI_LOG_LEVEL")
 	cfg.MarkersFile = v.GetString("CAFI_MARKERS_FILE")
 	cfg.ProcessorsFile = v.GetString("CAFI_PROCESSORS_FILE")
+	cfg.AIFile = v.GetString("CAFI_AI_FILE")
 	cfg.StagingDir = v.GetString("CAFI_STAGING_DIR")
 	cfg.IndexWorkers = v.GetInt("CAFI_INDEX_WORKERS")
 	var err error

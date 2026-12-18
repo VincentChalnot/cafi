@@ -800,3 +800,151 @@ toolchain image was assembled with `docker run --dns` + `docker commit` from the
 same package list rather than with `docker build`; the Dockerfile itself was not
 built here (CI builds the server image, not this one).
 
+
+## C6 — Embeddings (2026-12-16)
+
+(Numbering continues at D70 from here: D41–D48 are C3's, D60+ C5's.)
+
+### D70. The model services have a configuration file of their own
+
+`CAFI_AI_FILE` (TOML, `config/ai.toml`, package `internal/aiconfig`) holds the
+`[embedder]` table; C7's `[llm]` joins it. It is not the processors file: the
+embedder is an HTTP service with its own lifecycle, not a command run per blob
+(spec 06 §3). Unset: no embeddings, the server says so and search keeps working
+without the semantic arms. `CAFI_EMBEDDER_URL` overrides the endpoint and
+`CAFI_EMBEDDER_API_KEY` carries a bearer token, so the file can be the same on
+every machine. Unknown keys are errors.
+
+### D71. Model: multilingual-e5-small, 384 dimensions (the plan's §4 choice)
+
+The corpus is mostly French, the service runs on CPU, storage is `halfvec`, at
+most 768 dimensions. `intfloat/multilingual-e5-small` through TEI (cpu-1.9) is
+what the instance runs: 118 M parameters, 384 dimensions, 512 tokens of
+context, trained on 100 languages. For the 2.3 M chunks of spec 06 §6 that is
+1.8 GB of vectors and ~3.5 GB with HNSW, against 7 GB at 768 dimensions, and it
+embeds on CPU at a rate a home server can sustain. Considered: e5-base (768
+dimensions, twice the storage and the compute for a modest gain on retrieval),
+bge-m3 (1024 dimensions: over the limit), nomic-embed-text (English-centric),
+paraphrase-multilingual-MiniLM (384 dimensions but 128 tokens, too short for
+pages). Which model is a configuration (`model`, `dimension`, three prefixes):
+the code knows none of them.
+
+The e5 family needs `query: ` on queries and `passage: ` on documents:
+**prefixes are configuration** (`query_prefix`, `passage_prefix`, and
+`label_prefix`, `query: ` for theme labels, which are compared with one another
+— e5's symmetric-task recommendation). An empty prefix is no prefix, for models
+that need none.
+
+Chunks are at most 1500 characters (~400 tokens, inside 512) overlapping by 150,
+cut at a paragraph, a sentence or a space, never across blocks.
+
+### D72. Storage: unconstrained `halfvec`, one partial HNSW index per model
+
+Spec 06 §2 fixes `halfvec(768)` at DDL time. With a 384-dimension model that
+wastes half of every row, and a model change would be a migration. Instead the
+column has no dimension (`public.halfvec`), `embedding_models` records each
+model's, and HNSW indexes are **partial** (`WHERE model_id = N`) on a cast to the
+model's dimension (`(embedding::halfvec(384))`): models of different sizes
+coexist during a re-embed, and queries repeat the expression to use the index.
+The dimension of a model code cannot change (`EnsureModel` refuses): a new
+configuration gets a new code. Vectors are normalised on arrival and compared by
+cosine distance. Everything is schema-qualified (`public.halfvec`,
+`OPERATOR(public.<=>)`): the extension lives in `public`.
+
+The index is built at startup while the model has at most `index_max_rows` (200
+000) vectors; beyond, `cafi-server embed index` builds it on demand (it locks the
+table for writes and wants `maintenance_work_mem`), and until then queries scan
+exactly.
+
+### D73. The embed stage: a queue of blobs, polled, bisecting
+
+`embed_queue` (migration 00006) mirrors the extraction queue: a row per blob,
+leases that survive restarts, backoff, `FOR UPDATE SKIP LOCKED`. A blob is queued
+when its content is stored (`StoreResult`), by the backfill at startup for
+content that has no vectors of the active model (a model change queues
+everything again), and by `cafi-server embed`. The worker claims `batch_size`
+blobs, cuts their blocks, and sends the chunks in batches of `batch_size`; it
+needs neither the original nor a client (acceptance: a model change re-embeds
+from `blob_content` alone).
+
+- **Absent service**: connection refused, timeout, a cut response, 5xx, 429 are
+  *transient*: the rows are released without counting an attempt and the workers
+  poll every `poll_interval` (60 s), the same rule as the LLM (plan decision 7).
+- **A rejected input** (4xx): the batch is halved until the culprit is alone;
+  only its blob fails (`failed`, with the message), the others succeed. Retrying
+  failed blobs is `cafi-server embed retry`.
+- **A wrong dimension** is a configuration error: the batch fails hard.
+- **Supersession**: `[embedder.supersede] pdftext = ["pdf2md"]`: the first pages
+  of a PDF are not embedded again when its whole Markdown is.
+- `max_chunks_per_blob` (2000) bounds what one blob can cost.
+
+### D74. Search: three arms, reciprocal rank fusion, the filter pitfall
+
+`mode`: `filename` (as before), `content` (BM25 over `blob_content`, terms ORed:
+the ranking decides what a natural-language query keeps), `semantic`, `hybrid`
+(all three). `auto` is `hybrid` with an embedder and a query, else `filename`.
+Each arm returns its top K (200) blobs under the same filters; scores are never
+mixed: `Σ weight / (rrf_k + rank)`, `rrf_k = 60`, weights in configuration. A tie
+goes to the blob the filename arm found, so semantic recall cannot displace an
+exact filename match. A fused search has at most 3·K results: `total` is exact
+below that and `total_is_estimate` says when an arm was full; facets are computed
+over the fused candidates (`facets_approximate`).
+
+The filtered-HNSW pitfall (spec 06 §5.1): pgvector applies the filter after the
+index scan. Mitigations: `hnsw.iterative_scan = relaxed_order` (pgvector 0.8,
+which ParadeDB 0.22 ships) with a larger `ef_search` and `max_scan_tuples`, and,
+when the filter leaves at most 20 000 candidate chunks (counted first), an exact
+scan (`enable_indexscan = off`). Both return a full page for a selective filter
+(tested).
+
+Highlights are the best three blocks over the arms, each with processor, kind,
+index, character range and `arm`; a content snippet is a 200-character window
+around the first matching term with the terms in `<mark>`, a semantic one is the
+chunk itself. Both are cut in SQL: no block is shipped whole.
+
+An unreachable embedder degrades `hybrid` (the other arms answer, `degraded:
+["semantic"]`) and fails `semantic` with 503 `embedder_unavailable`. The semantic
+modes and capabilities (`search.semantic`, `search.hybrid`) exist only when an
+embedder is configured; `search.content` is always advertised.
+
+### D75. API changes
+
+`highlights` of a result (an array that was always empty) become objects
+(spec 06 §8); `mode_used` gains `content`, `semantic`, `hybrid`; new `degraded`;
+503 `embedder_unavailable`. The client generated from the OpenAPI document is
+regenerated.
+
+### D76. Theme labels are embedded too
+
+`label_embeddings (model, label)` stores the vector of a theme label;
+`embed.Service.LabelVectors` embeds and caches the labels it has not seen (with
+`label_prefix`). C7 groups labels by meaning with them. They are few: exact scan,
+no index.
+
+### D77. Measured performance of the semantic arm, and what is not measured
+
+Measured on the test machine (ParadeDB 0.22.2 / pgvector 0.8.1, 384-dimension
+vectors, synthetic, HNSW built with the defaults, `ef_search` 100, iterative
+scan on), 200 000 embedded blobs, 30 runs each:
+
+| Query | p50 | p95 |
+|---|---|---|
+| semantic, no filter | 45 ms | 71 ms |
+| semantic, source + MIME filter (HNSW + iterative scan) | 254 ms | 295 ms |
+| semantic, one folder (exact scan, ≤ 20 000 candidates) | 46 ms | 49 ms |
+| hybrid, no filter | 185 ms | 192 ms |
+| hybrid, source + MIME filter | 390 ms | 403 ms |
+
+The synthetic corpus makes the content arm match every blob, which is the worst
+case for the fusion; real queries match a fraction of that.
+
+Not measured: 1 million vectors and beyond. A 1 M-vector run generated the data
+in 2 min 25 s but the HNSW build (single worker, `maintenance_work_mem` 1 GB)
+had not finished after 25 minutes, so it was stopped and no query figure exists
+for that size. What it does tell: the index build is the cost to plan for, not
+the query. That is why `index_max_rows` (default 300 000) stops the server from
+building the index at startup on a big corpus and leaves it to
+`cafi-server embed index`, to be run with a larger `maintenance_work_mem` and
+parallel maintenance workers. Until the index exists, queries stay exact (a
+sequential scan: correct but slow). The plan's 2 M-file target is therefore not
+claimed.

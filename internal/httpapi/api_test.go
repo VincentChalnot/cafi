@@ -462,7 +462,7 @@ func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func TestSearchValidation(t *testing.T) {
 	e := newEnv(t, nil)
-	for _, mode := range []string{"semantic", "hybrid", "content"} {
+	for _, mode := range []string{"semantic", "hybrid"} {
 		r := e.post("/api/v1/search", `{"q": "x", "mode": "`+mode+`"}`)
 		e.expect(r, 422, CodeModeUnavailable)
 		d := r.body["error"].(map[string]any)["details"].(map[string]any)

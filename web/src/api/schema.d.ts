@@ -488,8 +488,17 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Search blobs by filename (or browse)
-         * @description Results are blob-centric: a file present at several paths is returned
+         * Search blobs by filename, content or meaning (or browse)
+         * @description `filename` (the default without an embedding service) is described
+         *     below. `content` ranks blocks of extracted text with BM25; `semantic`
+         *     ranks chunks by the similarity of their vectors to the query's;
+         *     `hybrid` runs the filename, content and semantic arms with the same
+         *     filters and fuses their rankings with reciprocal rank fusion, so an
+         *     exact filename match keeps its first place. Each arm contributes at
+         *     most 200 candidates: `total` of a fused search is at most 600 and
+         *     `total_is_estimate` says when an arm was full.
+         *
+         *     Results are blob-centric: a file present at several paths is returned
          *     once, with its best paths. `score` is comparable within one response
          *     only. Terms are ANDed; each may match the filename or the folder. When
          *     nothing matches, the query is retried allowing one typo in words (not
@@ -519,6 +528,7 @@ export interface paths {
                 };
                 400: components["responses"]["Error"];
                 422: components["responses"]["Error"];
+                503: components["responses"]["Error"];
             };
         };
         delete?: never;
@@ -742,7 +752,7 @@ export interface components {
         SearchRequest: {
             q?: string;
             /**
-             * @description `content`, `semantic` and `hybrid` are refused with 422 `mode_unavailable` until the server advertises them
+             * @description `auto` is `hybrid` when the server has an embedding service, otherwise `filename`. `semantic` and `hybrid` are refused with 422 `mode_unavailable` unless `capabilities` has `search.semantic` / `search.hybrid`. `content`, `semantic` and `hybrid` need `q`.
              * @default auto
              * @enum {string}
              */
@@ -780,8 +790,10 @@ export interface components {
             total_is_estimate: boolean;
             took_ms: number;
             /** @enum {string} */
-            mode_used: "filename" | "browse";
+            mode_used: "filename" | "browse" | "content" | "semantic" | "hybrid";
             fuzzy: boolean;
+            /** @description Arms of a hybrid search that could not run (the embedding service was unreachable); the others answered */
+            degraded: "semantic"[];
             results: {
                 blake3: string;
                 /** Format: int64 */
@@ -791,7 +803,20 @@ export interface components {
                 matched_on: string[];
                 paths: components["schemas"]["BlobPath"][];
                 path_count: number;
-                highlights: string[];
+                /** @description The best matching blocks (at most 3) with the retrieval path that surfaced them */
+                highlights: {
+                    processor_code: string;
+                    block_kind: string;
+                    /** @description For kind `page`, the page number minus one */
+                    block_index: number;
+                    /** @description Characters from the start of the block: the chunk (semantic) or the window shown (content) */
+                    char_start: number;
+                    char_end: number;
+                    /** @description Text of the span; matched terms of a content hit are in <mark> */
+                    snippet: string;
+                    /** @enum {string} */
+                    arm: "content" | "semantic";
+                }[];
                 artifacts: string[];
                 has_content: boolean;
             }[];
