@@ -217,14 +217,13 @@ func LockSession(ctx context.Context, tx pgx.Tx, idHash []byte) (*Session, error
 // supplied the claims the session needs, the time authorization was last
 // confirmed. A zero timestamp means the provider could not supply them.
 func CommitSessionRefresh(ctx context.Context, tx pgx.Tx, s *Session, at time.Time) error {
-	if _, err := tx.Exec(ctx, `UPDATE sessions SET refresh_token_enc = $2, id_token_enc = $3 WHERE id_hash = $1`,
-		s.IDHash, s.RefreshTokenEnc, s.IDTokenEnc); err != nil {
-		return err
-	}
+	var confirmed *time.Time
 	if !at.IsZero() {
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET revalidated_at = $2 WHERE id_hash = $1`, s.IDHash, at); err != nil {
-			return err
-		}
+		confirmed = &at
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET refresh_token_enc = $2, id_token_enc = $3, revalidated_at = COALESCE($4, revalidated_at) WHERE id_hash = $1`,
+		s.IDHash, s.RefreshTokenEnc, s.IDTokenEnc, confirmed); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

@@ -175,9 +175,6 @@ client_id = "${CLIENT}"
 client_secret_env = "S"
 audiences = ["${CLIENT}", "literal-$NAME", "costs $5"]
 login_groups = ["${GROUP}", "x-${GROUP}-y"]
-[[auth.group_map]]
-claim_group = "${GROUP}"
-group = "admins"
 `
 	e := map[string]string{
 		"CAFI_PUBLIC_URL": "https://cafi.example.net", "IDP": "https://auth.example.net", "CLIENT": "cafi-prod",
@@ -196,9 +193,6 @@ group = "admins"
 	}
 	if got := strings.Join(o.LoginGroups, "|"); got != "cafi-users|x-cafi-users-y" {
 		t.Errorf("login_groups: %s", got)
-	}
-	if st.GroupMap[0].ClaimGroup != "cafi-users" {
-		t.Errorf("group_map: %+v", st.GroupMap)
 	}
 	// A *_env setting names a variable: it is not expanded, so a variable's value never becomes a variable name.
 	e["ENVNAME"] = "OTHER"

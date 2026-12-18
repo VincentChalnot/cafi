@@ -39,7 +39,7 @@ func newClaimEnv(t *testing.T) *claimEnv {
 func (e *claimEnv) blob(hash string, paths ...[2]any) int {
 	e.t.Helper()
 	ctx := context.Background()
-	id, err := e.d.UpsertBlob(ctx, hash, "text/plain", 10)
+	id, err := e.d.UpsertBlob(ctx, e.remote, hash, "text/plain", 10)
 	if err != nil {
 		e.t.Fatal(err)
 	}
