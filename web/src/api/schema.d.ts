@@ -316,6 +316,454 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/spaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List personal and received spaces */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description List personal and received spaces */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Spaces"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        /** Create a private space */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SpaceName"];
+                };
+            };
+            responses: {
+                /** @description Create a private space */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Space"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/spaces/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a space */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Read a space */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Space"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        /** Revoke and remove a space */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Revoked */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        /** Rename a space */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SpaceName"];
+                };
+            };
+            responses: {
+                /** @description Rename a space */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Space"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        trace?: never;
+    };
+    "/api/v1/spaces/{id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Invite a user or change their access */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SpaceInvite"];
+                };
+            };
+            responses: {
+                /** @description Invite a user or change their access */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Space"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/spaces/{id}/members/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a membership */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                    user_id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Revoke a membership */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Space"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/spaces/{id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pin a live file version or include a folder recursively */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SpaceSelection"];
+                };
+            };
+            responses: {
+                /** @description Pin a live file version or include a folder recursively */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Space"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/spaces/{id}/items/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a selection */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                    item_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Remove a selection */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Space"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/files/{file_id}/availability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check the selected original without contacting other holders */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    file_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Check the selected original without contacting other holders */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Availability"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/files/{file_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download the verified original as an attachment */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    file_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description File bytes */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "*/*": string;
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                429: components["responses"]["Error"];
+                504: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/files/{file_id}/previews/{variant}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a preview of this file version */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    file_id: string;
+                    variant: "thumb" | "page" | "poster" | "preview";
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description File bytes */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "*/*": string;
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sources": {
         parameters: {
             query?: never;
@@ -366,6 +814,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    source_id?: number;
                     /** @description Folder path relative to the source root; slashes around it are ignored */
                     path?: string;
                 };
@@ -523,115 +972,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/paperless/candidates": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * The administrative documents to look at (capability `paperless`)
-         * @description Files (PDF, pictures, word-processor documents) of the folders whose verdict falls in a validated category flagged `paperless`,
-         *     **one per content** (a cluster of identical invoices is one card, `copies` says how many paths), ordered by path, that nobody has settled.
-         *     Never inside a project, under Photos or Immich's subtrees, nor a copy a plan quarantines. Needs the `content` permission. `settled` counts
-         *     what was sent or declared not administrative in the caller's view, `share` the settled part of all.
-         */
-        get: {
-            parameters: {
-                query?: {
-                    source?: string;
-                    /** @description Only candidates in this folder or below */
-                    path?: string;
-                    limit?: number;
-                    cursor?: string;
-                };
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Candidates */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["PaperlessCandidates"];
-                    };
-                };
-                400: components["responses"]["Error"];
-                403: components["responses"]["Error"];
-                422: components["responses"]["Error"];
-            };
-        };
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/paperless/decisions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Send documents to Paperless, or say they are not administrative documents
-         * @description Name the documents by content (`blake3s`, at most 200; any visible document, whatever its folder's verdict, except protected subtrees) or give
-         *     a `folder_id` with `expected`, the number of candidates the person confirmed (409 `conflict` when it changed). `send` makes an accepted `copy_to_paperless`
-         *     operation in the caller's manual "Paperless" plan (nothing is copied: execution is a later milestone) and needs the `plan` permission on the path;
-         *     `not_admin` is remembered per content and withdraws such an operation. Saying it again changes nothing, the latest word wins.
-         */
-        post: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody: {
-                content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        action: "send" | "not_admin";
-                        blake3s?: string[];
-                        /** Format: int64 */
-                        folder_id?: number;
-                        expected?: number;
-                    };
-                };
-            };
-            responses: {
-                /** @description What was decided */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["PaperlessResult"];
-                    };
-                };
-                400: components["responses"]["Error"];
-                403: components["responses"]["Error"];
-                404: components["responses"]["Error"];
-                409: components["responses"]["Error"];
-                422: components["responses"]["Error"];
-            };
-        };
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/folders": {
         parameters: {
             query?: never;
@@ -648,6 +988,7 @@ export interface paths {
                 query: {
                     q: string;
                     source?: string;
+                    source_id?: number;
                     limit?: number;
                     offset?: number;
                 };
@@ -1435,8 +1776,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Rename a category, validate or reject it, and/or flag it for Paperless
-         * @description Only validated categories are offered to the model as the vocabulary to reuse. `paperless` makes the documents of the folders in a validated category candidates (`/paperless/candidates`).
+         * Rename a category, validate or reject it
+         * @description Only validated categories are offered to the model as the vocabulary to reuse.
          */
         patch: {
             parameters: {
@@ -1453,7 +1794,6 @@ export interface paths {
                         canonical?: string;
                         /** @enum {string} */
                         status?: "pending" | "validated" | "rejected";
-                        paperless?: boolean;
                     };
                 };
             };
@@ -3221,7 +3561,54 @@ export interface components {
                 };
             };
         };
+        Spaces: {
+            owned: components["schemas"]["Space"][];
+            received: components["schemas"]["Space"][];
+        };
+        Space: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            owner: string;
+            /** @enum {string} */
+            access: "owner" | "metadata" | "content";
+            members?: components["schemas"]["SpaceMember"][];
+            items?: components["schemas"]["SpaceItem"][];
+        };
+        SpaceMember: {
+            user_id: number;
+            username: string;
+            /** @enum {string} */
+            access: "metadata" | "content";
+        };
+        SpaceItem: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "file" | "folder";
+            source: string;
+            path: string;
+            active: boolean;
+        };
+        SpaceName: {
+            name: string;
+        };
+        SpaceInvite: {
+            username: string;
+            /** @enum {string} */
+            access: "metadata" | "content";
+        };
+        /** @description Exactly one file version or folder, owned by the caller. */
+        SpaceSelection: {
+            file_id?: string;
+            /** Format: int64 */
+            folder_id?: number;
+        };
+        Availability: {
+            available: boolean;
+        };
         Session: {
+            can_manage_spaces: boolean;
             user: {
                 id: number;
                 username: string;
@@ -3258,6 +3645,7 @@ export interface components {
             };
         };
         Source: {
+            id: number;
             code: string;
             /** @enum {string} */
             strategy: "none" | "local" | "remote";
@@ -3525,8 +3913,6 @@ export interface components {
             status: "pending" | "validated" | "rejected";
             /** Format: int64 */
             uses: number;
-            /** @description The files of the folders whose verdict falls in this (validated) category are candidates for Paperless */
-            paperless: boolean;
             labels: components["schemas"]["TaxonomyLabel"][];
         };
         Taxonomy: {
@@ -3627,50 +4013,6 @@ export interface components {
                 endpoint?: string | null;
             };
         };
-        PaperlessCandidates: {
-            total: number;
-            next_cursor: string;
-            settled: {
-                sent: number;
-                not_admin: number;
-                share: number;
-            };
-            items: {
-                blake3: string;
-                mime: string;
-                /** Format: int64 */
-                size: number;
-                source: string;
-                folder: string;
-                /** Format: int64 */
-                folder_id: number;
-                filename: string;
-                path: string;
-                category: string;
-                theme: string;
-                confidence: number;
-                copies: number;
-                excerpt: string;
-                /** @description A signed link to the first page or the picture (see previews) */
-                preview_url: string | null;
-                /** @description Informational */
-                suggested_title: string;
-                suggested_tags: string[];
-                /** Format: date-time */
-                modified: string;
-            }[];
-        };
-        PaperlessResult: {
-            action: string;
-            decided: number;
-            operations_created: number;
-            /** Format: int64 */
-            plan_id?: number;
-            /** @description By reason: `already_send`, `already_not_admin`, `not_found`, `protected`, `no_plan_permission` */
-            skipped: {
-                [key: string]: number;
-            };
-        };
         /** @description A project folder with its catalogue entry */
         CatalogueProject: components["schemas"]["Folder"] & {
             catalogue: {
@@ -3720,6 +4062,7 @@ export interface components {
             };
         };
         FolderFile: {
+            file_id: string;
             filename: string;
             blake3: string;
             /** Format: int64 */
@@ -3750,6 +4093,14 @@ export interface components {
             folders_stale_sources: number;
         };
         BlobPath: {
+            /** @description Opaque live version identifier; not a capability */
+            file_id: string;
+            owner: string;
+            /** @enum {string} */
+            access: "owner" | "metadata" | "content";
+            source_id?: number;
+            /** Format: uuid */
+            space_id?: string;
             source: string;
             folder: string;
             filename: string;
@@ -3758,6 +4109,11 @@ export interface components {
             mtime: string;
         };
         SearchRequest: {
+            /**
+             * @description all, personal, received or a space UUID. Source filters select personal paths only.
+             * @default all
+             */
+            scope: string;
             q?: string;
             /**
              * @description `auto` is `hybrid` when the server has an embedding service, otherwise `filename`. `semantic` and `hybrid` are refused with 422 `mode_unavailable` unless `capabilities` has `search.semantic` / `search.hybrid`. `content`, `semantic` and `hybrid` need `q`.
@@ -3766,6 +4122,7 @@ export interface components {
              */
             mode: "auto" | "filename" | "content" | "semantic" | "hybrid";
             filters?: {
+                source_ids?: number[];
                 sources?: string[];
                 mime_prefixes?: string[];
                 /** @description A folder path; matches that folder and everything below it */
@@ -3804,7 +4161,7 @@ export interface components {
             /** @description Arms of a hybrid search that could not run (the embedding service was unreachable); the others answered */
             degraded: "semantic"[];
             results: {
-                blake3: string;
+                blake3?: string;
                 /** Format: int64 */
                 size: number;
                 mime_type: string | null;
@@ -4055,7 +4412,7 @@ export interface components {
             id: number;
             seq: number;
             /** @enum {string} */
-            kind: "move_folder" | "move_file" | "merge_folders" | "archive_project" | "delete_copy" | "copy_to_paperless";
+            kind: "move_folder" | "move_file" | "merge_folders" | "archive_project" | "delete_copy";
             /** @enum {string} */
             state: "proposed" | "accepted" | "edited" | "rejected" | "applied" | "failed" | "undone";
             /** @enum {string} */
