@@ -20,6 +20,9 @@ export type DuplicateClusterRow = components['schemas']['DuplicateClusterRow'];
 export type DuplicateClusterList = components['schemas']['DuplicateClusterList'];
 export type DuplicateCluster = components['schemas']['DuplicateCluster'];
 export type DuplicateMember = components['schemas']['DuplicateMember'];
+export type TriageQueue = components['schemas']['TriageQueue'];
+export type TriageCard = components['schemas']['TriageCard'];
+export type TriageSibling = components['schemas']['TriageSibling'];
 
 export const TOKEN_KEY = 'cafi.token';
 

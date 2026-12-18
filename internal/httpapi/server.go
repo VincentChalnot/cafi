@@ -21,6 +21,7 @@ import (
 	dupapi "github.com/VincentChalnot/cafi/internal/duplicates/api"
 	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/VincentChalnot/cafi/internal/tidy"
+	"github.com/VincentChalnot/cafi/internal/triage"
 	"github.com/VincentChalnot/cafi/internal/webauth"
 )
 
@@ -29,7 +30,7 @@ var Version = "dev"
 
 // Capabilities advertised by this server. The UI branches on this list, never
 // on the version. It grows as phases land (spec 02 §4.1).
-var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates", "duplicates.decide", "tidy"}
+var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates", "duplicates.decide", "tidy", "triage"}
 
 // capabilities are those of this server: the semantic ones need an embedding
 // service.
@@ -110,6 +111,7 @@ func (f Fusion) withDefaults() Fusion {
 // Server is the HTTP API.
 type Server struct {
 	curator *classify.Curator
+	triage  *triage.Store
 	cfg     Config
 	log     *slog.Logger
 	limiter *limiter
@@ -150,6 +152,9 @@ func New(cfg Config) *Server {
 	}
 	if cfg.Tidy == nil && cfg.DB != nil {
 		s.cfg.Tidy = tidy.NewStore(cfg.DB, nil, nil)
+	}
+	if cfg.DB != nil {
+		s.triage = triage.New(cfg.DB, s.curator, s.cfg.Tidy.Protected)
 	}
 	for _, o := range cfg.CORSOrigins {
 		if o = strings.TrimSpace(o); o != "" {
@@ -217,6 +222,7 @@ func (s *Server) routes() []route {
 	}
 	routes = append(routes, s.authRoutes()...)
 	routes = append(routes, s.tidyRoutes()...)
+	routes = append(routes, s.triageRoutes()...)
 	return append(routes, s.duplicateRoutes()...)
 }
 

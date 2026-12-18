@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { KEY_HELP, decisionBody, keyAction } from './triage';
+
+describe('the triage keyboard map', () => {
+  it('maps the keys of the spec', () => {
+    const t = (key: string) => keyAction({ key });
+    expect(t('j')).toEqual({ type: 'next' });
+    expect(t('k')).toEqual({ type: 'previous' });
+    expect(t('a')).toEqual({ type: 'accept' });
+    expect(t('A')).toEqual({ type: 'similar' });
+    expect(t('c')).toEqual({ type: 'correct' });
+    expect(t('p')).toEqual({ type: 'kind', kind: 'project' });
+    expect(t('b')).toEqual({ type: 'kind', kind: 'thematic_block' });
+    expect(t('m')).toEqual({ type: 'kind', kind: 'mixed' });
+    expect(t('s')).toEqual({ type: 'skip' });
+    expect(t('z')).toEqual({ type: 'undo' });
+    expect(t('?')).toEqual({ type: 'help' });
+    expect(t('3')).toEqual({ type: 'alternative', index: 2 });
+    expect(t('0')).toBeNull();
+    expect(t('x')).toBeNull();
+  });
+
+  it('leaves text fields and browser shortcuts alone', () => {
+    expect(keyAction({ key: 'a', typing: true })).toBeNull();
+    expect(keyAction({ key: 'a', metaKey: true })).toBeNull();
+    expect(keyAction({ key: 'a', altKey: true })).toBeNull();
+    expect(keyAction({ key: 'z', ctrlKey: true })).toEqual({ type: 'undo' });
+    expect(keyAction({ key: 'a', ctrlKey: true })).toBeNull();
+  });
+
+  it('documents every key it handles', () => {
+    const doc = KEY_HELP.map(([k]) => k).join(' ');
+    for (const k of ['j', 'k', 'a', 'c', 'p', 'b', 'm', 'A', 's', 'z', '?', '1']) expect(doc).toContain(k);
+  });
+
+  it('turns a key on a card into the decision it sends', () => {
+    const alts = [{ theme: 'Vacances' }, { theme: 'Voyages' }];
+    expect(decisionBody(7, { type: 'accept' }, alts)).toEqual({ actions: [{ folder_id: 7, action: 'accept' }] });
+    expect(decisionBody(7, { type: 'kind', kind: 'mixed' }, alts)).toEqual({ actions: [{ folder_id: 7, action: 'correct', kind: 'mixed' }] });
+    expect(decisionBody(7, { type: 'alternative', index: 1 }, alts)).toEqual({ actions: [{ folder_id: 7, action: 'correct', theme: 'Voyages' }] });
+    expect(decisionBody(7, { type: 'alternative', index: 5 }, alts)).toBeNull();
+    expect(decisionBody(7, { type: 'correct' }, alts, '  ')).toBeNull();
+    expect(decisionBody(7, { type: 'correct' }, alts, ' Impôts ')).toEqual({ actions: [{ folder_id: 7, action: 'correct', theme: 'Impôts' }] });
+    expect(decisionBody(7, { type: 'accept' }, alts, '', [8, 9])).toEqual({ actions: [{ folder_id: 7, action: 'accept' }], apply_to_similar_of: 7, apply_to: [8, 9] });
+    expect(decisionBody(7, { type: 'skip' }, alts)).toBeNull();
+  });
+});

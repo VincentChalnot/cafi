@@ -2127,3 +2127,44 @@ record the design of the three specs; nothing is implemented by them.
   attribution, the partner does not see hidden subtrees).
 - **Residual.** Operation targets come from the layout or from what a person typed: a target that names a hidden folder is shown to
   whoever sees the operation.
+
+## Triage queue implementation (V2)
+
+### D162. The queue is ranked in SQL, over what the caller can see
+
+- **Choices.** One query ranks every eligible folder by `bytes × uncertainty` (spec 10 §A.1) and pages with a cursor that names
+  the last card (skipped flag, impact, file count, source, path), so a decided card never comes back and nothing shifts. `bytes` is
+  the folder's size minus the subtrees that are not in question: dependency directories, subtrees a person already decided as
+  a whole (the **topmost** decided folder of each), and the hidden ones, so that a size the caller may not know never moves a
+  rank or a total. File counts leave out the same. A parent without a verdict is a card like any other (full uncertainty over
+  the bytes below it): the queue is top-down, and deciding it covers the rest. A human decision is never a card unless its folder
+  changed a lot since (flag `content_changed`), then at half uncertainty. The "effective decision" join is the one the folder
+  queries use (`db.FolderDecisionLateral`), exported rather than copied.
+- **Not taken from the spec.** Processors' `skip_paths` and Immich-imported folders are left out; the tidy layout's `protected` is
+  not (it concerns moving, not deciding). `who=me|all` is the only ownership notion: a household has no "assignment"; what the
+  partner may not see is simply not in her queue.
+- **Residual.** Bytes of a dependency directory inside a decided subtree, or a deny inside a dependency directory, can be
+  subtracted twice in a corner case (the overlap is handled for decided subtrees, not for those two). The ranking scans the
+  excluded set per candidate: fine for a household archive, to revisit if a source reaches hundreds of thousands of folders.
+
+### D163. Decisions in a batch, validated whole
+
+- **Choices.** `POST /triage/decisions` checks every action (visibility, `decide`, what can be accepted, kind and theme) before
+  writing the first, then writes one human decision per folder with the author and a batch id, and records the action (accept,
+  correct, bulk) for the measures. `accept` of a verdict a person already gave is refused (`nothing_to_validate`) unless the folder
+  was flagged. `correct` keeps what it is not given (a theme alone keeps the kind). The kind `unknown` cannot be recorded by a
+  person. Bulk application takes only ids the server's similar list shows for that card, recomputed at the time of the request.
+  Undo is the I3 batch undo.
+- **Similar siblings.** Same verdict, a shared name pattern (case and accents folded, a trailing copy counter removed, numbers as
+  `#`, at least three letters left) or an embedding cosine over 0.85 computed on the fly for at most 50 siblings; never when a
+  hidden subtree lies below the card (the signature would be built from names the caller may not see), and the same rule
+  withholds the alternative themes.
+
+### D164. Metrics: the caller's own counts
+
+- **Choices.** `triage_actions` (one row per decision made through triage) and `triage_skips`. Decisions per minute count minutes
+  in which the person did something; coverage counts bytes under a human decision, or a verdict of 0.9 and above with no
+  disagreement or review flag, or under a decided block or project. A person sees their own counts; an administrator sees
+  everyone's: the "setting" of the spec for the partner is not implemented (provisional, D150).
+- **Not implemented.** Previews on a card are references (`blake3`, file name, preview kind); the route that serves them is the
+  previews milestone. Targets such as "4 decisions per minute" remain hypotheses to be replaced by measured values.

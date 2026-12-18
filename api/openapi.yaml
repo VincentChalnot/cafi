@@ -27,6 +27,7 @@ tags:
   - name: taxonomy
   - name: audit
   - name: tidy
+  - name: triage
   - name: dashboard
 paths:
   /healthz:
@@ -755,6 +756,109 @@ paths:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
       responses:
         "200": { description: Reviews, content: { application/json: { schema: { type: object, required: [reviews], properties: { reviews: { type: array, items: { $ref: "#/components/schemas/DedupReview" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/triage/queue:
+    get:
+      tags: [triage]
+      summary: The folders worth a human verdict, most valuable first
+      description: |
+        A card is an eligible folder (files, not inside a project, not a dependency directory, not under a path another tool manages)
+        not covered by a verdict a person gave to a folder above it. Order: bytes × uncertainty, descending (bytes leave out dependency
+        directories, decided subtrees and what the caller cannot see); ties by file count then path. A card the caller skipped goes behind
+        the others. The cursor names the last card seen, so a decided card never reappears.
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+        - { name: path, in: query, schema: { type: string }, description: Folder prefix }
+        - { name: kind, in: query, schema: { type: string, enum: [project, thematic_block, mixed, unknown] } }
+        - { name: min_bytes, in: query, schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: recheck, in: query, schema: { type: string, enum: ["true", "false"], default: "false" }, description: Only decisions a person made whose folder changed a lot since }
+        - { name: who, in: query, schema: { type: string, enum: [me, all], default: me }, description: "all ignores the caller's own skips" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200": { description: A page, content: { application/json: { schema: { $ref: "#/components/schemas/TriageQueue" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/triage/cards/{id}:
+    get:
+      tags: [triage]
+      summary: One card with the evidence to decide it
+      description: |
+        Verdict with reasons and prompt version, type distribution, up to 12 sample names, up to 6 files whose previews illustrate the card
+        (only for a caller with `content`), the decisions around it, the proposed tidy destination, up to 3 validated themes near it by meaning
+        (when an embedding service is configured), the number of similar siblings and the previous human decision on the node.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: The card, content: { application/json: { schema: { $ref: "#/components/schemas/TriageCard" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/triage/cards/{id}/similar:
+    get:
+      tags: [triage]
+      summary: The siblings that could take this card's verdict
+      description: Same parent, not decided by a person, never under a managed path, never into a project; same verdict, a close folder signature or a shared name pattern. At most 50.
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: The siblings, content: { application/json: { schema: { type: object, required: [folder_id, similar], properties: { folder_id: { type: integer, format: int64 }, similar: { type: array, items: { $ref: "#/components/schemas/TriageSibling" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/triage/decisions:
+    post:
+      tags: [triage]
+      summary: Record human decisions as one batch
+      description: |
+        Validated as a whole before anything is written. `accept` records the verdict as shown, `correct` changes the kind and/or the theme
+        (what is not given is kept). `apply_to` gives the verdict of the card `apply_to_similar_of` to folders that appear in its similar list.
+        Needs `decide` on each folder.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/TriageDecisions" } } }
+      responses:
+        "200": { description: The batch, content: { application/json: { schema: { $ref: "#/components/schemas/TriageDecided" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/triage/batches/{id}/undo:
+    post:
+      tags: [triage]
+      summary: Undo a batch, except the nodes decided since
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: How many were undone and the ones left alone, content: { application/json: { schema: { type: object, required: [undone, refused], properties: { undone: { type: integer }, refused: { type: array, items: { type: object, required: [path, reason], properties: { path: { type: string }, reason: { type: string } } } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/triage/stats:
+    get:
+      tags: [triage]
+      summary: Decisions per minute, coverage, correction and undo rates
+      description: Aggregates only, no path or name. A person sees their own counts; an administrator sees everyone's.
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+        - { name: since, in: query, schema: { type: string, format: date-time }, description: Default 30 days ago }
+        - { name: by, in: query, schema: { type: string, enum: [user], default: user } }
+      responses:
+        "200": { description: The figures, content: { application/json: { schema: { $ref: "#/components/schemas/TriageStats" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/triage/skips:
+    post:
+      tags: [triage]
+      summary: Put a card behind the others in the caller's own queue (not a decision)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [folder_id], properties: { folder_id: { type: integer, format: int64 } } } } }
+      responses:
+        "200": { description: Skipped, content: { application/json: { schema: { type: object, required: [folder_id, skipped], properties: { folder_id: { type: integer, format: int64 }, skipped: { type: boolean } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/triage/skips/{id}:
+    delete:
+      tags: [triage]
+      summary: Bring a skipped card back to its place
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: Back, content: { application/json: { schema: { type: object, required: [folder_id, skipped], properties: { folder_id: { type: integer, format: int64 }, skipped: { type: boolean } } } } } }
         "404": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
@@ -1561,3 +1665,151 @@ components:
         plan_id: { type: integer, format: int64, nullable: true }
         decided_by: { type: string }
         decided_at: { type: string, format: date-time }
+    TriageQueue:
+      type: object
+      required: [items, total, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [folder_id, source, path, bytes, files, kind, theme, confidence, decision_source, uncertainty, impact, flags, skipped]
+            properties:
+              folder_id: { type: integer, format: int64 }
+              source: { type: string }
+              path: { type: string }
+              bytes: { type: integer, format: int64 }
+              files: { type: integer, format: int64 }
+              kind: { type: string, nullable: true }
+              theme: { type: string, nullable: true }
+              confidence: { type: number, nullable: true }
+              decision_source: { type: string, nullable: true }
+              uncertainty: { type: number }
+              impact: { type: number }
+              flags: { type: array, items: { type: string } }
+              skipped: { type: boolean }
+        total: { type: integer, description: Cards in the queue under the filter, not only this page }
+        next_cursor: { type: string }
+    TriageSibling:
+      type: object
+      required: [folder_id, path, name, bytes, files, kind, theme, confidence, why]
+      properties:
+        folder_id: { type: integer, format: int64 }
+        path: { type: string }
+        name: { type: string }
+        bytes: { type: integer, format: int64 }
+        files: { type: integer, format: int64 }
+        kind: { type: string, nullable: true }
+        theme: { type: string, nullable: true }
+        confidence: { type: number, nullable: true }
+        why: { type: array, items: { type: string, enum: [same_verdict, similar_signature, name_pattern] } }
+        cosine: { type: number }
+    TriageCard:
+      type: object
+      required: [folder_id, source, path, breadcrumb, bytes, files, min_mtime, max_mtime, dependency_bytes, dependency_dirs, verdict, types, samples, previews, siblings, parent, proposed, alternatives, similar_count, previous_decision, project_type, in_queue]
+      properties:
+        folder_id: { type: integer, format: int64 }
+        source: { type: string }
+        path: { type: string }
+        breadcrumb: { type: array, items: { type: string } }
+        bytes: { type: integer, format: int64 }
+        files: { type: integer, format: int64 }
+        min_mtime: { type: integer, format: int64, nullable: true }
+        max_mtime: { type: integer, format: int64, nullable: true }
+        dependency_bytes: { type: integer, format: int64 }
+        dependency_dirs: { type: integer }
+        verdict:
+          type: object
+          nullable: true
+          required: [kind, theme, confidence, source, reasons, prompt_version, model, note, decided_at, disagreement, needs_review, review_reason]
+          properties:
+            kind: { type: string }
+            theme: { type: string }
+            confidence: { type: number }
+            source: { type: string }
+            reasons: { type: array, items: { type: string } }
+            prompt_version: { type: string }
+            model: { type: string }
+            note: { type: string }
+            decided_at: { type: string, format: date-time }
+            disagreement: { type: string, nullable: true }
+            needs_review: { type: boolean }
+            review_reason: { type: string, nullable: true }
+        types: { type: array, items: { type: object, required: [type, files, share], properties: { type: { type: string }, files: { type: integer, format: int64 }, share: { type: number } } } }
+        samples: { type: array, items: { type: string } }
+        previews: { type: array, items: { type: object, required: [blake3, name, mime, kind], properties: { blake3: { type: string }, name: { type: string }, mime: { type: string }, kind: { type: string, enum: [thumb, page, poster] } } } }
+        siblings:
+          type: object
+          required: [total, decided, themes]
+          properties:
+            total: { type: integer }
+            decided: { type: integer }
+            themes: { type: array, items: { type: object, required: [theme, count], properties: { theme: { type: string }, count: { type: integer } } } }
+        parent:
+          type: object
+          nullable: true
+          required: [path, kind, theme, confidence, source]
+          properties: { path: { type: string }, kind: { type: string }, theme: { type: string }, confidence: { type: number }, source: { type: string } }
+        proposed:
+          type: object
+          nullable: true
+          required: [plan_id, dst_path, rule, state]
+          properties: { plan_id: { type: integer, format: int64 }, dst_path: { type: string }, rule: { type: string }, state: { type: string } }
+        alternatives: { type: array, items: { type: object, required: [theme, cosine], properties: { theme: { type: string }, cosine: { type: number } } } }
+        similar_count: { type: integer }
+        previous_decision:
+          type: object
+          nullable: true
+          required: [kind, theme, by, at, note]
+          properties: { kind: { type: string }, theme: { type: string }, by: { type: string }, at: { type: string, format: date-time }, note: { type: string } }
+        project_type: { type: string, nullable: true }
+        in_queue: { type: boolean }
+    TriageDecisions:
+      type: object
+      required: [actions]
+      properties:
+        actions:
+          type: array
+          items:
+            type: object
+            required: [folder_id, action]
+            properties:
+              folder_id: { type: integer, format: int64 }
+              action: { type: string, enum: [accept, correct] }
+              kind: { type: string, enum: [project, thematic_block, mixed] }
+              theme: { type: string }
+              note: { type: string }
+        apply_to_similar_of: { type: integer, format: int64 }
+        apply_to: { type: array, items: { type: integer, format: int64 } }
+    TriageDecided:
+      type: object
+      required: [batch_id, decisions, covered]
+      properties:
+        batch_id: { type: integer, format: int64 }
+        decisions: { type: array, items: { type: object, required: [folder_id, decision_id, action, kind, theme], properties: { folder_id: { type: integer, format: int64 }, decision_id: { type: integer, format: int64 }, action: { type: string, enum: [accept, correct, bulk] }, kind: { type: string }, theme: { type: string } } } }
+        covered: { type: integer, description: Cards that left the queue because a parent was decided }
+    TriageStats:
+      type: object
+      required: [since, users, coverage, dedup, plan_review]
+      properties:
+        since: { type: string, format: date-time }
+        users:
+          type: array
+          items:
+            type: object
+            required: [user, decisions, accepts, corrections, bulk, batches, active_minutes, decisions_per_minute, cards_per_minute, correction_rate, undo_rate]
+            properties:
+              user: { type: string }
+              decisions: { type: integer }
+              accepts: { type: integer }
+              corrections: { type: integer }
+              bulk: { type: integer }
+              batches: { type: integer }
+              active_minutes: { type: integer }
+              decisions_per_minute: { type: number }
+              cards_per_minute: { type: number }
+              correction_rate: { type: number }
+              undo_rate: { type: number }
+        coverage: { type: object, required: [bytes, decided_bytes, share], properties: { bytes: { type: integer, format: int64 }, decided_bytes: { type: integer, format: int64 }, share: { type: number } } }
+        dedup: { type: object, required: [clusters_resolved, planned_bytes], properties: { clusters_resolved: { type: integer }, planned_bytes: { type: integer, format: int64 } } }
+        plan_review: { type: object, required: [operations_decided, approvals], properties: { operations_decided: { type: integer }, approvals: { type: integer } } }

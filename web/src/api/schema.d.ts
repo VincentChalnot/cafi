@@ -2556,6 +2556,383 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/triage/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The folders worth a human verdict, most valuable first
+         * @description A card is an eligible folder (files, not inside a project, not a dependency directory, not under a path another tool manages)
+         *     not covered by a verdict a person gave to a folder above it. Order: bytes × uncertainty, descending (bytes leave out dependency
+         *     directories, decided subtrees and what the caller cannot see); ties by file count then path. A card the caller skipped goes behind
+         *     the others. The cursor names the last card seen, so a decided card never reappears.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    source?: string;
+                    /** @description Folder prefix */
+                    path?: string;
+                    kind?: "project" | "thematic_block" | "mixed" | "unknown";
+                    min_bytes?: number;
+                    /** @description Only decisions a person made whose folder changed a lot since */
+                    recheck?: "true" | "false";
+                    /** @description all ignores the caller's own skips */
+                    who?: "me" | "all";
+                    limit?: number;
+                    cursor?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description A page */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TriageQueue"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/triage/cards/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One card with the evidence to decide it
+         * @description Verdict with reasons and prompt version, type distribution, up to 12 sample names, up to 6 files whose previews illustrate the card
+         *     (only for a caller with `content`), the decisions around it, the proposed tidy destination, up to 3 validated themes near it by meaning
+         *     (when an embedding service is configured), the number of similar siblings and the previous human decision on the node.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The card */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TriageCard"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/triage/cards/{id}/similar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The siblings that could take this card's verdict
+         * @description Same parent, not decided by a person, never under a managed path, never into a project; same verdict, a close folder signature or a shared name pattern. At most 50.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The siblings */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: int64 */
+                            folder_id: number;
+                            similar: components["schemas"]["TriageSibling"][];
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/triage/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record human decisions as one batch
+         * @description Validated as a whole before anything is written. `accept` records the verdict as shown, `correct` changes the kind and/or the theme
+         *     (what is not given is kept). `apply_to` gives the verdict of the card `apply_to_similar_of` to folders that appear in its similar list.
+         *     Needs `decide` on each folder.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["TriageDecisions"];
+                };
+            };
+            responses: {
+                /** @description The batch */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TriageDecided"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/triage/batches/{id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Undo a batch, except the nodes decided since */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description How many were undone and the ones left alone */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            undone: number;
+                            refused: {
+                                path: string;
+                                reason: string;
+                            }[];
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/triage/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Decisions per minute, coverage, correction and undo rates
+         * @description Aggregates only, no path or name. A person sees their own counts; an administrator sees everyone's.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    source?: string;
+                    /** @description Default 30 days ago */
+                    since?: string;
+                    by?: "user";
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The figures */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TriageStats"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/triage/skips": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Put a card behind the others in the caller's own queue (not a decision) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Format: int64 */
+                        folder_id: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Skipped */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: int64 */
+                            folder_id: number;
+                            skipped: boolean;
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/triage/skips/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Bring a skipped card back to its place */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["FolderID"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Back */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: int64 */
+                            folder_id: number;
+                            skipped: boolean;
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3504,6 +3881,192 @@ export interface components {
             decided_by: string;
             /** Format: date-time */
             decided_at: string;
+        };
+        TriageQueue: {
+            items: {
+                /** Format: int64 */
+                folder_id: number;
+                source: string;
+                path: string;
+                /** Format: int64 */
+                bytes: number;
+                /** Format: int64 */
+                files: number;
+                kind: string | null;
+                theme: string | null;
+                confidence: number | null;
+                decision_source: string | null;
+                uncertainty: number;
+                impact: number;
+                flags: string[];
+                skipped: boolean;
+            }[];
+            /** @description Cards in the queue under the filter */
+            total: number;
+            next_cursor: string;
+        };
+        TriageSibling: {
+            /** Format: int64 */
+            folder_id: number;
+            path: string;
+            name: string;
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            files: number;
+            kind: string | null;
+            theme: string | null;
+            confidence: number | null;
+            why: ("same_verdict" | "similar_signature" | "name_pattern")[];
+            cosine?: number;
+        };
+        TriageCard: {
+            /** Format: int64 */
+            folder_id: number;
+            source: string;
+            path: string;
+            breadcrumb: string[];
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            files: number;
+            /** Format: int64 */
+            min_mtime: number | null;
+            /** Format: int64 */
+            max_mtime: number | null;
+            /** Format: int64 */
+            dependency_bytes: number;
+            dependency_dirs: number;
+            verdict: {
+                kind: string;
+                theme: string;
+                confidence: number;
+                source: string;
+                reasons: string[];
+                prompt_version: string;
+                model: string;
+                note: string;
+                /** Format: date-time */
+                decided_at: string;
+                disagreement: string | null;
+                needs_review: boolean;
+                review_reason: string | null;
+            } | null;
+            types: {
+                type: string;
+                /** Format: int64 */
+                files: number;
+                share: number;
+            }[];
+            samples: string[];
+            previews: {
+                blake3: string;
+                name: string;
+                mime: string;
+                /** @enum {string} */
+                kind: "thumb" | "page" | "poster";
+            }[];
+            siblings: {
+                total: number;
+                decided: number;
+                themes: {
+                    theme: string;
+                    count: number;
+                }[];
+            };
+            parent: {
+                path: string;
+                kind: string;
+                theme: string;
+                confidence: number;
+                source: string;
+            } | null;
+            proposed: {
+                /** Format: int64 */
+                plan_id: number;
+                dst_path: string;
+                rule: string;
+                state: string;
+            } | null;
+            alternatives: {
+                theme: string;
+                cosine: number;
+            }[];
+            similar_count: number;
+            previous_decision: {
+                kind: string;
+                theme: string;
+                by: string;
+                /** Format: date-time */
+                at: string;
+                note: string;
+            } | null;
+            project_type: string | null;
+            in_queue: boolean;
+        };
+        TriageDecisions: {
+            actions: {
+                /** Format: int64 */
+                folder_id: number;
+                /** @enum {string} */
+                action: "accept" | "correct";
+                /** @enum {string} */
+                kind?: "project" | "thematic_block" | "mixed";
+                theme?: string;
+                note?: string;
+            }[];
+            /** Format: int64 */
+            apply_to_similar_of?: number;
+            apply_to?: number[];
+        };
+        TriageDecided: {
+            /** Format: int64 */
+            batch_id: number;
+            decisions: {
+                /** Format: int64 */
+                folder_id: number;
+                /** Format: int64 */
+                decision_id: number;
+                /** @enum {string} */
+                action: "accept" | "correct" | "bulk";
+                kind: string;
+                theme: string;
+            }[];
+            /** @description Cards that left the queue because a parent was decided */
+            covered: number;
+        };
+        TriageStats: {
+            /** Format: date-time */
+            since: string;
+            users: {
+                user: string;
+                decisions: number;
+                accepts: number;
+                corrections: number;
+                bulk: number;
+                batches: number;
+                active_minutes: number;
+                decisions_per_minute: number;
+                cards_per_minute: number;
+                correction_rate: number;
+                undo_rate: number;
+            }[];
+            coverage: {
+                /** Format: int64 */
+                bytes: number;
+                /** Format: int64 */
+                decided_bytes: number;
+                share: number;
+            };
+            dedup: {
+                clusters_resolved: number;
+                /** Format: int64 */
+                planned_bytes: number;
+            };
+            plan_review: {
+                operations_decided: number;
+                approvals: number;
+            };
         };
     };
     responses: {

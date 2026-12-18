@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -189,9 +190,13 @@ func normalize(v any) any {
 	return v
 }
 
+// exportedAt is the line of a Markdown export that names the minute it was made in: two worlds exported a second
+// apart can straddle a minute and must still compare equal.
+var exportedAt = regexp.MustCompile(`Exported \d{4}-\d\d-\d\d \d\d:\d\d UTC`)
+
 func (r resp) normalized() string {
 	if r.body == nil {
-		return string(r.raw)
+		return exportedAt.ReplaceAllString(string(r.raw), "Exported <time>")
 	}
 	b, _ := json.Marshal(normalize(r.body))
 	return string(b)
@@ -251,6 +256,14 @@ func probes() []probe {
 	get("exact clusters", fixed("/api/v1/duplicates/clusters?kind=exact&order=members"))
 	get("duplicates of a blob", fixed("/api/v1/blobs/"+hexD+"/duplicates"))
 	get("duplicates of a document", fixed("/api/v1/blobs/"+hexA+"/duplicates"))
+	for _, q := range []string{"", "?who=all", "?min_bytes=5000", "?recheck=true", "?kind=thematic_block", "?path=docs", "?limit=2"} {
+		get("triage queue"+q, fixed("/api/v1/triage/queue"+q))
+	}
+	for _, p := range []string{"docs", "docs/2024", "code", "Photos/2020"} {
+		get("triage card of "+p, func(w *world) string { return fmt.Sprintf("/api/v1/triage/cards/%d", w.folderID("home", p)) })
+		get("similar siblings of "+p, func(w *world) string { return fmt.Sprintf("/api/v1/triage/cards/%d/similar", w.folderID("home", p)) })
+	}
+	get("triage stats", fixed("/api/v1/triage/stats"))
 	get("blob detail", fixed("/api/v1/blobs/"+hexD))
 	get("blob detail with content", fixed("/api/v1/blobs/"+hexA))
 	for _, q := range []string{`{}`, `{"q":"divorce"}`, `{"q":"lettre"}`, `{"q":"avocat"}`, `{"q":"projet"}`, `{"q":"pdf"}`, `{"q":"IMG_2041"}`, `{"q":"copie"}`,
@@ -553,5 +566,15 @@ func TestFiguresAboveAHoleAreAdjusted(t *testing.T) {
 	kids := w.do("GET", fmt.Sprintf("/api/v1/folders/%d/children", w.folderID("home", "docs")), "", w.partner)
 	if int(docs["folder_count"].(float64)) != len(list(kids.body["folders"])) {
 		t.Errorf("folder_count %v but %d children", docs["folder_count"], len(list(kids.body["folders"])))
+	}
+}
+
+// The leak matrix compares two exports made seconds apart: the minute named in the header must not matter.
+func TestTheExportMinuteDoesNotMakeTwoExportsDiffer(t *testing.T) {
+	a := resp{raw: []byte("# Structure of home\n\nExported 2026-12-17 02:25 UTC by Cafi.\n")}
+	b := resp{raw: []byte("# Structure of home\n\nExported 2026-12-17 02:26 UTC by Cafi.\n")}
+	c := resp{raw: []byte("# Structure of home\n\nExported 2026-12-17 02:26 UTC by Cafi. One folder more.\n")}
+	if a.normalized() != b.normalized() || a.normalized() == c.normalized() {
+		t.Fatalf("%q\n%q\n%q", a.normalized(), b.normalized(), c.normalized())
 	}
 }

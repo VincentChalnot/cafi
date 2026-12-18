@@ -185,6 +185,21 @@ Capability `tidy`; the concepts and rules are in [docs/tidy.md](tidy.md). Readin
 | `POST /api/v1/duplicates/clusters/{id}/decision` | `{action: keep\|keep_all\|not_duplicates, keep?: [...], plan_id?}` (capability `duplicates.decide`; needs `decide`, and `plan` for the operations) |
 | `GET /api/v1/duplicates/reviews?cluster_id=&limit=` | The latest decision of each cluster |
 
+### Triage (V2)
+
+Capability `triage`; [docs/triage.md](triage.md). Reads need `browse`, decisions `decide` on each folder; the
+`POST`/`DELETE` need the `admin` scope.
+
+| Method and path | What |
+|---|---|
+| `GET /api/v1/triage/queue?source=&path=&kind=&min_bytes=&recheck=&who=&limit=&cursor=` | Cards, most valuable first (`impact`), with `total` and `next_cursor` |
+| `GET /api/v1/triage/cards/{folder_id}` | The card: verdict, evidence, context, alternatives, previous decision |
+| `GET /api/v1/triage/cards/{folder_id}/similar` | Siblings that could take the verdict (at most 50) |
+| `POST /api/v1/triage/decisions` | `{actions: [{folder_id, action: accept\|correct, kind?, theme?, note?}], apply_to_similar_of?, apply_to?}`: one batch; `{batch_id, decisions, covered}`. `409 nothing_to_validate` when there is nothing to accept |
+| `POST /api/v1/triage/batches/{id}/undo` | Undoes what is still effective, reports the rest |
+| `GET /api/v1/triage/stats?source=&since=` | Decisions per minute, coverage, correction and undo rates (your own counts) |
+| `POST /api/v1/triage/skips` `{folder_id}`, `DELETE /api/v1/triage/skips/{folder_id}` | Your own skip list |
+
 ### Folders and their statistics
 
 A **folder** exists for every directory that has at least one non-deleted file
