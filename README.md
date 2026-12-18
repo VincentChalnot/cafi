@@ -5,8 +5,9 @@ directories and stream file metadata to a central server over a bidirectional
 gRPC connection. Files are indexed by their BLAKE3 hash, enabling efficient
 deduplication tracking across multiple sources (a laptop, a NAS, …).
 
-> **Status.** The sync protocol and metadata index are working. A read API,
-> content extraction, search, thumbnails and vector search are designed but not
+> **Status.** The sync protocol, the metadata index, the folder tree with its
+> statistics, and the read HTTP API (filename search, folders, blobs) are
+> working. Content extraction, thumbnails and vector search are designed but not
 > yet implemented — see `docs/architecture.md` for the phase map. This README
 > documents the **current** CLI surface only.
 
@@ -26,22 +27,25 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
 
 ```
  cafi-client (scan + sync)  ──gRPC (bidi)──►  cafi-server  ──SQL──►  ParadeDB (Postgres)
-                                                 :50051
+                                                 :50051  ▲
+ browser / curl / scripts   ──HTTP + JWT───────► :8080 ──┘
 ```
 
-- `cmd/cafi-server` — gRPC server managing the database, auth, and ingestion.
+- `cmd/cafi-server` — gRPC server (ingestion) and HTTP API (read side), database, auth.
 - `cmd/cafi-client` — CLI that scans local directories and syncs to the server.
-- `internal/` — database layer, auth interceptor, gRPC handlers, scanner.
+- `internal/` — database layer, auth, gRPC handlers, scanner, HTTP API
+  (`httpapi`), web tokens (`webauth`), folder statistics (`folders`).
+- `api/openapi.yaml` — the HTTP API contract; `docs/api.md` — how to use it.
 - `proto/` — Protocol Buffer definitions for the gRPC service.
 
-The server speaks plaintext gRPC on `:50051`; TLS is expected to be terminated
-by a reverse proxy in front of it (see [TLS](#tls)).
+The server speaks plaintext gRPC on `:50051` and plaintext HTTP on `:8080`; TLS
+is expected to be terminated by a reverse proxy in front of both (see [TLS](#tls)).
 
 ## Prerequisites
 
 - **Go 1.25.7+** (see `go.mod`)
-- **PostgreSQL 14+** with the `pg_search` extension, or the bundled ParadeDB
-  image (see below)
+- **ParadeDB** (PostgreSQL with the `pg_search` extension), pinned in `compose.yaml`:
+  the filename index uses BM25
 - **[mise-en-place](https://mise.jdx.dev/)** (optional, for task management)
 - **Docker & Compose** (optional, for running the database and integration tests)
 - A C toolchain is required for the client, which links `go-sqlite3` (`CGO_ENABLED=1`).
@@ -57,8 +61,8 @@ explicit version:
 docker compose up -d
 ```
 
-Any PostgreSQL 14+ instance works for the current sync features; ParadeDB is
-required only once Phase 1's full-text search lands.
+The schema needs the `pg_search` extension (BM25 filename search): use ParadeDB, or a
+PostgreSQL that has the extension.
 
 ### 2. Build
 
@@ -71,11 +75,13 @@ CGO_ENABLED=0 go build -o bin/cafi-server ./cmd/cafi-server/
 
 ### 3. Configure the server
 
-The server reads its database URL and port from the environment and runs
-migrations automatically on startup:
+The server reads its database URL, ports and signing key from the environment and
+runs migrations automatically on startup. The HTTP API refuses to start without
+`CAFI_JWT_SECRET`:
 
 ```bash
 export DATABASE_URL="postgres://cafi:cafi@localhost:5434/cafi"
+export CAFI_JWT_SECRET="$(./bin/cafi-server secret generate)"   # keep it: it signs the web tokens
 ./bin/cafi-server serve
 ```
 
@@ -88,6 +94,18 @@ Create a user, a source, and a token (in a separate shell):
 # prints: Token: cafi_<id>_<43-char secret>
 ./bin/cafi-server token add-source vincent laptop-token laptop
 ```
+
+For the HTTP API, issue a **web token** (a JWT, shown once; a machine token does
+not work there) and call it with `curl`:
+
+```bash
+TOKEN=$(./bin/cafi-server webtoken create vincent --name browser --ttl 90d)
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/sources
+```
+
+See [docs/api.md](docs/api.md) for the endpoints, the folder tree and its
+statistics, search, and the backfill of a database populated before folders
+existed (`cafi-server folders rebuild`).
 
 ### 4. Connect and scan a client
 
@@ -174,6 +192,10 @@ are used for verification.
 |----------------|---------|------------------------------------------|
 | `DATABASE_URL` | —       | PostgreSQL connection string (required). |
 | `PORT`         | `50051` | gRPC listen port.                        |
+| `HTTP_PORT`    | `8080`  | HTTP API listen port.                    |
+| `HTTP_CORS_ORIGINS` | *(empty)* | Comma-separated allowed browser origins. |
+| `CAFI_JWT_SECRET` | —    | HMAC key (≥ 32 bytes) signing web tokens; required by `serve` and `webtoken create`. |
+| `CAFI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (HTTP access log). |
 
 ### Client
 
@@ -195,7 +217,10 @@ file named by `CAFI_IGNORE_FILE`) is applied to every scan to exclude paths.
 ### `cafi-server`
 
 ```
-serve                              Run the gRPC server
+serve                              Run the gRPC and HTTP servers
+secret  generate                   Print a value for CAFI_JWT_SECRET
+webtoken create|list|revoke        Manage web (JWT) tokens for the HTTP API
+folders rebuild [--source CODE]    Recompute folder statistics (backfill / force)
 user    add|remove|list <username> Manage users
 source  add|remove|update|list     Manage sources (--strategy, --path)
 token   add|remove|refresh|        Manage tokens and their source links
@@ -240,6 +265,7 @@ Common tasks are defined in `mise.toml`:
 | `mise run fixtures -- --out DIR` | Generate the fixture tree and its oracle manifest ([docs/fixtures.md](docs/fixtures.md)). |
 | `mise run fakellm` | Run the fake OpenAI-compatible LLM server. |
 | `mise run verify-client-migration` | Check, with real containers, that the client state can move to another machine. |
+| `mise run smoke-api` | Check the HTTP API with real images and `curl` (web token life cycle and revocation included; `--skip-revocation` saves 65 s). |
 
 `mise run test` skips the integration tests so it stays green on a machine without
 Docker. Integration tests use the PostgreSQL named by `DATABASE_URL` when it is

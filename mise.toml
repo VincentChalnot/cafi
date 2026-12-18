@@ -7,6 +7,9 @@ golangci-lint = "latest"
 
 [env]
 DATABASE_URL = "postgres://cafi:cafi@localhost:5434/cafi"
+# Development only: the HTTP API refuses to start without a signing key. Use
+# `cafi-server secret generate` for anything that is not your laptop.
+CAFI_JWT_SECRET = "dev-only-secret-0123456789abcdef-0123456789abcdef"
 
 [tasks.proto]
 description = "Generate protobuf code using buf"
@@ -65,7 +68,7 @@ docker build --target cafi-client -t cafi-client .
 """
 
 [tasks.run-server]
-description = "Run cafi-server"
+description = "Run cafi-server (gRPC on :50051, HTTP API on :8080)"
 run = "go run ./cmd/cafi-server serve"
 
 [tasks.fixtures]
@@ -79,3 +82,7 @@ run = "go run ./cmd/cafi-fakellm"
 [tasks.verify-client-migration]
 description = "Check with real containers that the client state can move to another machine"
 run = "scripts/verify-client-migration.sh"
+
+[tasks.smoke-api]
+description = "Check the HTTP API with real images and curl (add --skip-revocation to save 65 s)"
+run = "scripts/smoke-api.sh"

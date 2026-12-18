@@ -28,6 +28,8 @@ command.
 | `mise run fakellm -- --listen :8089` | Run the fake OpenAI-compatible server (`docs/testing.md`). |
 | `mise run docker-build` | Build the `cafi-server` and `cafi-client` images (one multi-target `Dockerfile`). |
 | `mise run verify-client-migration` | Real-container check that the client state can move to another machine. |
+| `mise run smoke-api` | Real-image check of the HTTP API with `curl`, web token life cycle included. |
+| `mise run run-server` | gRPC (:50051) and HTTP API (:8080); needs `CAFI_JWT_SECRET` (mise sets a dev one). `cafi-server webtoken create <user>` issues a web token, `cafi-server folders rebuild` recomputes folder statistics. |
 
 No Go toolchain at hand? Use a throwaway container, e.g.
 `docker run --rm -v "$PWD:/src:z" -w /src -v cafi-gocache:/root/.cache golang:1.25 go test -short ./...`.

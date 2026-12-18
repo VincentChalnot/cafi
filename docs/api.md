@@ -1,0 +1,186 @@
+# HTTP API reference
+
+The design is in [specs/02-web-api.md](specs/02-web-api.md); the machine-readable
+contract is [api/openapi.yaml](../api/openapi.yaml) (a test checks that it
+describes exactly the routes the server serves and that live responses satisfy
+its schemas). This page is what you need to use the API with `curl`.
+
+```bash
+export TOKEN=$(cafi-server webtoken create vincent --name laptop --ttl 90d)
+curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/sources
+```
+
+## Running it
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HTTP_PORT` | `8080` | HTTP listener port (gRPC stays on `PORT`, 50051) |
+| `HTTP_CORS_ORIGINS` | *(empty)* | Comma-separated allowlist of browser origins; no wildcard |
+| `CAFI_JWT_SECRET` | *(required by `serve` and `webtoken create`)* | HMAC key, at least 32 bytes. `cafi-server secret generate` prints one |
+| `CAFI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (HTTP access log, structured, on stderr) |
+
+`cafi-server serve` refuses to start without a valid `CAFI_JWT_SECRET`. TLS is
+terminated by a reverse proxy, as for gRPC.
+
+PostgreSQL must be ParadeDB (the filename index uses `pg_search`).
+
+## Authentication
+
+Web tokens are JWTs (HS256), distinct from the machine tokens of the gRPC API:
+a machine token (`cafi_<id>_<secret>`) is rejected on every HTTP endpoint.
+
+```
+cafi-server webtoken create <username> [--name browser] [--ttl 90d]   # printed once
+cafi-server webtoken list
+cafi-server webtoken revoke <username> <name>
+```
+
+Revocation takes effect within 60 s, without a restart (the verdict on a token
+is cached for 60 s). The server stores only the token's `jti`.
+
+Requests are rate limited per token (20 requests/s, burst 50): `429` with
+`Retry-After`.
+
+## Conventions
+
+- Base path `/api/v1`. JSON in and out, UTF-8. Timestamps are RFC 3339 UTC; sizes
+  are bytes.
+- **Unknown query parameters and unknown JSON fields are rejected** (`400`).
+- Every list documents its order. There is no incidental ordering.
+- Errors: `{"error": {"code": "...", "message": "...", "details": {...}}}`.
+  `code` is stable, `message` is for humans. Clients must tolerate codes they do
+  not know.
+
+### Error codes
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `bad_request` | Malformed request: unknown parameter or field, invalid JSON, non-numeric id |
+| 401 | `missing_token` | No `Authorization: Bearer` header |
+| 401 | `invalid_token` | Bad signature, expired, unknown, revoked, or a machine token |
+| 403 | `forbidden` | Valid token without the scope (reserved: only `admin` exists) |
+| 404 | `not_found` | No such endpoint |
+| 404 | `source_not_found`, `folder_not_found`, `blob_not_found` | The resource does not exist (or belongs to another user) |
+| 405 | `method_not_allowed` | `Allow` header lists the methods |
+| 409 | `folders_not_built` | The folder statistics of this source are not computed yet; retry shortly |
+| 413 | `request_too_large` | Body over 1 MiB |
+| 422 | `invalid_query` | Semantically invalid value (`details.parameter` names it) |
+| 422 | `unknown_source` | A filter names a source that does not exist |
+| 422 | `mode_unavailable` | Search mode not advertised in `capabilities` |
+| 422 | `result_window_exceeded` | `offset` above 10 000: narrow the query |
+| 429 | `rate_limited` | `Retry-After` in seconds |
+| 500 | `internal` | |
+| 503 | `not_ready` | `/readyz`: the database does not answer |
+
+## Endpoints
+
+| Method and path | What |
+|---|---|
+| `GET /healthz`, `GET /readyz` | Liveness; readiness (database). No authentication |
+| `GET /api/v1/session` | Validates the token; user, scope, expiry, server version and `capabilities` (`search.filename`, `folders`) |
+| `GET /api/v1/sources` | The user's sources, by code, with `file_count`, `total_size`, `last_seen_at`, `online` (always `false` until daemon mode), `folders_built_at`, `folders_stale` |
+| `GET /api/v1/stats` | Index-wide counters: paths, blobs, bytes, deduplicated bytes, queue by status, extraction coverage |
+| `GET /api/v1/sources/{code}/folder?path=` | The folder at `path` (the source root when empty) |
+| `GET /api/v1/folders/{id}` | One folder |
+| `GET /api/v1/folders/{id}/children?order=&limit=&offset=` | Direct sub-folders with their statistics. `order`: `name` (default, byte order), `-size`, `-file_count`, `-mtime`. `limit` ≤ 500 (100) |
+| `GET /api/v1/folders/{id}/files?limit=&offset=` | Files directly inside, ordered by filename (byte order) |
+| `GET /api/v1/folders?q=&source=&limit=&offset=` | Folders whose name contains `q` (case-insensitive), most files first |
+| `POST /api/v1/search` | Filename search and browse (below) |
+| `GET /api/v1/blobs/{blake3}` | One blob: all paths, metadata, content blocks, availability |
+
+### Folders and their statistics
+
+A **folder** exists for every directory that has at least one non-deleted file
+somewhere below it, the source root (`path: ""`) included. Ids are stable: they
+survive recomputation as long as the folder exists.
+
+```json
+{
+  "id": 12, "source": "home", "path": "Documents/Factures EDF", "name": "Factures EDF",
+  "parent_id": 5, "depth": 2, "folder_count": 2,
+  "direct_file_count": 0, "file_count": 8, "direct_size": 0, "total_size": 412800,
+  "mime_types": [{"value": "application/pdf", "count": 8}],
+  "min_mtime": "2020-02-03T09:12:44Z", "max_mtime": "2021-11-20T16:01:09Z",
+  "markers": [{"name": "go.mod", "type": "go", "category": "code", "weak": false}],
+  "stale": false, "computed_at": "2026-12-15T14:42:29Z"
+}
+```
+
+- `file_count`, `total_size`, `mime_types`, `min_mtime`, `max_mtime` are
+  **recursive**; `direct_*` count the folder's own files; `folder_count` counts
+  direct sub-folders (that contain files).
+- `mime_types` is the recursive distribution, most frequent first. The MIME type
+  is what the client sniffed from the first 512 bytes.
+- `markers` lists the project markers *directly inside* the folder: files such as
+  `go.mod`, `Cargo.toml`, `*.prproj`, `*.lrcat`, or directories such as `.git/`,
+  `.obsidian/` (the name carries a trailing slash), from the default table in
+  `internal/markers`. A marker is a hint; project detection is a later milestone.
+  `weak` markers (a lone `Makefile`) are poor hints.
+- Paths are relative to the source root, with no leading or trailing slash.
+  `?path=/docs/` and `?path=docs` are the same folder; `.` and `..` segments are
+  refused (422).
+
+**Freshness.** Folders are derived from the indexed paths. After a sync session
+that changed a source, the server recomputes that source's folders in the
+background (within a few seconds; during a long first scan, every two minutes); until then `stale` is `true` on its folders
+and `folders_stale` on the source. A source whose folders were never computed
+answers `409 folders_not_built`.
+
+**Backfilling an existing database.** A database populated before folders existed
+has paths and no folders. Starting the server (`serve`) detects such sources and
+rebuilds them in the background; meanwhile the folder endpoints answer
+`409 folders_not_built`. To do it explicitly, or to force a rebuild (after a
+change of the marker table, say), run, with the server up or down:
+
+```bash
+cafi-server folders rebuild            # every source
+cafi-server folders rebuild --source home
+```
+
+It is idempotent, takes a few seconds per million files, and never changes
+folder ids.
+
+### Search
+
+`POST /api/v1/search`; every field is optional.
+
+```json
+{
+  "q": "facture edf 2021",
+  "mode": "auto",
+  "filters": {
+    "sources": ["home"], "mime_prefixes": ["application/pdf", "image/"],
+    "path_prefix": "Documents", "size": {"min": null, "max": 10485760},
+    "mtime": {"from": "2020-01-01T00:00:00Z", "to": null}, "has_content": null
+  },
+  "facets": ["mime_type", "source", "mtime_year"],
+  "limit": 50, "offset": 0
+}
+```
+
+- **Terms** are the letters and digits of `q`, ANDed; each term may match the
+  filename or the folder path. Words are split on punctuation, underscores and
+  camelCase (`myApp` matches `app`), case and accents are ignored.
+- If nothing matches, the query is retried allowing one typo in words of four
+  letters or more (never in numbers): the response says `"fuzzy": true`.
+- An empty `q` **browses**: all blobs matching the filters, newest first
+  (`mode_used: "browse"`).
+- Results are **blob-centric**: a file that exists at five paths comes back once,
+  with up to 5 `paths` and the true `path_count`. `score` is comparable within a
+  response only.
+- `path_prefix` matches that folder and everything below it, by whole segments
+  (`doc` does not match `docs`). Use it to search inside a folder of the tree.
+- `total` is exact up to 10 000; beyond, `total_is_estimate` is `true` and `total`
+  is a lower bound. `offset` > 10 000 is refused (`result_window_exceeded`).
+- `facets` are computed over the 1 000 best blobs; `facets_approximate` says when
+  the result set is larger. Requested facets always appear, possibly empty.
+- Modes `content`, `semantic` and `hybrid` answer `422 mode_unavailable` until
+  `capabilities` advertises them. Every search has a statement timeout.
+
+### Blob detail
+
+`GET /api/v1/blobs/{blake3}`: `paths` (all of them, no cap), `metadata`,
+`content_blocks` (code and length, no text), `artifacts` (empty until phase 4),
+`availability` (`holding_sources`: they hold it; `local_sources`: the server can
+read it itself; `online_sources`: can serve it now, always empty before daemon
+mode) and `index_status`.

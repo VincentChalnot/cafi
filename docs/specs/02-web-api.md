@@ -476,3 +476,33 @@ Concrete rules, since "UI-agnostic" is otherwise unfalsifiable:
 - `curl` can execute every endpoint with no client library.
 - Requesting `mode: "semantic"` before Phase 5 returns 422 with a documented
   code, not an empty result set.
+
+## 10. Implementation notes (milestone C1)
+
+Phase 1 is implemented. The reference for using it is [../api.md](../api.md),
+the contract is [../../api/openapi.yaml](../../api/openapi.yaml). Where the
+implementation made a choice the spec left open (full rationale in
+[../decisions.md](../decisions.md)):
+
+- **Folders.** The tree is a first-class resource, beyond the endpoints listed in §4:
+  a `folders` table with recursive statistics (file counts and sizes, direct and
+  recursive, MIME distribution, mtime range, project markers) served by
+  `GET /sources/{code}/folder`, `/folders/{id}`, `/folders/{id}/children`,
+  `/folders/{id}/files` and `/folders?q=`. Statistics are derived data, recomputed
+  per source after each sync session and by `cafi-server folders rebuild`.
+- **No `source_stats` table.** The per-source counters of §4.2 are read from the
+  source's root folder, which already holds them; `folders_built_at` and
+  `folders_stale` tell how fresh they are. `sources.last_seen_at` is updated on
+  handshake.
+- **Capabilities** advertised: `search.filename`, `folders`.
+- **Search** implements the `filename` mode (and `auto`, which resolves to it)
+  with `pg_search`, the filters of §4.4, the three facets over a capped window of
+  the 1 000 best blobs (`facets_approximate`), a typo-tolerant retry, and browsing
+  on an empty `q` (`mode_used: "browse"`). `total` is exact up to 10 000 and a
+  lower bound beyond (`total_is_estimate`). `content`, `semantic` and `hybrid`
+  answer `422 mode_unavailable`.
+- **Rate limit** 20 req/s, burst 50, per token; **logging** with `log/slog` for the
+  HTTP side (level `CAFI_LOG_LEVEL`), slow searches (> 500 ms) logged with their
+  request body.
+- **JWT** is implemented with the standard library (HS256 only; the header never
+  chooses the algorithm).

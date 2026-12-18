@@ -25,11 +25,14 @@ services:
 #      dockerfile: Dockerfile
 #    environment:
 #      DATABASE_URL: "postgres://cafi:cafi@paradedb:5432/cafi"
+#      # Required by the HTTP API: generate one with `cafi-server secret generate`.
+#      CAFI_JWT_SECRET: "change-me-at-least-32-bytes-long-xxxxxxxx"
 #    depends_on:
 #      paradedb:
 #        condition: service_healthy
 #    ports:
 #      - "50051:50051"
+#      - "8080:8080"
 
 volumes:
   pgdata:

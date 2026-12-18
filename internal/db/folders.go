@@ -1,0 +1,449 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/VincentChalnot/cafi/internal/markers"
+	"github.com/jackc/pgx/v5"
+)
+
+// Folder is a row of folders, with its source code.
+type Folder struct {
+	ID              int64
+	SourceID        int
+	SourceCode      string
+	Path            string
+	Name            string
+	ParentID        *int64
+	Depth           int
+	FolderCount     int
+	DirectFileCount int64
+	FileCount       int64
+	DirectSize      int64
+	TotalSize       int64
+	MinMtime        *int64
+	MaxMtime        *int64
+	MimeCounts      map[string]int64
+	Markers         []string
+	UpdatedAt       time.Time
+	// FoldersBuiltAt and IndexChangedAt are those of the source: the folder is
+	// stale when the index changed after the folders were computed.
+	FoldersBuiltAt *time.Time
+	IndexChangedAt *time.Time
+}
+
+// Stale reports whether the source changed since its folders were computed.
+func (f *Folder) Stale() bool {
+	return f.IndexChangedAt != nil && (f.FoldersBuiltAt == nil || f.IndexChangedAt.After(*f.FoldersBuiltAt))
+}
+
+// ErrNotFound is returned when a requested row does not exist (or is not
+// visible to the user).
+var ErrNotFound = errors.New("not found")
+
+// advisoryNamespace namespaces the advisory locks taken by RebuildFolders.
+const advisoryNamespace = 0x43414649 // "CAFI"
+
+// RebuildFolders recomputes the folders of one source from file_paths and
+// blobs, in one transaction on a consistent snapshot. It is idempotent and
+// keeps the ids of folders that still exist, so anything that later refers to
+// a folder survives a rebuild. It returns the number of folders.
+//
+// This is both the maintenance path (run after sync sessions) and the
+// backfill path for a database populated before folders existed
+// (`cafi-server folders rebuild`).
+func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
+	tx, err := d.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// One rebuild per source at a time.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, $2)`, advisoryNamespace, sourceID); err != nil {
+		return 0, fmt.Errorf("locking source %d: %w", sourceID, err)
+	}
+
+	steps := []struct {
+		what string
+		sql  string
+		args []any
+	}{
+		{"direct statistics", `
+			CREATE TEMP TABLE cafi_direct ON COMMIT DROP AS
+			SELECT fp.folder, count(*)::bigint AS cnt, coalesce(sum(b.size), 0)::bigint AS size,
+			       min(fp.mtime) AS min_mtime, max(fp.mtime) AS max_mtime
+			  FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
+			 WHERE fp.source_id = $1 AND fp.deleted_at IS NULL
+			 GROUP BY fp.folder`, []any{sourceID}},
+		{"direct mime types", `
+			CREATE TEMP TABLE cafi_direct_mime ON COMMIT DROP AS
+			SELECT fp.folder, coalesce(b.mime_type, '') AS mime, count(*)::bigint AS cnt
+			  FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
+			 WHERE fp.source_id = $1 AND fp.deleted_at IS NULL
+			 GROUP BY fp.folder, coalesce(b.mime_type, '')`, []any{sourceID}},
+		// Every folder with a file below it, with recursive aggregates: each
+		// direct row is expanded to all its ancestors (root included).
+		{"recursive statistics", `
+			CREATE TEMP TABLE cafi_nodes ON COMMIT DROP AS
+			SELECT a.path, k AS depth,
+			       sum(d.cnt)::bigint AS file_count, sum(d.size)::bigint AS total_size,
+			       min(d.min_mtime) AS min_mtime, max(d.max_mtime) AS max_mtime
+			  FROM cafi_direct d,
+			       LATERAL (SELECT string_to_array(d.folder, '/') AS parts) p,
+			       LATERAL generate_series(0, cardinality(p.parts)) AS k,
+			       LATERAL (SELECT array_to_string((p.parts)[1:k], '/') AS path) a
+			 GROUP BY a.path, k`, nil},
+		{"node keys", `ALTER TABLE cafi_nodes ADD PRIMARY KEY (path)`, nil},
+		{"node columns", `
+			ALTER TABLE cafi_nodes
+			  ADD COLUMN name text, ADD COLUMN parent_path text,
+			  ADD COLUMN direct_count bigint NOT NULL DEFAULT 0, ADD COLUMN direct_size bigint NOT NULL DEFAULT 0,
+			  ADD COLUMN folder_count int NOT NULL DEFAULT 0,
+			  ADD COLUMN mime jsonb NOT NULL DEFAULT '{}', ADD COLUMN markers text[] NOT NULL DEFAULT '{}'`, nil},
+		{"names", `
+			UPDATE cafi_nodes SET
+			  name = CASE WHEN depth = 0 THEN '' ELSE (string_to_array(path, '/'))[depth] END,
+			  parent_path = CASE WHEN depth = 0 THEN NULL ELSE array_to_string((string_to_array(path, '/'))[1:depth - 1], '/') END`, nil},
+		{"direct values", `
+			UPDATE cafi_nodes n SET direct_count = d.cnt, direct_size = d.size
+			  FROM cafi_direct d WHERE d.folder = n.path`, nil},
+		{"sub-folder counts", `
+			UPDATE cafi_nodes n SET folder_count = c.k
+			  FROM (SELECT parent_path, count(*)::int AS k FROM cafi_nodes WHERE depth > 0 GROUP BY parent_path) c
+			 WHERE c.parent_path = n.path`, nil},
+		{"recursive mime types", `
+			UPDATE cafi_nodes n SET mime = m.j
+			  FROM (SELECT path, jsonb_object_agg(mime, cnt) AS j
+			          FROM (SELECT a.path, dm.mime, sum(dm.cnt)::bigint AS cnt
+			                  FROM cafi_direct_mime dm,
+			                       LATERAL (SELECT string_to_array(dm.folder, '/') AS parts) p,
+			                       LATERAL generate_series(0, cardinality(p.parts)) AS k,
+			                       LATERAL (SELECT array_to_string((p.parts)[1:k], '/') AS path) a
+			                 GROUP BY a.path, dm.mime) x
+			         GROUP BY path) m
+			 WHERE m.path = n.path`, nil},
+	}
+	for _, s := range steps {
+		if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
+			return 0, fmt.Errorf("folders of source %d, %s: %w", sourceID, s.what, err)
+		}
+	}
+
+	if err := markFolderMarkers(ctx, tx, sourceID); err != nil {
+		return 0, err
+	}
+
+	// Stale folders out, then parents before children so parent_id resolves.
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM folders f WHERE f.source_id = $1 AND NOT EXISTS (SELECT 1 FROM cafi_nodes n WHERE n.path = f.path)`,
+		sourceID); err != nil {
+		return 0, fmt.Errorf("deleting stale folders of source %d: %w", sourceID, err)
+	}
+	var maxDepth int
+	if err := tx.QueryRow(ctx, `SELECT coalesce(max(depth), -1) FROM cafi_nodes`).Scan(&maxDepth); err != nil {
+		return 0, err
+	}
+	for depth := 0; depth <= maxDepth; depth++ {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO folders (source_id, path, name, parent_id, depth, folder_count, direct_file_count, file_count,
+			                     direct_size, total_size, min_mtime, max_mtime, mime_counts, markers, updated_at)
+			SELECT $1, n.path, n.name, p.id, n.depth, n.folder_count, n.direct_count, n.file_count,
+			       n.direct_size, n.total_size, n.min_mtime, n.max_mtime, n.mime, n.markers, now()
+			  FROM cafi_nodes n
+			  LEFT JOIN folders p ON p.source_id = $1 AND p.path = n.parent_path
+			 WHERE n.depth = $2
+			ON CONFLICT (source_id, path) DO UPDATE SET
+			  name = EXCLUDED.name, parent_id = EXCLUDED.parent_id, depth = EXCLUDED.depth,
+			  folder_count = EXCLUDED.folder_count, direct_file_count = EXCLUDED.direct_file_count,
+			  file_count = EXCLUDED.file_count, direct_size = EXCLUDED.direct_size, total_size = EXCLUDED.total_size,
+			  min_mtime = EXCLUDED.min_mtime, max_mtime = EXCLUDED.max_mtime,
+			  mime_counts = EXCLUDED.mime_counts, markers = EXCLUDED.markers, updated_at = now()`,
+			sourceID, depth); err != nil {
+			return 0, fmt.Errorf("writing folders of source %d at depth %d: %w", sourceID, depth, err)
+		}
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM cafi_nodes`).Scan(&count); err != nil {
+		return 0, err
+	}
+	// now() is the transaction start: anything committed after it makes the
+	// source stale again (index_changed_at > folders_built_at).
+	if _, err := tx.Exec(ctx, `UPDATE sources SET folders_built_at = now() WHERE id = $1`, sourceID); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("committing folders of source %d: %w", sourceID, err)
+	}
+	return count, nil
+}
+
+// markFolderMarkers fills cafi_nodes.markers: marker files directly inside a
+// folder, and marker directories that are direct children of it.
+func markFolderMarkers(ctx context.Context, tx pgx.Tx, sourceID int) error {
+	var paths, keys []string
+	rows, err := tx.Query(ctx, `
+		SELECT folder, filename FROM file_paths
+		 WHERE source_id = $1 AND deleted_at IS NULL
+		   AND (lower(filename) = ANY($2) OR lower(substring(filename from '\.[^.]*$')) = ANY($3))`,
+		sourceID, markers.FileNames(), markers.FileExts())
+	if err != nil {
+		return fmt.Errorf("finding marker files of source %d: %w", sourceID, err)
+	}
+	seen := map[[2]string]bool{}
+	for rows.Next() {
+		var folder, filename string
+		if err := rows.Scan(&folder, &filename); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, ok := markers.Match(filename, false); !ok {
+			continue
+		}
+		k := [2]string{folder, markers.Key(filename, false)}
+		if !seen[k] {
+			seen[k] = true
+			paths, keys = append(paths, folder), append(keys, k[1])
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	drows, err := tx.Query(ctx,
+		`SELECT parent_path, name FROM cafi_nodes WHERE depth > 0 AND lower(name) = ANY($1)`, markers.DirNames())
+	if err != nil {
+		return fmt.Errorf("finding marker directories of source %d: %w", sourceID, err)
+	}
+	for drows.Next() {
+		var parent, name string
+		if err := drows.Scan(&parent, &name); err != nil {
+			drows.Close()
+			return err
+		}
+		if _, ok := markers.Match(name, true); ok {
+			paths, keys = append(paths, parent), append(keys, markers.Key(name, true))
+		}
+	}
+	drows.Close()
+	if err := drows.Err(); err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE cafi_nodes n SET markers = u.ks
+		  FROM (SELECT path, array_agg(key ORDER BY key COLLATE "C") AS ks FROM unnest($1::text[], $2::text[]) AS t(path, key) GROUP BY path) u
+		 WHERE u.path = n.path`, paths, keys)
+	return err
+}
+
+const folderColumns = `f.id, f.source_id, s.code, f.path, f.name, f.parent_id, f.depth, f.folder_count,
+	f.direct_file_count, f.file_count, f.direct_size, f.total_size, f.min_mtime, f.max_mtime,
+	f.mime_counts, f.markers, f.updated_at, s.folders_built_at, s.index_changed_at`
+
+func scanFolder(row pgx.Row) (*Folder, error) {
+	var f Folder
+	err := row.Scan(&f.ID, &f.SourceID, &f.SourceCode, &f.Path, &f.Name, &f.ParentID, &f.Depth, &f.FolderCount,
+		&f.DirectFileCount, &f.FileCount, &f.DirectSize, &f.TotalSize, &f.MinMtime, &f.MaxMtime,
+		&f.MimeCounts, &f.Markers, &f.UpdatedAt, &f.FoldersBuiltAt, &f.IndexChangedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// SourceFolderState describes whether the folders of a source can be trusted.
+type SourceFolderState struct {
+	SourceID       int
+	Code           string
+	FoldersBuiltAt *time.Time
+	IndexChangedAt *time.Time
+}
+
+// GetSourceFolderState returns the folder bookkeeping of a user's source.
+func (d *DB) GetSourceFolderState(ctx context.Context, userID int, code string) (*SourceFolderState, error) {
+	var s SourceFolderState
+	err := d.Pool.QueryRow(ctx,
+		`SELECT s.id, s.code, s.folders_built_at, s.index_changed_at
+		   FROM sources s WHERE s.user_id = $1 AND s.code = $2`, userID, code).
+		Scan(&s.SourceID, &s.Code, &s.FoldersBuiltAt, &s.IndexChangedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// SourcesNeedingFolders lists the sources that have paths but whose folders
+// were never built: a database populated before folders existed.
+func (d *DB) SourcesNeedingFolders(ctx context.Context) ([]int, error) {
+	rows, err := d.Pool.Query(ctx,
+		`SELECT s.id FROM sources s
+		  WHERE s.folders_built_at IS NULL
+		    AND EXISTS (SELECT 1 FROM file_paths fp WHERE fp.source_id = s.id AND fp.deleted_at IS NULL)
+		  ORDER BY s.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// SourceIDByCode resolves a source code, across users (admin CLI).
+func (d *DB) SourceIDByCode(ctx context.Context, code string) ([]int, error) {
+	rows, err := d.Pool.Query(ctx, `SELECT id FROM sources WHERE code = $1 ORDER BY id`, code)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// AllSourceIDs returns every source id.
+func (d *DB) AllSourceIDs(ctx context.Context) ([]int, error) {
+	rows, err := d.Pool.Query(ctx, `SELECT id FROM sources ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// GetFolderByID returns a folder of one of the user's sources.
+func (d *DB) GetFolderByID(ctx context.Context, userID int, id int64) (*Folder, error) {
+	return scanFolder(d.Pool.QueryRow(ctx,
+		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id
+		  WHERE f.id = $1 AND s.user_id = $2`, id, userID))
+}
+
+// GetFolderByPath returns the folder at path (relative, "" for the root) in a
+// source of the user.
+func (d *DB) GetFolderByPath(ctx context.Context, userID int, sourceCode, path string) (*Folder, error) {
+	return scanFolder(d.Pool.QueryRow(ctx,
+		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id
+		  WHERE s.user_id = $1 AND s.code = $2 AND f.path = $3`, userID, sourceCode, path))
+}
+
+// FolderOrders maps the documented order values to SQL.
+var FolderOrders = map[string]string{
+	"name":        `f.name COLLATE "C", f.id`,
+	"-size":       `f.total_size DESC, f.name COLLATE "C", f.id`,
+	"-file_count": `f.file_count DESC, f.name COLLATE "C", f.id`,
+	"-mtime":      `f.max_mtime DESC NULLS LAST, f.name COLLATE "C", f.id`,
+}
+
+// ListChildFolders returns the direct sub-folders of a folder in the given
+// order (a key of FolderOrders).
+func (d *DB) ListChildFolders(ctx context.Context, parentID int64, order string, limit, offset int) ([]Folder, error) {
+	orderSQL, ok := FolderOrders[order]
+	if !ok {
+		return nil, fmt.Errorf("unknown folder order %q", order)
+	}
+	rows, err := d.Pool.Query(ctx,
+		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id
+		  WHERE f.parent_id = $1 ORDER BY `+orderSQL+` LIMIT $2 OFFSET $3`, parentID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Folder
+	for rows.Next() {
+		f, err := scanFolder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *f)
+	}
+	return out, rows.Err()
+}
+
+// SearchFolders finds folders of the user's sources whose name contains q
+// (case-insensitive), biggest first. sourceCode may be empty.
+func (d *DB) SearchFolders(ctx context.Context, userID int, sourceCode, q string, limit, offset int) ([]Folder, error) {
+	rows, err := d.Pool.Query(ctx,
+		`SELECT `+folderColumns+` FROM folders f JOIN sources s ON s.id = f.source_id
+		  WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) AND f.depth > 0
+		    AND strpos(lower(f.name), lower($3)) > 0
+		  ORDER BY f.file_count DESC, f.path COLLATE "C", f.id LIMIT $4 OFFSET $5`,
+		userID, sourceCode, q, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Folder
+	for rows.Next() {
+		f, err := scanFolder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *f)
+	}
+	return out, rows.Err()
+}
+
+// FolderFile is a file directly inside a folder.
+type FolderFile struct {
+	Filename string
+	Blake3   string
+	Size     int64
+	MimeType *string
+	Mtime    int64
+}
+
+// ListFolderFiles returns the files directly inside a folder, ordered by
+// filename (byte order).
+func (d *DB) ListFolderFiles(ctx context.Context, f *Folder, limit, offset int) ([]FolderFile, error) {
+	rows, err := d.Pool.Query(ctx,
+		`SELECT fp.filename, b.blake3, b.size, b.mime_type, fp.mtime
+		   FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
+		  WHERE fp.source_id = $1 AND fp.folder = $2 AND fp.deleted_at IS NULL
+		  ORDER BY fp.filename COLLATE "C", fp.id LIMIT $3 OFFSET $4`, f.SourceID, f.Path, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FolderFile
+	for rows.Next() {
+		var ff FolderFile
+		if err := rows.Scan(&ff.Filename, &ff.Blake3, &ff.Size, &ff.MimeType, &ff.Mtime); err != nil {
+			return nil, err
+		}
+		out = append(out, ff)
+	}
+	return out, rows.Err()
+}

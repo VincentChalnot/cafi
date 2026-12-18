@@ -1,0 +1,318 @@
+openapi: 3.0.3
+info:
+  title: Cafi HTTP API
+  version: "1"
+  description: |
+    Read API of the Cafi index (specs/02-web-api.md, docs/api.md). Authenticated
+    with a web token (JWT) in `Authorization: Bearer <jwt>`; machine tokens
+    (`cafi_<id>_<secret>`) are rejected. Unknown query parameters and unknown
+    JSON body fields are rejected with 400.
+servers:
+  - url: /
+security:
+  - bearer: []
+tags:
+  - name: probes
+  - name: session
+  - name: sources
+  - name: folders
+  - name: search
+  - name: blobs
+paths:
+  /healthz:
+    get:
+      tags: [probes]
+      summary: Liveness (no dependency is checked)
+      security: []
+      responses:
+        "200": { description: Alive, content: { application/json: { schema: { $ref: "#/components/schemas/Status" } } } }
+  /readyz:
+    get:
+      tags: [probes]
+      summary: Readiness (the database answers)
+      security: []
+      responses:
+        "200": { description: Ready, content: { application/json: { schema: { $ref: "#/components/schemas/Status" } } } }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/session:
+    get:
+      tags: [session]
+      summary: Validate the token and negotiate capabilities
+      responses:
+        "200": { description: The caller and what the server supports, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/sources:
+    get:
+      tags: [sources]
+      summary: The user's sources with counters, ordered by code
+      responses:
+        "200": { description: Sources, content: { application/json: { schema: { type: object, required: [sources], properties: { sources: { type: array, items: { $ref: "#/components/schemas/Source" } } } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/sources/{code}/folder:
+    get:
+      tags: [folders]
+      summary: Resolve a path to its folder (the source root when path is empty)
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string } }
+        - { name: path, in: query, schema: { type: string, default: "" }, description: Folder path relative to the source root; slashes around it are ignored }
+      responses:
+        "200": { description: The folder, content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/folders:
+    get:
+      tags: [folders]
+      summary: Search folders by name
+      description: Folders whose name contains `q` (case-insensitive), ordered by `file_count` descending.
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
+      responses:
+        "200": { description: Folders, content: { application/json: { schema: { type: object, required: [order, folders], properties: { order: { type: string }, folders: { type: array, items: { $ref: "#/components/schemas/Folder" } } } } } } }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/folders/{id}:
+    get:
+      tags: [folders]
+      summary: One folder with its statistics
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+      responses:
+        "200": { description: The folder, content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/folders/{id}/children:
+    get:
+      tags: [folders]
+      summary: The direct sub-folders of a folder, with their statistics
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: order, in: query, schema: { type: string, enum: [name, -size, -file_count, -mtime], default: name }, description: "`name` is byte order of the name; ties are broken by id" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: Sub-folders, content: { application/json: { schema: { type: object, required: [total, order, folders], properties: { total: { type: integer }, order: { type: string }, folders: { type: array, items: { $ref: "#/components/schemas/Folder" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/folders/{id}/files:
+    get:
+      tags: [folders]
+      summary: The files directly inside a folder, ordered by filename (byte order)
+      parameters:
+        - { $ref: "#/components/parameters/FolderID" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200": { description: Files, content: { application/json: { schema: { type: object, required: [total, order, files], properties: { total: { type: integer }, order: { type: string }, files: { type: array, items: { $ref: "#/components/schemas/FolderFile" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/stats:
+    get:
+      tags: [sources]
+      summary: Index-wide counters
+      responses:
+        "200": { description: Counters, content: { application/json: { schema: { $ref: "#/components/schemas/Stats" } } } }
+  /api/v1/search:
+    post:
+      tags: [search]
+      summary: Search blobs by filename (or browse)
+      description: |
+        Results are blob-centric: a file present at several paths is returned
+        once, with its best paths. `score` is comparable within one response
+        only. Terms are ANDed; each may match the filename or the folder. When
+        nothing matches, the query is retried allowing one typo in words (not
+        numbers), and `fuzzy` is true. An empty `q` browses, newest first.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SearchRequest" } } }
+      responses:
+        "200": { description: Results, content: { application/json: { schema: { $ref: "#/components/schemas/SearchResponse" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/blobs/{blake3}:
+    get:
+      tags: [blobs]
+      summary: Everything known about one blob
+      parameters:
+        - { name: blake3, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The blob, content: { application/json: { schema: { $ref: "#/components/schemas/Blob" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    FolderID: { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+  responses:
+    Error:
+      description: Error (codes are listed in docs/api.md; clients must tolerate unknown codes)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Status: { type: object, required: [status], properties: { status: { type: string } } }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: { type: object, additionalProperties: true }
+    Session:
+      type: object
+      required: [user, scope, expires_at, server]
+      properties:
+        user: { type: object, required: [id, username], properties: { id: { type: integer }, username: { type: string } } }
+        scope: { type: string }
+        expires_at: { type: string, format: date-time }
+        server:
+          type: object
+          required: [version, capabilities]
+          properties: { version: { type: string }, capabilities: { type: array, items: { type: string } } }
+    Source:
+      type: object
+      required: [code, strategy, path, file_count, total_size, last_seen_at, online, folders_built_at, folders_stale]
+      properties:
+        code: { type: string }
+        strategy: { type: string, enum: [none, local, remote] }
+        path: { type: string, nullable: true }
+        file_count: { type: integer, format: int64 }
+        total_size: { type: integer, format: int64 }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+        online: { type: boolean }
+        folders_built_at: { type: string, format: date-time, nullable: true }
+        folders_stale: { type: boolean }
+    Marker:
+      type: object
+      required: [name, type, category, weak]
+      properties:
+        name: { type: string, description: File name, or directory name followed by "/" }
+        type: { type: string }
+        category: { type: string, enum: [code, creative, other] }
+        weak: { type: boolean }
+    Count:
+      type: object
+      required: [value, count]
+      properties: { value: { type: string }, count: { type: integer, format: int64 } }
+    Folder:
+      type: object
+      required: [id, source, path, name, parent_id, depth, folder_count, direct_file_count, file_count, direct_size, total_size, mime_types, min_mtime, max_mtime, markers, stale, computed_at]
+      properties:
+        id: { type: integer, format: int64 }
+        source: { type: string }
+        path: { type: string, description: Empty for the source root }
+        name: { type: string }
+        parent_id: { type: integer, format: int64, nullable: true }
+        depth: { type: integer }
+        folder_count: { type: integer, description: Direct sub-folders that contain files }
+        direct_file_count: { type: integer, format: int64 }
+        file_count: { type: integer, format: int64, description: Recursive }
+        direct_size: { type: integer, format: int64 }
+        total_size: { type: integer, format: int64, description: Recursive, in bytes }
+        mime_types: { type: array, description: Recursive distribution, count descending, items: { $ref: "#/components/schemas/Count" } }
+        min_mtime: { type: string, format: date-time, nullable: true }
+        max_mtime: { type: string, format: date-time, nullable: true }
+        markers: { type: array, description: Project markers directly inside, items: { $ref: "#/components/schemas/Marker" } }
+        stale: { type: boolean, description: The source changed since these statistics were computed }
+        computed_at: { type: string, format: date-time }
+    FolderFile:
+      type: object
+      required: [filename, blake3, size, mime_type, mtime]
+      properties:
+        filename: { type: string }
+        blake3: { type: string }
+        size: { type: integer, format: int64 }
+        mime_type: { type: string, nullable: true }
+        mtime: { type: string, format: date-time }
+    Stats:
+      type: object
+      required: [paths, blobs, total_bytes, dedup_bytes, index_queue, extraction, folders_stale_sources]
+      properties:
+        paths: { type: integer, format: int64 }
+        blobs: { type: integer, format: int64 }
+        total_bytes: { type: integer, format: int64 }
+        dedup_bytes: { type: integer, format: int64 }
+        index_queue: { type: object, additionalProperties: { type: integer, format: int64 }, description: Rows per queue status; only statuses present appear }
+        extraction:
+          type: object
+          required: [blobs_with_content, blobs]
+          properties: { blobs_with_content: { type: integer, format: int64 }, blobs: { type: integer, format: int64 } }
+        folders_stale_sources: { type: integer }
+    BlobPath:
+      type: object
+      required: [source, folder, filename, path, mtime]
+      properties:
+        source: { type: string }
+        folder: { type: string }
+        filename: { type: string }
+        path: { type: string }
+        mtime: { type: string, format: date-time }
+    SearchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        q: { type: string }
+        mode: { type: string, enum: [auto, filename, content, semantic, hybrid], default: auto, description: "`content`, `semantic` and `hybrid` are refused with 422 `mode_unavailable` until the server advertises them" }
+        filters:
+          type: object
+          additionalProperties: false
+          properties:
+            sources: { type: array, items: { type: string } }
+            mime_prefixes: { type: array, items: { type: string } }
+            path_prefix: { type: string, description: A folder path; matches that folder and everything below it }
+            size: { type: object, additionalProperties: false, properties: { min: { type: integer, format: int64, nullable: true }, max: { type: integer, format: int64, nullable: true } } }
+            mtime: { type: object, additionalProperties: false, properties: { from: { type: string, format: date-time, nullable: true }, to: { type: string, format: date-time, nullable: true } } }
+            has_content: { type: boolean, nullable: true }
+        facets: { type: array, items: { type: string, enum: [mime_type, source, mtime_year] } }
+        highlight: { type: boolean }
+        limit: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        offset: { type: integer, minimum: 0, maximum: 10000, default: 0 }
+    SearchResponse:
+      type: object
+      required: [total, total_is_estimate, took_ms, mode_used, fuzzy, results, facets, facets_approximate]
+      properties:
+        total: { type: integer, format: int64 }
+        total_is_estimate: { type: boolean, description: "`total` is a lower bound (capped at 10000)" }
+        took_ms: { type: integer }
+        mode_used: { type: string, enum: [filename, browse] }
+        fuzzy: { type: boolean }
+        results:
+          type: array
+          items:
+            type: object
+            required: [blake3, size, mime_type, score, matched_on, paths, path_count, highlights, artifacts, has_content]
+            properties:
+              blake3: { type: string }
+              size: { type: integer, format: int64 }
+              mime_type: { type: string, nullable: true }
+              score: { type: number }
+              matched_on: { type: array, items: { type: string } }
+              paths: { type: array, items: { $ref: "#/components/schemas/BlobPath" } }
+              path_count: { type: integer }
+              highlights: { type: array, items: { type: string } }
+              artifacts: { type: array, items: { type: string } }
+              has_content: { type: boolean }
+        facets: { type: object, additionalProperties: { type: array, items: { $ref: "#/components/schemas/Count" } } }
+        facets_approximate: { type: boolean, description: Facets were computed over the 1000 best blobs only }
+    Blob:
+      type: object
+      required: [blake3, size, mime_type, first_seen_at, paths, metadata, content_blocks, artifacts, availability, index_status]
+      properties:
+        blake3: { type: string }
+        size: { type: integer, format: int64 }
+        mime_type: { type: string, nullable: true }
+        first_seen_at: { type: string, format: date-time }
+        paths: { type: array, items: { $ref: "#/components/schemas/BlobPath" } }
+        metadata: { type: array, items: { type: object, properties: { code: { type: string }, value: { type: string } } } }
+        content_blocks: { type: array, items: { type: object, properties: { code: { type: string }, length: { type: integer } } } }
+        artifacts: { type: array, items: { type: object } }
+        availability:
+          type: object
+          properties:
+            local_sources: { type: array, items: { type: string } }
+            online_sources: { type: array, items: { type: string } }
+            holding_sources: { type: array, items: { type: string } }
+        index_status: { type: string, nullable: true }

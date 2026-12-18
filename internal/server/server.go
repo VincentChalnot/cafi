@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log"
+	"time"
 
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/db"
@@ -18,11 +19,27 @@ type IndexerServer struct {
 	cafiv1.UnimplementedIndexerServer
 	DB      *db.DB
 	Verbose bool
+	// Folders, when set, is told which sources a sync session changed so that
+	// their folder statistics are recomputed.
+	Folders FolderScheduler
+	// FolderRefreshInterval is how often a long session asks for a refresh of
+	// the folders of the sources it changed. Zero disables it: they are then
+	// refreshed when the session ends.
+	FolderRefreshInterval time.Duration
 }
+
+// FolderScheduler asks for the folders of a source to be recomputed.
+type FolderScheduler interface {
+	Schedule(sourceID int)
+}
+
+// DefaultFolderRefreshInterval is the period at which a long sync session
+// refreshes the folder statistics of the sources it is changing.
+const DefaultFolderRefreshInterval = 2 * time.Minute
 
 // NewIndexerServer creates a new IndexerServer with the given database.
 func NewIndexerServer(database *db.DB, verbose bool) *IndexerServer {
-	return &IndexerServer{DB: database, Verbose: verbose}
+	return &IndexerServer{DB: database, Verbose: verbose, FolderRefreshInterval: DefaultFolderRefreshInterval}
 }
 
 // Sync handles the bidirectional streaming Sync RPC.
@@ -58,6 +75,15 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 		return sendFatalSyncError(stream, "source_code not accessible via this token")
 	}
 	log.Printf("Sync started: source=%s version=%s", hsSourceCode, hs.GetClientVersion())
+	if err := s.DB.TouchSourceSeen(ctx, sourceMap[hsSourceCode]); err != nil {
+		log.Printf("Recording handshake of source %s: %v", hsSourceCode, err)
+	}
+
+	// Sources whose paths this session changed: their folders are stale once
+	// the session is over, however it ends.
+	changed := map[int]bool{}
+	lastNotify := time.Now()
+	defer func() { s.sessionEnded(changed) }()
 
 	// Process file events
 	for {
@@ -154,6 +180,15 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 			continue
 		}
 
+		changed[sourceID] = true
+		// A first scan of a large tree is one session lasting hours: refresh the
+		// folders while it runs, not only at its end.
+		if s.FolderRefreshInterval > 0 && time.Since(lastNotify) >= s.FolderRefreshInterval {
+			s.sessionEnded(changed)
+			changed = map[int]bool{}
+			lastNotify = time.Now()
+		}
+
 		// Send ACK
 		serverMsg := &cafiv1.ServerMessage{
 			Message: &cafiv1.ServerMessage_EventAck{
@@ -169,6 +204,20 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 		}
 		if s.Verbose {
 			log.Printf("Sent: %v", serverMsg)
+		}
+	}
+}
+
+// sessionEnded records the sources a session changed and schedules their
+// folders. It runs when the stream is over, or periodically during a long
+// session, with its own context.
+func (s *IndexerServer) sessionEnded(changed map[int]bool) {
+	for id := range changed {
+		if err := s.DB.MarkIndexChanged(context.Background(), id); err != nil {
+			log.Printf("Recording index change of source %d: %v", id, err)
+		}
+		if s.Folders != nil {
+			s.Folders.Schedule(id)
 		}
 	}
 }
