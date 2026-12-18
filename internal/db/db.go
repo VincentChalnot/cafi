@@ -12,6 +12,7 @@ import (
 
 	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -20,8 +21,19 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
+// Queries runs the same decision and validation queries on a pool or on a
+// caller-owned transaction. Transactional code cannot silently use the pool.
+type Queries struct {
+	Conn interface {
+		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+		Query(context.Context, string, ...any) (pgx.Rows, error)
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}
+}
+
 // DB wraps a pgx connection pool and provides database operations.
 type DB struct {
+	Queries
 	Pool *pgxpool.Pool
 	// Markers is the project marker table used to detect projects when folders
 	// are computed; markers.Default() when nil.
@@ -37,7 +49,7 @@ func (d *DB) markerSet() *markers.Set {
 
 // New creates a new DB instance from an existing pool.
 func New(pool *pgxpool.Pool) *DB {
-	return &DB{Pool: pool}
+	return &DB{Queries: Queries{Conn: pool}, Pool: pool}
 }
 
 // migrationsDir is the path of embedded goose SQL migrations within the

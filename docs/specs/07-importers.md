@@ -36,7 +36,9 @@ configurable table, and the importers only read.
    A same-size, same-mtime, different-content file cannot be detected: this is
    the cost of matching without hashing the content, accepted in plan §3.18.
 5. **An import is one transaction** that replaces the previous import of the
-   same (kind, source, label). A failing run leaves everything as it was.
+   same (kind, source, label). A failing run leaves everything as it was. Runs of
+   the same (kind, source, label) publish one after the other (an advisory lock
+   taken before the replacement), so exactly one generation remains.
 6. **No content in logs.** Reports and progress lines hold counts only.
    Imported EXIF (GPS included) is stored but never logged.
 

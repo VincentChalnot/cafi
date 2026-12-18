@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/VincentChalnot/cafi/internal/authz"
+	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/duplicates"
 )
 
@@ -182,23 +183,38 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 		keptList := req.Keep
 		res.Kept = append(res.Kept, keptList...)
 	}
-	// Operations come first: a refused decision records nothing.
+	// One commit publishes the reviewed choice, its operations and their validation.
 	var planID int64
-	if req.Action == DedupKeep {
-		planID, err = s.planForDedup(ctx, sc, userID, req.PlanID)
-		if err != nil {
+	if req.Action == DedupKeep && req.PlanID != 0 {
+		if _, err := s.loadPlan(ctx, sc, req.PlanID); err != nil {
 			return nil, err
+		}
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if req.Action == DedupKeep {
+		planID = req.PlanID
+		if planID == 0 {
+			planID, err = s.manualPlanTx(ctx, tx, sc, userID, ManualPlanName)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM tidy_plans WHERE id=$1 FOR UPDATE`, planID).Scan(&status); err != nil {
+			return nil, err
+		}
+		if status == StatusArchived {
+			return nil, fmt.Errorf("%w: the plan is archived", ErrConflict)
 		}
 		res.PlanID = planID
-		prot, err := s.protectedFunc(ctx, sourceIDsOf(all), s.codeMap(all))
+		prot, err := s.protectedFunc(ctx, db.Queries{Conn: tx}, sourceIDsOf(all), s.codeMap(all))
 		if err != nil {
 			return nil, err
 		}
-		tx, err := s.Pool.Begin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
 		for _, c := range remove {
 			switch {
 			case prot(c.Code, c.Folder):
@@ -228,15 +244,12 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 			}
 			res.Created++
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
-		if err := s.recompute(ctx, planID); err != nil {
+		if err := s.recomputeTx(ctx, tx, planID); err != nil {
 			return nil, err
 		}
 		// The second check: an operation whose kept content has no live path left is blocked; none may stay accepted.
 		var risky int
-		if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM tidy_ops WHERE plan_id = $1 AND kind = 'delete_copy' AND state IN `+activeStates+` AND conflicts @> '[{"code":"kept_is_last_live"}]' AND rationale->>'cluster_id' = $2`, planID, fmt.Sprint(clusterID)).Scan(&risky); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM tidy_ops WHERE plan_id = $1 AND kind = 'delete_copy' AND state IN `+activeStates+` AND conflicts @> '[{"code":"kept_is_last_live"}]' AND rationale->>'cluster_id' = $2`, planID, fmt.Sprint(clusterID)).Scan(&risky); err != nil {
 			return nil, err
 		}
 		if risky > 0 {
@@ -247,8 +260,11 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 	if planID != 0 {
 		pid = &planID
 	}
-	if err := s.Pool.QueryRow(ctx, `INSERT INTO dedup_reviews (cluster_key, kind, action, keep, plan_id, decided_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+	if err := tx.QueryRow(ctx, `INSERT INTO dedup_reviews (cluster_key, kind, action, keep, plan_id, decided_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 		key, detail.Kind, req.Action, jsonb(res.Kept), pid, userID).Scan(&res.ReviewID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -330,37 +346,31 @@ func dedupePaths(cs []copyPath) []copyPath {
 	return out
 }
 
-// planForDedup returns the plan that receives the operations: the one named (it must be visible and
-// plannable), or the caller's "Duplicates" plan, created on demand.
-func (s *Store) planForDedup(ctx context.Context, sc authz.Scope, userID int, planID int64) (int64, error) {
-	if planID != 0 {
-		p, err := s.loadPlan(ctx, sc, planID)
-		if err != nil {
-			return 0, err
-		}
-		if p.Status == StatusArchived {
-			return 0, fmt.Errorf("%w: the plan is archived", ErrConflict)
-		}
-		return p.ID, nil
-	}
-	return s.manualPlan(ctx, sc, userID, ManualPlanName)
-}
-
-// manualPlan is the user's plan of that name for operations created one by one, made when there is none.
+// manualPlan is the user's plan of that name, made when there is none, in its own transaction.
 func (s *Store) manualPlan(ctx context.Context, sc authz.Scope, userID int, name string) (int64, error) {
-	var id int64
-	err := s.Pool.QueryRow(ctx, `SELECT id FROM tidy_plans WHERE created_by = $1 AND status <> 'archived' AND scope @> '{"manual": true}' AND name = $2 ORDER BY id DESC LIMIT 1`, userID, name).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, err
-	}
-	p, _, err := s.CreatePlan(ctx, sc, userID, CreateRequest{Name: name, Manual: true})
+	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return p.ID, nil
+	defer func() { _ = tx.Rollback(ctx) }()
+	id, err := s.manualPlanTx(ctx, tx, sc, userID, name)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit(ctx)
+}
+
+// All actions for the same manual plan share a lock even before the plan exists.
+func (s *Store) manualPlanTx(ctx context.Context, tx pgx.Tx, sc authz.Scope, userID int, name string) (int64, error) {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1,hashtext('manual plan:' || $2::text))`, userID, name); err != nil {
+		return 0, err
+	}
+	var id int64
+	err := tx.QueryRow(ctx, `SELECT id FROM tidy_plans WHERE created_by = $1 AND status <> 'archived' AND scope @> '{"manual": true}' AND name = $2 ORDER BY id DESC LIMIT 1 FOR UPDATE`, userID, name).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.insertPlan(ctx, db.Queries{Conn: tx}, sc, userID, CreateRequest{Name: name, Manual: true})
+	}
+	return id, err
 }
 
 // Review is a stored cluster decision.

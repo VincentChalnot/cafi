@@ -189,7 +189,7 @@ Capability `tidy`; the concepts and rules are in [docs/tidy.md](tidy.md). Readin
 | `POST /api/v1/plans/{id}/bulk/{batch}/undo` | Restores what the batch changed, except the operations touched since |
 | `POST /api/v1/plans/{id}/refresh?path=&side=` | Re-bases the stale operations of a subtree |
 | `POST /api/v1/plans/{id}/approve` | `{scope: {path, side}, note}`: a new immutable revision of the accepted, current, unblocked operations; `excluded` counts what was left out and why. `422` when nothing can be approved |
-| `GET /api/v1/plans/{id}/revisions`, `…/revisions/{rev}?format=json\|md`, `…/revisions/{rev}/export` | The revisions; one as JSON or as the Markdown dry-run (byte-identical on every request); the whole revision as a file (unsigned) |
+| `GET /api/v1/plans/{id}/revisions`, `…/revisions/{rev}?format=json\|md`, `…/revisions/{rev}/export` | The revisions; one as JSON or as the Markdown dry-run (byte-identical on every request); the whole revision as a file (unsigned; 409 for a `review_only` revision, approved before revisions carried their basis) |
 | `GET /api/v1/plans/{id}/events` | The audit trail of the plan, newest first |
 | `POST /api/v1/duplicates/clusters/{id}/decision` | `{action: keep\|keep_all\|not_duplicates, keep?: [...], plan_id?}` (capability `duplicates.decide`; needs `decide`, and `plan` for the operations) |
 | `GET /api/v1/duplicates/reviews?cluster_id=&limit=` | The latest decision of each cluster |
@@ -204,7 +204,7 @@ Capability `triage`; [docs/triage.md](triage.md). Reads need `browse`, decisions
 | `GET /api/v1/triage/queue?source=&path=&kind=&min_bytes=&recheck=&who=&limit=&cursor=` | Cards, most valuable first (`impact`), with `total` and `next_cursor` |
 | `GET /api/v1/triage/cards/{folder_id}` | The card: verdict, evidence, context, alternatives, previous decision |
 | `GET /api/v1/triage/cards/{folder_id}/similar` | Siblings that could take the verdict (at most 50) |
-| `POST /api/v1/triage/decisions` | `{actions: [{folder_id, action: accept\|correct, kind?, theme?, note?}], apply_to_similar_of?, apply_to?}`: one batch; `{batch_id, decisions, covered}`. `409 nothing_to_validate` when there is nothing to accept |
+| `POST /api/v1/triage/decisions` | `{actions: [{folder_id, expected_decision_id, action: accept\|correct, kind?, theme?, note?}], apply_to_similar_of?, apply_to?}`: one atomic batch; `{batch_id, decisions, covered}`. `expected_decision_id` is the card's `verdict.decision_id` (required by `accept` and by a `correct` that omits the kind or the theme). `409 stale_card` when it is no longer the decision in force (nothing recorded); `409 nothing_to_validate` when there is nothing to accept |
 | `POST /api/v1/triage/batches/{id}/undo` | Undoes what is still effective, reports the rest |
 | `GET /api/v1/triage/stats?source=&since=` | Decisions per minute, coverage, correction and undo rates (your own counts) |
 | `POST /api/v1/triage/skips` `{folder_id}`, `DELETE /api/v1/triage/skips/{folder_id}` | Your own skip list |

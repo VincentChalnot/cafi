@@ -4,14 +4,16 @@ import (
 	"context"
 	"sort"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/VincentChalnot/cafi/internal/db"
 )
 
 // active are the states an operation takes part in conflict detection and ordering in.
 const activeStates = `('proposed', 'accepted', 'edited')`
 
-func (s *Store) opViews(ctx context.Context, planID int64) ([]OpRow, []OpView, error) {
-	rows, err := s.queryOps(ctx, `SELECT `+opColumns+` `+opFrom+` WHERE o.plan_id = $1 AND o.state IN `+activeStates+` ORDER BY o.id`, planID)
+func opViews(ctx context.Context, tx pgx.Tx, planID int64) ([]OpRow, []OpView, error) {
+	rows, err := queryOpsTx(ctx, tx, `SELECT `+opColumns+` `+opFrom+` WHERE o.plan_id = $1 AND o.state IN `+activeStates+` ORDER BY o.id FOR UPDATE OF o`, planID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -42,7 +44,48 @@ func (s *Store) opViews(ctx context.Context, planID int64) ([]OpRow, []OpView, e
 // recompute refreshes the conflicts, the order and the dependencies of the active operations of a
 // plan, and flags an operation that was accepted and met a new blocking conflict as stale.
 func (s *Store) recompute(ctx context.Context, planID int64) error {
-	rows, views, err := s.opViews(ctx, planID)
+	tx, err := s.beginPlan(ctx, planID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return s.publish(ctx, tx, planID)
+}
+
+// Plan mutations lock the parent before any operations. Approval takes the
+// same lock, so it only sees a generation with its own validation results.
+func lockPlan(ctx context.Context, tx pgx.Tx, planID int64) error {
+	tag, err := tx.Exec(ctx, `SELECT id FROM tidy_plans WHERE id=$1 FOR UPDATE`, planID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) beginPlan(ctx context.Context, planID int64) (pgx.Tx, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockPlan(ctx, tx, planID); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
+}
+
+func (s *Store) publish(ctx context.Context, tx pgx.Tx, planID int64) error {
+	if err := s.recomputeTx(ctx, tx, planID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) recomputeTx(ctx context.Context, tx pgx.Tx, planID int64) error {
+	rows, views, err := opViews(ctx, tx, planID)
 	if err != nil {
 		return err
 	}
@@ -60,14 +103,15 @@ func (s *Store) recompute(ctx context.Context, planID int64) error {
 	for id := range sourceIDs {
 		ids = append(ids, id)
 	}
-	facts, err := s.newFacts(ctx, ids)
+	q := db.Queries{Conn: tx}
+	facts, err := s.newFacts(ctx, q, ids)
 	if err != nil {
 		return err
 	}
 	// A disputed decision blocks what rests on it.
 	for i, o := range rows {
 		if did, ok := o.Rationale["decision_id"]; ok && did != nil && o.NodeType == "folder" {
-			disputed, err := s.DB.HasConflict(ctx, o.SrcSourceID, db.NodeFolder, o.SrcPath)
+			disputed, err := q.HasConflict(ctx, o.SrcSourceID, db.NodeFolder, o.SrcPath)
 			if err != nil {
 				return err
 			}
@@ -79,11 +123,6 @@ func (s *Store) recompute(ctx context.Context, planID int64) error {
 		return facts.err
 	}
 	order, deps := orderOps(rows)
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	for _, o := range rows {
 		cs := conflicts[o.ID]
 		if cs == nil {
@@ -103,7 +142,7 @@ func (s *Store) recompute(ctx context.Context, planID int64) error {
 			}
 		}
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func orEmpty(cs []Conflict) []Conflict {

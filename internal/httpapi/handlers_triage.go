@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -33,6 +34,13 @@ func triageError(err error) *apiError {
 		return errf(http.StatusForbidden, CodeForbidden, trimSentinel(err, triage.ErrForbidden)).with("permission", "decide")
 	case isErr(err, triage.ErrInvalid):
 		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, trimSentinel(err, triage.ErrInvalid))
+	case isErr(err, triage.ErrStaleCard):
+		var st *triage.StaleCardError
+		e := errf(http.StatusConflict, CodeStaleCard, err.Error()).with("recorded", 0)
+		if errors.As(err, &st) {
+			_ = e.with("folder_id", st.FolderID)
+		}
+		return e
 	case isErr(err, triage.ErrNothingToAccept):
 		return errf(http.StatusConflict, CodeNothingToValidate, err.Error())
 	}
@@ -93,9 +101,6 @@ func (s *Server) triageDecide(w http.ResponseWriter, r *http.Request, p *authn.P
 	}
 	res, err := s.triage.Decide(r.Context(), p.Access, p.UserID, body)
 	if e := triageError(err); e != nil {
-		if res != nil && res.BatchID > 0 {
-			e = e.with("batch_id", res.BatchID).with("recorded", len(res.Decisions))
-		}
 		return e
 	}
 	s.audit(r, p, "triage_decisions", 0, "", map[string]any{"batch_id": res.BatchID, "count": len(res.Decisions), "covered": res.Covered})

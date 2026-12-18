@@ -24,7 +24,17 @@ var (
 	ErrInvalid   = errors.New("invalid")
 	// ErrNothingToAccept: the folder has no verdict to accept.
 	ErrNothingToAccept = errors.New("the folder has no verdict to accept")
+	// ErrStaleCard: the verdict the person reviewed is no longer the effective one; nothing was recorded.
+	ErrStaleCard = errors.New("the card changed since it was shown")
 )
+
+// StaleCardError names the folder whose card must be reloaded. It matches ErrStaleCard.
+type StaleCardError struct{ FolderID int64 }
+
+func (e *StaleCardError) Error() string {
+	return fmt.Sprintf("%v (folder %d: reload the card; nothing was recorded)", ErrStaleCard, e.FolderID)
+}
+func (e *StaleCardError) Is(target error) bool { return target == ErrStaleCard }
 
 func invalid(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, a...))

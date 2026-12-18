@@ -187,7 +187,7 @@ func (s *Store) PaperlessDecide(ctx context.Context, sc authz.Scope, userID int,
 				ids, codes[p.SourceID] = append(ids, p.SourceID), p.SourceCode
 			}
 		}
-		prot, err := s.protectedFunc(ctx, ids, codes)
+		prot, err := s.protectedFunc(ctx, s.DB.Queries, ids, codes)
 		if err != nil {
 			return nil, err
 		}

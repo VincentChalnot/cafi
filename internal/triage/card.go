@@ -16,6 +16,7 @@ import (
 
 // Verdict is a decision as the card shows it.
 type Verdict struct {
+	DecisionID    int64    `json:"decision_id"`
 	Kind          string   `json:"kind"`
 	Theme         string   `json:"theme"`
 	Confidence    float64  `json:"confidence"`
@@ -200,9 +201,9 @@ func (s *Store) Card(ctx context.Context, sc authz.Scope, userID int, f *db.Fold
 		if err != nil {
 			return nil, err
 		}
-		v := &Verdict{Kind: f.Class.Kind, Theme: f.Class.Theme, Confidence: round3(f.Class.Confidence), Source: f.Class.Source, Reasons: []string{},
+		v := &Verdict{DecisionID: f.Class.DecisionID, Kind: f.Class.Kind, Theme: f.Class.Theme, Confidence: round3(f.Class.Confidence), Source: f.Class.Source, Reasons: []string{},
 			NeedsReview: f.Class.NeedsReview, ReviewReason: f.Class.ReviewReason, Disagreement: f.Class.Disagreement, DecidedAt: f.Class.DecidedAt.UTC().Format(time.RFC3339)}
-		if d != nil {
+		if d != nil && d.ID == v.DecisionID {
 			v.Reasons, v.PromptVersion, v.Model, v.Note = append(v.Reasons, d.Reasons...), d.PromptVersion, d.Model, d.Note
 			if d.Source == db.SrcHuman {
 				c.Previous = s.previous(ctx, d)

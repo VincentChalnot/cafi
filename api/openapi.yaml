@@ -774,7 +774,9 @@ paths:
     get:
       tags: [tidy]
       summary: The whole revision as an unsigned JSON file
-      description: Needs access to every operation of the revision. Signing arrives with the executor.
+      description: |
+        Needs access to every operation of the revision. Signing arrives with the executor. Revisions of `scope.format` 2 carry the verification
+        basis of each operation inside the hashed payload; older revisions (no `scope.format`, `review_only: true`) can be read but not exported.
       parameters:
         - { $ref: "#/components/parameters/FolderID" }
         - { name: rev, in: path, required: true, schema: { type: integer, minimum: 1 } }
@@ -782,6 +784,7 @@ paths:
         "200": { description: The revision file, content: { application/json: { schema: { $ref: "#/components/schemas/Revision" } } } }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "`conflict`: the revision is review-only (approved before revisions carried their verification basis); approve the plan again", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /api/v1/plans/{id}/events:
     get:
       tags: [tidy]
@@ -873,9 +876,11 @@ paths:
       tags: [triage]
       summary: Record human decisions as one batch
       description: |
-        Validated as a whole before anything is written. `accept` records the verdict as shown, `correct` changes the kind and/or the theme
-        (what is not given is kept). `apply_to` gives the verdict of the card `apply_to_similar_of` to folders that appear in its similar list.
-        Needs `decide` on each folder.
+        Atomic and serialized: the whole batch is validated and recorded in one transaction, after locking its folders in a fixed order, so a refused
+        or failed request records nothing (there is no partial batch to recover) and overlapping submissions of a card never record twice.
+        `accept` records the verdict the person reviewed (`expected_decision_id`); `correct` changes the kind and/or the theme (what is not given is
+        kept from the reviewed verdict, which then needs `expected_decision_id` too). `apply_to` gives the verdict of the card `apply_to_similar_of`
+        to folders that appear in its similar list. Needs `decide` on each folder.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/TriageDecisions" } } }
@@ -883,7 +888,7 @@ paths:
         "200": { description: The batch, content: { application/json: { schema: { $ref: "#/components/schemas/TriageDecided" } } } }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
+        "409": { description: "`stale_card` (details `folder_id`, `recorded: 0`): the verdict shown is no longer the one in force, reload the card; or `nothing_to_validate`: no verdict, an unusable one, or already a human decision", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { $ref: "#/components/responses/Error" }
   /api/v1/triage/batches/{id}/undo:
     post:
@@ -1767,8 +1772,9 @@ components:
         note: { type: string }
     RevisionItem:
       type: object
-      required: [rev, sha256, approved_by, approved_at, note, operations, partial]
+      required: [rev, sha256, approved_by, approved_at, note, operations, partial, review_only]
       properties:
+        review_only: { type: boolean, description: Approved before revisions carried their verification basis; not exportable }
         rev: { type: integer }
         sha256: { type: string }
         approved_by: { type: string }
@@ -1788,18 +1794,62 @@ components:
           type: object
           required: [path, side, sources, taxonomy]
           properties:
+            format: { type: integer, description: "2 when every operation carries its `basis` in the hashed payload; absent on older revisions" }
             path: { type: string }
             side: { type: string }
             sources: { type: array, items: { type: string } }
             taxonomy: { type: string }
         layout: { type: string }
-        ops: { type: array, items: { type: object, additionalProperties: true } }
+        ops: { type: array, items: { $ref: "#/components/schemas/RevisionOp" } }
         sha256: { type: string }
         signature: { type: string, nullable: true }
         note: { type: string }
         approved_by: { type: string }
         approved_at: { type: string, format: date-time }
         partial: { type: boolean }
+        review_only: { type: boolean, description: Approved before revisions carried their verification basis; not exportable }
+    RevisionOp:
+      type: object
+      additionalProperties: true
+      required: [id, seq, kind, node_type, source_id, source, src_path, impact_bytes, impact_files, depends_on, rationale, warnings]
+      properties:
+        id: { type: integer, format: int64 }
+        seq: { type: integer }
+        kind: { type: string }
+        node_type: { type: string }
+        source_id: { type: integer }
+        source: { type: string }
+        src_path: { type: string }
+        dst_source: { type: string }
+        dst_path: { type: string }
+        proposed_dst_path: { type: string }
+        blake3: { type: string }
+        impact_bytes: { type: integer, format: int64 }
+        impact_files: { type: integer }
+        depends_on: { type: array, items: { type: integer, format: int64 } }
+        rationale: { type: object, additionalProperties: true }
+        warnings: { type: array, items: { type: object, additionalProperties: true } }
+        note: { type: string }
+        basis: { $ref: "#/components/schemas/RevisionBasis" }
+    RevisionBasis:
+      type: object
+      description: What the operation was proposed and approved for; an executor verifies it against the live folder before acting.
+      required: [folder_sig, file_count, total_size, max_mtime, decision_id, decision_source, confidence, layout, taxonomy, rule, target]
+      properties:
+        folder_sig: { type: string }
+        file_count: { type: integer, format: int64 }
+        total_size: { type: integer, format: int64 }
+        max_mtime: { type: integer, format: int64, nullable: true }
+        decision_id: { type: integer, format: int64 }
+        decision_source: { type: string }
+        confidence: { type: number }
+        project_role: { type: string }
+        layout: { type: string }
+        taxonomy: { type: string }
+        rule: { type: string }
+        target: { type: string }
+        blake3: { type: string }
+        kept: { type: array, items: { type: string } }
     ApproveResult:
       type: object
       required: [revision, excluded]
@@ -1893,8 +1943,9 @@ components:
         verdict:
           type: object
           nullable: true
-          required: [kind, theme, confidence, source, reasons, prompt_version, model, note, decided_at, disagreement, needs_review, review_reason]
+          required: [decision_id, kind, theme, confidence, source, reasons, prompt_version, model, note, decided_at, disagreement, needs_review, review_reason]
           properties:
+            decision_id: { type: integer, format: int64, description: "The decision this card shows; send it back as `expected_decision_id` to accept or to correct part of it" }
             kind: { type: string }
             theme: { type: string }
             confidence: { type: number }
@@ -1947,6 +1998,7 @@ components:
             required: [folder_id, action]
             properties:
               folder_id: { type: integer, format: int64 }
+              expected_decision_id: { type: integer, format: int64, description: "`verdict.decision_id` of the card as shown. Required for `accept` and for a `correct` that omits the kind or the theme (it keeps the shown verdict's value); the request is refused with `stale_card` when it is no longer the decision in force" }
               action: { type: string, enum: [accept, correct] }
               kind: { type: string, enum: [project, thematic_block, mixed] }
               theme: { type: string }

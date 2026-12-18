@@ -95,14 +95,11 @@ func (s *Store) SyncArchive(ctx context.Context, sc authz.Scope, userID int, f *
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.beginPlan(ctx, planID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM tidy_plans WHERE id = $1 FOR UPDATE`, planID); err != nil {
-		return nil, err
-	}
 	if err := insertProposal(ctx, tx, planID, *pr, "marked archived in the project catalogue", userID); err != nil {
 		return nil, err
 	}
@@ -111,10 +108,7 @@ func (s *Store) SyncArchive(ctx context.Context, sc authz.Scope, userID int, f *
 		planID, KindArchiveProject, f.SourceID, f.Path).Scan(&opID); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	if err := s.recompute(ctx, planID); err != nil {
+	if err := s.publish(ctx, tx, planID); err != nil {
 		return nil, err
 	}
 	return &ArchiveOutcome{Action: ArchiveProposed, PlanID: planID, OpID: opID}, nil
@@ -144,7 +138,7 @@ func (s *Store) liveArchiveOps(ctx context.Context, sourceID int, path string) (
 
 // withdraw rejects an archive operation that was not executed because the project is no longer archived.
 func (s *Store) withdraw(ctx context.Context, o liveOp, userID int) error {
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.beginPlan(ctx, o.PlanID)
 	if err != nil {
 		return err
 	}
@@ -161,10 +155,7 @@ func (s *Store) withdraw(ctx context.Context, o liveOp, userID int) error {
 	if err := event(ctx, tx, o.ID, userID, "rejected", from, StateRejected, map[string]any{"reason": "project_state_changed"}, nil); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	return s.recompute(ctx, o.PlanID)
+	return s.publish(ctx, tx, o.PlanID)
 }
 
 // planCovering is the plan the archive operation goes to: the person's latest open, proposer-managed plan whose scope holds

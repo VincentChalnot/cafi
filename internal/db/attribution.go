@@ -246,9 +246,9 @@ func (d *DB) ConflictOn(ctx context.Context, sc authz.Scope, sourceID int, nodeT
 
 // HasConflict reports whether people disagree on a node (system use: the tidy
 // planner blocks operations built on a disputed decision).
-func (d *DB) HasConflict(ctx context.Context, sourceID int, nodeType, path string) (bool, error) {
+func (d Queries) HasConflict(ctx context.Context, sourceID int, nodeType, path string) (bool, error) {
 	var ok bool
-	err := d.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM decision_conflicts WHERE source_id = $1 AND node_type = $2 AND path = $3)`, sourceID, nodeType, path).Scan(&ok)
+	err := d.Conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM decision_conflicts WHERE source_id = $1 AND node_type = $2 AND path = $3)`, sourceID, nodeType, path).Scan(&ok)
 	return ok, err
 }
 

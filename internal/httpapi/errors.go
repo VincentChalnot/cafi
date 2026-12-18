@@ -21,6 +21,7 @@ const (
 	CodeFoldersNotBuilt   = "folders_not_built"      // 409 statistics of the source are being computed
 	CodeNothingToValidate = "nothing_to_validate"    // 409 the folder has no model or marker verdict to confirm
 	CodeConflict          = "conflict"               // 409 the change conflicts with what exists
+	CodeStaleCard         = "stale_card"             // 409 the verdict the person reviewed is no longer the one in force; nothing was recorded
 	CodeInvalidQuery      = "invalid_query"          // 422
 	CodeUnknownSource     = "unknown_source"         // 422 a filter names a source that does not exist
 	CodeModeUnavailable   = "mode_unavailable"       // 422 search mode not advertised in capabilities

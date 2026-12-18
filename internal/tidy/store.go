@@ -175,49 +175,8 @@ type CreateRequest struct {
 // CreatePlan makes a plan and runs the proposer over its scope. The caller needs the plan
 // permission on every source (and folder) of the scope.
 func (s *Store) CreatePlan(ctx context.Context, sc authz.Scope, userID int, req CreateRequest) (*Plan, *Change, error) {
-	name := strings.TrimSpace(req.Name)
-	if name == "" || len(name) > 120 {
-		return nil, nil, invalid("a plan needs a name of 1 to 120 characters")
-	}
-	prefix := authz.Clean(req.PathPrefix)
-	for _, k := range req.Kinds {
-		if k != db.KindProject && k != db.KindBlock {
-			return nil, nil, invalid("kinds are project and thematic_block")
-		}
-	}
-	scope := Scope{PathPrefix: prefix, Kinds: req.Kinds, Manual: req.Manual}
-	ids, missing, err := s.DB.SourceIDsByCode(ctx, sc, req.Sources)
+	id, err := s.insertPlan(ctx, s.DB.Queries, sc, userID, req)
 	if err != nil {
-		return nil, nil, err
-	}
-	if len(missing) > 0 {
-		return nil, nil, invalid("unknown source(s): %s", strings.Join(missing, ", "))
-	}
-	for _, id := range ids {
-		if len(req.Sources) == 0 && len(sc.Roots(authz.Plan, id)) == 0 {
-			continue // "every source": only the ones the caller may plan on
-		}
-		if !sc.Can(authz.Plan, id, prefix) {
-			return nil, nil, fmt.Errorf("%w: you do not have the plan permission on that part of the source", ErrForbidden)
-		}
-		scope.SourceIDs = append(scope.SourceIDs, id)
-	}
-	if len(scope.SourceIDs) == 0 {
-		return nil, nil, fmt.Errorf("%w: you may not plan on any source", ErrForbidden)
-	}
-	codes, err := s.sourceCodes(ctx, scope.SourceIDs)
-	if err != nil {
-		return nil, nil, err
-	}
-	scope.Sources = codes
-	raw, _ := json.Marshal(scope)
-	_, taxVer, err := s.DB.TidyTaxonomy(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	var id int64
-	if err := s.Pool.QueryRow(ctx, `INSERT INTO tidy_plans (name, scope, layout_hash, taxonomy_ver, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		name, raw, s.Layout.Fingerprint(), taxVer, userID).Scan(&id); err != nil {
 		return nil, nil, err
 	}
 	ch, err := s.generate(ctx, id, userID)
@@ -228,8 +187,57 @@ func (s *Store) CreatePlan(ctx context.Context, sc authz.Scope, userID int, req 
 	return p, ch, err
 }
 
-func (s *Store) sourceCodes(ctx context.Context, ids []int) ([]string, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT code FROM sources WHERE id = ANY($1) ORDER BY id`, ids)
+func (s *Store) insertPlan(ctx context.Context, q db.Queries, sc authz.Scope, userID int, req CreateRequest) (int64, error) {
+	name := strings.TrimSpace(req.Name)
+	if name == "" || len(name) > 120 {
+		return 0, invalid("a plan needs a name of 1 to 120 characters")
+	}
+	prefix := authz.Clean(req.PathPrefix)
+	for _, k := range req.Kinds {
+		if k != db.KindProject && k != db.KindBlock {
+			return 0, invalid("kinds are project and thematic_block")
+		}
+	}
+	scope := Scope{PathPrefix: prefix, Kinds: req.Kinds, Manual: req.Manual}
+	ids, missing, err := q.SourceIDsByCode(ctx, sc, req.Sources)
+	if err != nil {
+		return 0, err
+	}
+	if len(missing) > 0 {
+		return 0, invalid("unknown source(s): %s", strings.Join(missing, ", "))
+	}
+	for _, id := range ids {
+		if len(req.Sources) == 0 && len(sc.Roots(authz.Plan, id)) == 0 {
+			continue // "every source": only the ones the caller may plan on
+		}
+		if !sc.Can(authz.Plan, id, prefix) {
+			return 0, fmt.Errorf("%w: you do not have the plan permission on that part of the source", ErrForbidden)
+		}
+		scope.SourceIDs = append(scope.SourceIDs, id)
+	}
+	if len(scope.SourceIDs) == 0 {
+		return 0, fmt.Errorf("%w: you may not plan on any source", ErrForbidden)
+	}
+	codes, err := sourceCodes(ctx, q, scope.SourceIDs)
+	if err != nil {
+		return 0, err
+	}
+	scope.Sources = codes
+	raw, _ := json.Marshal(scope)
+	_, taxVer, err := q.TidyTaxonomy(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	if err := q.Conn.QueryRow(ctx, `INSERT INTO tidy_plans (name, scope, layout_hash, taxonomy_ver, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		name, raw, s.Layout.Fingerprint(), taxVer, userID).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func sourceCodes(ctx context.Context, q db.Queries, ids []int) ([]string, error) {
+	rows, err := q.Conn.Query(ctx, `SELECT code FROM sources WHERE id = ANY($1) ORDER BY id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +298,9 @@ func scanOp(row pgx.Row) (*OpRow, error) {
 		}
 		return nil, err
 	}
-	_ = json.Unmarshal(basis, &o.Basis)
+	if err := json.Unmarshal(basis, &o.Basis); err != nil {
+		return nil, fmt.Errorf("decoding operation %d basis: %w", o.ID, err)
+	}
 	_ = json.Unmarshal(rat, &o.Rationale)
 	_ = json.Unmarshal(conflicts, &o.Conflicts)
 	return &o, nil
@@ -327,7 +337,7 @@ type Change struct {
 }
 
 // protectedFunc builds the check "this folder is Immich's or declared protected".
-func (s *Store) protectedFunc(ctx context.Context, sourceIDs []int, codes map[int]string) (func(code, path string) bool, error) {
+func (s *Store) protectedFunc(ctx context.Context, q db.Queries, sourceIDs []int, codes map[int]string) (func(code, path string) bool, error) {
 	type entry struct{ source, prefix string }
 	var entries []entry
 	for _, p := range append(append([]string(nil), s.Layout.Protected...), s.Protected...) {
@@ -336,7 +346,7 @@ func (s *Store) protectedFunc(ctx context.Context, sourceIDs []int, codes map[in
 	}
 	immich := map[string][]string{}
 	for _, id := range sourceIDs {
-		folders, err := s.DB.ImmichFolders(ctx, id)
+		folders, err := q.ImmichFolders(ctx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -373,7 +383,7 @@ func (s *Store) loadPlanFacts(ctx context.Context, p *Plan) (Input, error) {
 			codes[id] = p.Scope.Sources[i]
 		}
 	}
-	prot, err := s.protectedFunc(ctx, p.Scope.SourceIDs, codes)
+	prot, err := s.protectedFunc(ctx, s.DB.Queries, p.Scope.SourceIDs, codes)
 	if err != nil {
 		return Input{}, err
 	}
@@ -405,14 +415,11 @@ func (s *Store) generate(ctx context.Context, planID int64, userID int) (*Change
 	} else {
 		res = Propose(in)
 	}
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.beginPlan(ctx, planID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM tidy_plans WHERE id = $1 FOR UPDATE`, planID); err != nil {
-		return nil, err
-	}
 	ch := &Change{Skipped: res.Skipped, Waiting: res.Waiting}
 	existing, err := queryOpsTx(ctx, tx, `SELECT `+opColumns+` `+opFrom+` WHERE o.plan_id = $1 AND o.kind = ANY($2) ORDER BY o.id`, planID, proposerKinds)
 	if err != nil {
@@ -518,10 +525,7 @@ func (s *Store) generate(ctx context.Context, planID int64, userID int) (*Change
 		summary = $4, updated_at = now() WHERE id = $1`, planID, s.Layout.Fingerprint(), in.TaxonomyVer, jsonb(map[string]any{"skipped": res.Skipped, "waiting_for_a_validated_theme": res.Waiting})); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	if err := s.recompute(ctx, planID); err != nil {
+	if err := s.publish(ctx, tx, planID); err != nil {
 		return nil, err
 	}
 	_ = s.Pool.QueryRow(ctx, `SELECT generation FROM tidy_plans WHERE id = $1`, planID).Scan(&ch.Generation)

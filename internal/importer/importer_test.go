@@ -11,6 +11,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/importer"
 	"github.com/VincentChalnot/cafi/internal/importer/importertest"
+	"github.com/VincentChalnot/cafi/internal/testdb"
 )
 
 // fakeSource serves a fixed list of records.
@@ -84,6 +85,41 @@ func (w *world) textsOfBlob(blob int) []string {
 
 func detail(id, text string) importer.Detail {
 	return importer.Detail{ExternalID: id, Texts: map[string]string{"text": text}}
+}
+
+func TestConcurrentFirstImportsReplaceOneCompleteGeneration(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	run := func(label, prefix string) error {
+		src := &fakeSource{metas: []importer.Meta{{ExternalID: prefix + "1", Path: "/data/x"}, {ExternalID: prefix + "2", Path: "/data/y"}}}
+		_, err := importer.Run(ctx, w.pool, src, importer.Options{SourceID: w.sourceID, Label: label, Maps: []importer.PrefixMap{{From: "/data"}}})
+		return err
+	}
+	// Hold the first run after replacement, immediately before publication.
+	barrier := testdb.Hold(t, w.pool, `BEFORE UPDATE ON imports FOR EACH ROW WHEN (NEW.label = 'shared')`)
+	results := make(chan error, 2)
+	go func() { results <- run("shared", "A") }()
+	barrier.Wait(1)
+	go func() { results <- run("shared", "B") }()
+	barrier.Wait(2)
+	if err := run("other", "C"); err != nil {
+		t.Fatal(err)
+	}
+	barrier.Release()
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var generations int
+	var files string
+	if err := w.pool.QueryRow(ctx, `SELECT count(DISTINCT i.id), string_agg(f.external_id, ',' ORDER BY f.external_id)
+  FROM imports i JOIN imported_files f ON f.import_id=i.id WHERE i.finished_at IS NOT NULL`).Scan(&generations, &files); err != nil {
+		t.Fatal(err)
+	}
+	if generations != 2 || files != "B1,B2,C1,C2" {
+		t.Fatalf("published %d generations: %s", generations, files)
+	}
 }
 
 func TestStatuses(t *testing.T) {

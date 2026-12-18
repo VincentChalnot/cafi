@@ -3,11 +3,14 @@ package tidy
 import (
 	"context"
 	"time"
+
+	"github.com/VincentChalnot/cafi/internal/db"
 )
 
 // dbFacts answers conflict detection from the index, memoising each question for a run.
 type dbFacts struct {
 	ctx       context.Context
+	q         db.Queries
 	s         *Store
 	codes     map[int]string
 	protected func(code, path string) bool
@@ -21,8 +24,8 @@ type dbFacts struct {
 	err       error
 }
 
-func (s *Store) newFacts(ctx context.Context, sourceIDs []int) (*dbFacts, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT id, code FROM sources`)
+func (s *Store) newFacts(ctx context.Context, q db.Queries, sourceIDs []int) (*dbFacts, error) {
+	rows, err := q.Conn.Query(ctx, `SELECT id, code FROM sources`)
 	if err != nil {
 		return nil, err
 	}
@@ -42,15 +45,15 @@ func (s *Store) newFacts(ctx context.Context, sourceIDs []int) (*dbFacts, error)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	prot, err := s.protectedFunc(ctx, all, codes)
+	prot, err := s.protectedFunc(ctx, q, all, codes)
 	if err != nil {
 		return nil, err
 	}
-	seen, err := s.DB.SourceSeen(ctx, sourceIDs)
+	seen, err := q.SourceSeen(ctx, sourceIDs)
 	if err != nil {
 		return nil, err
 	}
-	return &dbFacts{ctx: ctx, s: s, codes: codes, protected: prot, exists: map[PathRef]bool{}, siblings: map[PathRef][]string{}, inProj: map[PathRef]bool{},
+	return &dbFacts{q: q, ctx: ctx, s: s, codes: codes, protected: prot, exists: map[PathRef]bool{}, siblings: map[PathRef][]string{}, inProj: map[PathRef]bool{},
 		srcInProj: map[PathRef]bool{}, maxRel: map[string]int{}, seen: seen, live: map[string][]PathRef{}}, nil
 }
 
@@ -66,7 +69,7 @@ func (f *dbFacts) Exists(source int, path string) bool {
 		return v
 	}
 	var ok bool
-	err := f.s.Pool.QueryRow(f.ctx, `
+	err := f.q.Conn.QueryRow(f.ctx, `
 		SELECT EXISTS (SELECT 1 FROM folders WHERE source_id = $1 AND path = $2)
 		    OR EXISTS (SELECT 1 FROM file_paths WHERE source_id = $1 AND folder = $3 AND filename = $4 AND deleted_at IS NULL)`,
 		source, path, parent(path), base(path)).Scan(&ok)
@@ -81,7 +84,7 @@ func (f *dbFacts) Siblings(source int, folder string) []string {
 		return v
 	}
 	var names []string
-	rows, err := f.s.Pool.Query(f.ctx, `
+	rows, err := f.q.Conn.Query(f.ctx, `
 		SELECT name FROM folders WHERE source_id = $1 AND depth > 0 AND parent_id = (SELECT id FROM folders WHERE source_id = $1 AND path = $2)
 		UNION ALL
 		SELECT filename FROM file_paths WHERE source_id = $1 AND folder = $2 AND deleted_at IS NULL`, source, folder)
@@ -117,7 +120,7 @@ func (f *dbFacts) InProject(source int, path string) bool {
 		}
 	}
 	var ok bool
-	err := f.s.Pool.QueryRow(f.ctx, `SELECT EXISTS (SELECT 1 FROM folders WHERE source_id = $1 AND path = ANY($2) AND project_role IS NOT NULL)`, source, ancestors).Scan(&ok)
+	err := f.q.Conn.QueryRow(f.ctx, `SELECT EXISTS (SELECT 1 FROM folders WHERE source_id = $1 AND path = ANY($2) AND project_role IS NOT NULL)`, source, ancestors).Scan(&ok)
 	f.fail(err)
 	f.inProj[k] = ok
 	return ok
@@ -129,7 +132,7 @@ func (f *dbFacts) SrcInsideProject(source int, path string) bool {
 		return v
 	}
 	var role *string
-	err := f.s.Pool.QueryRow(f.ctx, `SELECT project_role FROM folders WHERE source_id = $1 AND path = $2`, source, path).Scan(&role)
+	err := f.q.Conn.QueryRow(f.ctx, `SELECT project_role FROM folders WHERE source_id = $1 AND path = $2`, source, path).Scan(&role)
 	if err != nil {
 		role = nil
 	}
@@ -149,7 +152,7 @@ func (f *dbFacts) MaxRel(source int, path string, file bool) int {
 		return v
 	}
 	var n *int
-	err := f.s.Pool.QueryRow(f.ctx, `
+	err := f.q.Conn.QueryRow(f.ctx, `
 		SELECT max(length(fp.folder) + length(fp.filename) + 1) FROM file_paths fp
 		 WHERE fp.source_id = $1 AND fp.deleted_at IS NULL AND ($2 = '' OR fp.folder = $2 OR left(fp.folder, length($2) + 1) = $2 || '/')`, source, path).Scan(&n)
 	f.fail(err)
@@ -176,7 +179,7 @@ func (f *dbFacts) LivePaths(blake3 string) []PathRef {
 	if v, ok := f.live[blake3]; ok {
 		return v
 	}
-	rows, err := f.s.Pool.Query(f.ctx, `
+	rows, err := f.q.Conn.Query(f.ctx, `
 		SELECT fp.source_id, CASE WHEN fp.folder = '' THEN fp.filename ELSE fp.folder || '/' || fp.filename END
 		  FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id WHERE b.blake3 = $1 AND fp.deleted_at IS NULL`, blake3)
 	if err != nil {

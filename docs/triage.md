@@ -36,10 +36,13 @@ similar siblings, and who decided this node before.
 
 ## Deciding
 
-`POST /api/v1/triage/decisions`: `accept` records the verdict as shown as a human decision; `correct` changes
-the kind and/or the theme (what is not given is kept); `apply_to_similar_of` and `apply_to` give the same verdict
-to siblings. The request is checked as a whole before anything is written; every decision carries its author
-and the batch id; `covered` says how many cards left the queue because a parent was decided.
+`POST /api/v1/triage/decisions`: `accept` records the verdict the person reviewed as a human decision; `correct` changes
+the kind and/or the theme (what is not given is kept from the reviewed verdict); `apply_to_similar_of` and `apply_to` give the same verdict
+to siblings. The reviewed verdict is named by `expected_decision_id`, the `verdict.decision_id` of the card (required by `accept` and by a
+partial `correct`); when it is no longer the decision in force the answer is 409 `stale_card` and nothing is recorded (D220).
+A batch is one transaction taken after locking its folders, so overlapping submissions record one decision and a failed request
+leaves nothing to undo (D221). Every decision carries its author and the batch id; `covered` says how many cards left the queue
+because a parent was decided.
 `POST /api/v1/triage/batches/{id}/undo` undoes the batch's decisions that are still the effective ones, one by
 one, leaving alone a node decided again since.
 

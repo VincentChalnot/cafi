@@ -206,6 +206,12 @@ func Run(ctx context.Context, pool *pgxpool.Pool, src Source, opt Options) (*Rep
 	if err := summarize(ctx, tx, importID, rep); err != nil {
 		return nil, err
 	}
+	// Lock even when there is no predecessor. Keep the DELETE in its own
+	// statement so READ COMMITTED sees the generation that just published.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext('import:' || $2::text || ':' || $3::text))`,
+		opt.SourceID, src.Kind(), opt.Label); err != nil {
+		return nil, fmt.Errorf("locking import publication: %w", err)
+	}
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM imports WHERE kind=$1 AND source_id=$2 AND label=$3 AND id <> $4`,
 		src.Kind(), opt.SourceID, opt.Label, importID); err != nil {

@@ -20,8 +20,8 @@ const namesSQL = `(SELECT coalesce(array_agg(h ORDER BY h), '{}') FROM (
 
 // SnapshotFolder records what a folder looks like now as the baseline of the
 // next rescan: it was just classified, or a human decided it.
-func (d *DB) SnapshotFolder(ctx context.Context, sourceID int, path string) error {
-	_, err := d.Pool.Exec(ctx, `
+func (d Queries) SnapshotFolder(ctx context.Context, sourceID int, path string) error {
+	_, err := d.Conn.Exec(ctx, `
 		INSERT INTO classify_state (source_id, path, direct_sig, direct_names, file_count, total_size)
 		SELECT f.source_id, f.path, f.direct_sig, `+namesSQL+`, f.file_count, f.total_size FROM folders f
 		 WHERE f.source_id = $1 AND f.path = $2
