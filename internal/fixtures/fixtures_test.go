@@ -276,10 +276,20 @@ func TestKindsAndGenericNames(t *testing.T) {
 			t.Errorf("%q: stats %d/%d, recomputed %d/%d", d.Path, d.FileCount, d.TotalSize, n, size)
 		}
 	}
-	for _, p := range []string{"@eaDir", "#recycle", "Projets/site-vitrine/node_modules", "Projets/site-vitrine/.git", "Projets/moteur-rust/target"} {
+	for _, p := range []string{"@eaDir", "#recycle", "Projets/site-vitrine/node_modules", "Projets/site-vitrine/.git/refs", "Projets/moteur-rust/target"} {
 		if d := m.Dir(p); d == nil || !d.Excluded {
 			t.Errorf("%s should be excluded", p)
 		}
+	}
+	// Git internals: only HEAD stays indexed.
+	if f := m.File("Projets/site-vitrine/.git/HEAD"); f == nil || f.Excluded {
+		t.Errorf(".git/HEAD must be indexed: %+v", f)
+	}
+	if f := m.File("Projets/site-vitrine/.git/config"); f == nil || !f.Excluded {
+		t.Errorf(".git/config must be excluded: %+v", f)
+	}
+	if d := m.Dir("Projets/monorepo-entreprise/.git"); d == nil || d.Excluded || d.FileCount != 1 {
+		t.Errorf(".git directory: %+v", d)
 	}
 	if f := m.File("Projets/site-vitrine/node_modules/left-pad/index.js"); f == nil || !f.Excluded {
 		t.Errorf("node_modules files must be excluded: %+v", f)

@@ -1,0 +1,100 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import { unwrap } from './api';
+  import { app, messageOf } from './state.svelte';
+  import { TreeNode } from './tree.svelte';
+  import TreeRow from './TreeRow.svelte';
+  import Badges from './Badges.svelte';
+  import { formatCount, formatDate, formatSize } from './format';
+
+  let { source, path }: { source: string; path: string } = $props();
+
+  let root = $state<TreeNode | null>(null);
+  let selected = $state<TreeNode | null>(null);
+  let error = $state('');
+
+  // The selected folder comes from the URL (source + path); a new request
+  // supersedes the one in flight.
+  $effect(() => {
+    const ctrl = new AbortController();
+    const src = source;
+    const target = path;
+    error = '';
+    (async () => {
+      try {
+        // The effect must only depend on source and path, not on the tree it fills.
+        const current = untrack(() => root);
+        if (!current || current.folder.source !== src) {
+          const f = unwrap(
+            await app.api.GET('/api/v1/sources/{code}/folder', {
+              params: { path: { code: src }, query: { path: '' } },
+              signal: ctrl.signal,
+            }),
+          );
+          root = new TreeNode(f);
+          root.expanded = true;
+          await root.loadChildren(app.api, ctrl.signal);
+        }
+        const top = untrack(() => root)!;
+        selected = target ? await top.reveal(app.api, target) : top;
+      } catch (e) {
+        if (!ctrl.signal.aborted) error = messageOf(e);
+      }
+    })();
+    return () => ctrl.abort();
+  });
+
+  function select(n: TreeNode) {
+    app.navigate('tree', { source, path: n.folder.path });
+  }
+
+  const f = $derived(selected?.folder ?? null);
+</script>
+
+<div class="split">
+  <section class="tree" aria-label="Folders">
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if root}
+      <ul>
+        <TreeRow node={root} selectedId={f?.id ?? null} onselect={select} />
+      </ul>
+    {:else if !error}
+      <p>Loading…</p>
+    {/if}
+  </section>
+
+  <aside class="detail" aria-label="Folder detail">
+    {#if f}
+      <h2>{f.path || f.source}</h2>
+      <p><Badges folder={f} /></p>
+      <dl>
+        <dt>Files</dt><dd>{formatCount(f.file_count)} ({formatCount(f.direct_file_count)} direct)</dd>
+        <dt>Size</dt><dd>{formatSize(f.total_size)}</dd>
+        <dt>Modified</dt><dd>{formatDate(f.min_mtime)} → {formatDate(f.max_mtime)}</dd>
+        {#if f.project && f.project.type}
+          <dt>Project</dt>
+          <dd>
+            {f.project.type} ({f.project.category}), {f.project.confidence} confidence{f.project.needs_review ? ', needs review' : ''}
+          </dd>
+        {:else if f.project?.root_id}
+          <dt>Project</dt><dd>inside a project (folder #{f.project.root_id})</dd>
+        {/if}
+        {#if f.markers.length}
+          <dt>Markers</dt>
+          <dd>{f.markers.map((m) => `${m.name} (${m.type}${m.weak ? ', weak' : ''})`).join(', ')}</dd>
+        {/if}
+      </dl>
+      {#if f.mime_types.length}
+        <h3>Types</h3>
+        <ul class="mimes">
+          {#each f.mime_types.slice(0, 8) as m (m.value)}
+            <li>{m.value} <span class="stats">{formatCount(m.count)}</span></li>
+          {/each}
+        </ul>
+      {/if}
+      {#if f.stale}<p class="note">The source changed since these statistics were computed.</p>{/if}
+    {:else}
+      <p>Select a folder.</p>
+    {/if}
+  </aside>
+</div>

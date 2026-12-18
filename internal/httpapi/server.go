@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/VincentChalnot/cafi/internal/webauth"
 )
 
@@ -22,7 +23,7 @@ var Version = "dev"
 
 // Capabilities advertised by this server. The UI branches on this list, never
 // on the version. It grows as phases land (spec 02 §4.1).
-var Capabilities = []string{"search.filename", "folders"}
+var Capabilities = []string{"search.filename", "folders", "projects"}
 
 // Config configures a Server.
 type Config struct {
@@ -31,6 +32,9 @@ type Config struct {
 	Logger   *slog.Logger
 	// CORSOrigins is the explicit allowlist of browser origins.
 	CORSOrigins []string
+	// Markers is the project marker table, to describe a folder's markers; the
+	// default table when nil. It must be the one the folders were computed with.
+	Markers *markers.Set
 	// RateLimit is requests per second per token; RateBurst the bucket size.
 	RateLimit float64
 	RateBurst int
@@ -114,6 +118,7 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/v1/stats", h: s.stats},
 		{pattern: "POST /api/v1/search", h: s.search},
 		{pattern: "GET /api/v1/blobs/{blake3}", h: s.blob},
+		{pattern: "GET /api/v1/projects", h: s.projects},
 		{pattern: "GET /api/v1/folders", h: s.folderSearch},
 		{pattern: "GET /api/v1/folders/{id}", h: s.folderByID},
 		{pattern: "GET /api/v1/folders/{id}/children", h: s.folderChildren},
@@ -317,4 +322,11 @@ func (s *Server) notFound(paths *pathIndex) http.HandlerFunc {
 		}
 		writeAPIError(w, errf(http.StatusNotFound, CodeNotFound, "no such endpoint"))
 	}
+}
+
+func (s *Server) markerSet() *markers.Set {
+	if s.cfg.Markers != nil {
+		return s.cfg.Markers
+	}
+	return markers.Default()
 }

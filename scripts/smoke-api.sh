@@ -106,6 +106,12 @@ expect 200 '"file_count":220' "$web" "/api/v1/sources/home/folder"
 expect 200 '"name":"Téléchargements"' "$web" "/api/v1/sources/home/folder?path=T%C3%A9l%C3%A9chargements"
 expect 404 folder_not_found "$web" "/api/v1/sources/home/folder?path=nope"
 expect 200 '"paths":220' "$web" /api/v1/stats
+# Project detection: the git repository is the topmost project of the monorepo,
+# the lone Makefile is a low-confidence project left for review.
+expect 200 '"path":"Projets/monorepo-entreprise"' "$web" "/api/v1/projects?type=git"
+expect 200 '"subproject_count":3' "$web" "/api/v1/projects?type=git"
+expect 200 '"path":"Projets/scripts-utilitaires"' "$web" "/api/v1/projects?review=true"
+expect 422 invalid_query "$web" "/api/v1/projects?order=colour"
 
 search=$(docker run --rm --network "$net" "$go_image" curl -s -H "Authorization: Bearer $web" -H 'Content-Type: application/json' \
   -d '{"q":"facture edf","facets":["mime_type"],"limit":3}' "http://$id-server:8080/api/v1/search")

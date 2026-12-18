@@ -4,6 +4,16 @@ A fully static bundle — HTML, CSS, JS, no server-side rendering, no build-time
 coupling to the backend. Deployable to any static host, an object store, or a
 directory behind the same reverse proxy as the API.
 
+> **Implementation status (C2).** `web/` is in this repository: TypeScript,
+> Svelte 5, Vite, client types generated from `api/openapi.yaml`
+> (`openapi-typescript` + `openapi-fetch`). Built so far: runtime `config.json`,
+> the token setup screen (validated against `GET /api/v1/session`, server
+> message shown verbatim, 401 anywhere returns to it), the navigable folder tree
+> with project badges, and the project list (filters and sort on the server,
+> state in the URL). Search, sources and blob-detail screens come with later
+> milestones. `config.json`'s `api_base_url` may be given with or without the
+> `/api/v1` suffix. See `docs/decisions.md` D33 and `web/README.md`.
+
 ## 1. Repository and framework
 
 **Open question.** Two options:

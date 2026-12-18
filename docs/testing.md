@@ -143,3 +143,21 @@ names the paths.
   folder rebuild → HTTP API, walked from the root and compared, folder by folder,
   with the fixture manifest (see `docs/decisions.md` D26).
 - `scripts/smoke-api.sh`: the same API with the real images, driven by `curl`.
+
+## Project detection and the web UI
+
+- `internal/markers`: the table (breadth, requirements such as `.tex` + `.bib`,
+  priorities, weak markers), extension by a configuration file and its
+  rejection of mistakes, `DetectProjects` on hand-made trees (topmost wins,
+  sub-projects, weak above strong, skipped directories, the source root).
+- `internal/db/projects_test.go`: the verdicts persisted by a rebuild, the
+  project list and its filters, and a changed marker table making the source
+  stale.
+- `internal/httpapi` `TestProjectsEndpoint`: filters, orders, facets, errors.
+- `TestFolderTreeMatchesManifest` also checks, for every folder, the `project`
+  object against the manifest (100 % of the marker-detectable projects, nested
+  ones as sub-projects, nothing on thematic blocks, the marker-less project not
+  detected) and the project list (`compareProjectList`).
+- `web/`: `npm test` (vitest, pure functions), `npm run check` (svelte-check, TypeScript
+  against the generated client), `npm run build`. CI also fails when
+  `web/src/api/schema.d.ts` is stale (regenerated from `api/openapi.yaml`).

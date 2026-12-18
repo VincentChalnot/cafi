@@ -209,3 +209,76 @@ func TestFolderSearchAndStaleness(t *testing.T) {
 		t.Error("staleness must be per source")
 	}
 }
+
+func TestProjectsEndpoint(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	addFiles(t, e.d, e.home, []file{
+		{"mono/.git", "HEAD", "j1", "text/plain", 10, ts("2023-01-01T00:00:00Z")},
+		{"mono/api", "go.mod", "j2", "text/plain", 100, ts("2023-02-01T00:00:00Z")},
+		{"mono/ui", "package.json", "j3", "text/plain", 50, ts("2023-03-01T00:00:00Z")},
+		{"scripts", "Makefile", "j4", "text/plain", 5, ts("2021-01-01T00:00:00Z")},
+		{"video/Corse", "Corse.prproj", "j5", "application/gzip", 1000, ts("2022-01-01T00:00:00Z")},
+		{"video/Corse/Footage", "a.mp4", "j6", "video/mp4", 9000, ts("2022-01-02T00:00:00Z")},
+	})
+	if _, err := e.d.RebuildFolders(ctx, e.home); err != nil {
+		t.Fatal(err)
+	}
+
+	r := e.get("/api/v1/projects?source=home")
+	e.expect(r, 200, "")
+	if names(r.body["projects"], "path") != "mono|scripts|video/Corse" || r.body["total"] != float64(3) || r.body["order"] != "path" {
+		t.Fatalf("roots: %s", r.raw)
+	}
+	first := list(r.body["projects"])[0].(map[string]any)["project"].(map[string]any)
+	if first["role"] != "root" || first["type"] != "git" || first["subproject_count"] != float64(2) || first["needs_review"] != false ||
+		first["confidence"] != "high" || first["root_id"] != nil || len(list(first["markers"])) != 1 {
+		t.Errorf("mono: %v", first)
+	}
+	facets := r.body["facets"].(map[string]any)
+	if facets["needs_review"] != float64(1) || len(list(facets["type"])) != 3 || len(list(facets["confidence"])) != 2 {
+		t.Errorf("facets: %v", facets)
+	}
+
+	for url, want := range map[string]string{
+		"/api/v1/projects?order=-size":                  "video/Corse|mono|scripts",
+		"/api/v1/projects?order=type":                   "mono|scripts|video/Corse", // git, make, premiere
+		"/api/v1/projects?order=-subprojects":           "mono|scripts|video/Corse",
+		"/api/v1/projects?category=creative":            "video/Corse",
+		"/api/v1/projects?confidence=low":               "scripts",
+		"/api/v1/projects?review=true":                  "scripts",
+		"/api/v1/projects?type=git":                     "mono",
+		"/api/v1/projects?q=CORSE":                      "video/Corse",
+		"/api/v1/projects?role=subproject":              "mono/api|mono/ui",
+		"/api/v1/projects?role=any&order=path&limit=10": "mono|mono/api|mono/ui|scripts|video/Corse",
+		"/api/v1/projects?source=nas":                   "",
+	} {
+		r := e.get(url)
+		e.expect(r, 200, "")
+		if got := names(r.body["projects"], "path"); got != want {
+			t.Errorf("%s: %q, want %q", url, got, want)
+		}
+	}
+	mono := e.folder("home", "mono")
+	r = e.get("/api/v1/projects?role=subproject&root_id=" + itoa(int(mono["id"].(float64))))
+	if r.body["total"] != float64(2) {
+		t.Errorf("root_id filter: %s", r.raw)
+	}
+	// Folders carry their detection, inside folders point to their root.
+	if p := mono["project"].(map[string]any); p["role"] != "root" {
+		t.Errorf("folder endpoint: %v", p)
+	}
+	footage := e.folder("home", "video/Corse/Footage")["project"].(map[string]any)
+	if footage["role"] != "inside" || footage["type"] != nil || footage["root_id"] == nil {
+		t.Errorf("inside folder: %v", footage)
+	}
+	if e.folder("home", "docs")["project"] != nil {
+		t.Error("a plain folder has a project")
+	}
+
+	e.expect(e.get("/api/v1/projects?order=colour"), 422, CodeInvalidQuery)
+	e.expect(e.get("/api/v1/projects?role=parent"), 422, CodeInvalidQuery)
+	e.expect(e.get("/api/v1/projects?category=music"), 422, CodeInvalidQuery)
+	e.expect(e.get("/api/v1/projects?limit=0"), 422, CodeInvalidQuery)
+	e.expect(e.get("/api/v1/projects?typo=1"), 400, CodeBadRequest)
+}

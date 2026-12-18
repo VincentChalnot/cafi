@@ -81,7 +81,7 @@ type DirLabel struct {
 	// Protected is true for subtrees Cafi must never rearrange (Photos/).
 	Protected bool `json:"protected,omitempty"`
 	// Excluded is true for directories removed by the default exclusion
-	// rules (.git, node_modules, @eaDir, #recycle, caches...). They and
+	// rules (git internals except .git/HEAD, node_modules, @eaDir, #recycle, caches...). They and
 	// everything below them are ignored by the statistics.
 	Excluded bool `json:"excluded,omitempty"`
 	// InsideProject is the path of the topmost enclosing project root, for
@@ -224,5 +224,7 @@ func (m *Manifest) Projects() []*DirLabel {
 // scan that uses them as its ignore file indexes the manifest's non-excluded
 // files, so statistics can be compared with the manifest.
 func ExclusionPatterns() []string {
-	return []string{".git/", "node_modules/", "target/", "__pycache__/", "@eaDir/", `\#recycle/`}
+	// Of git internals only HEAD is kept: a directory has no row of its own in
+	// the index, and ".git/HEAD" is how a .git marker stays visible.
+	return []string{"**/.git/*", "!**/.git/HEAD", "node_modules/", "target/", "__pycache__/", "@eaDir/", `\#recycle/`}
 }

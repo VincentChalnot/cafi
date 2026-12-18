@@ -40,7 +40,7 @@ func (s *Server) sourceFolder(w http.ResponseWriter, r *http.Request, p *webauth
 	f, err := s.cfg.DB.GetFolderByPath(r.Context(), p.UserID, code, path)
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusOK, toFolderDTO(*f))
+		writeJSON(w, http.StatusOK, s.toFolderDTO(*f))
 		return nil
 	case !errors.Is(err, db.ErrNotFound):
 		return internalErr(err)
@@ -68,7 +68,7 @@ func (s *Server) folderByID(w http.ResponseWriter, r *http.Request, p *webauth.P
 	if e != nil {
 		return e
 	}
-	writeJSON(w, http.StatusOK, toFolderDTO(*f))
+	writeJSON(w, http.StatusOK, s.toFolderDTO(*f))
 	return nil
 }
 
@@ -93,7 +93,7 @@ func (s *Server) folderChildren(w http.ResponseWriter, r *http.Request, p *webau
 	}
 	out := make([]folderDTO, 0, len(kids))
 	for _, k := range kids {
-		out = append(out, toFolderDTO(k))
+		out = append(out, s.toFolderDTO(k))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"total": f.FolderCount, "order": order, "folders": out})
 	return nil
@@ -152,8 +152,56 @@ func (s *Server) folderSearch(w http.ResponseWriter, r *http.Request, p *webauth
 	}
 	out := make([]folderDTO, 0, len(folders))
 	for _, f := range folders {
-		out = append(out, toFolderDTO(f))
+		out = append(out, s.toFolderDTO(f))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"order": "-file_count", "folders": out})
+	return nil
+}
+
+// GET /api/v1/projects
+//
+// The detected projects, topmost ones by default. Filters: source, q (path
+// contains), type, category, confidence, role (root | subproject | any),
+// root_id (the subprojects of one root), review (only those flagged for
+// review). Facets count the source's projects by type, category and confidence.
+func (s *Server) projects(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+	q := newQuery(r, "source", "q", "type", "category", "confidence", "role", "root_id", "review", "order", "limit", "offset")
+	order := q.enum("order", "path", "path", "-size", "-file_count", "-mtime", "type", "-subprojects")
+	role := q.enum("role", "root", "root", "subproject", "any")
+	category := q.enum("category", "", "code", "creative", "other")
+	confidence := q.enum("confidence", "", "high", "low")
+	review := q.enum("review", "", "true", "false")
+	limit := q.integer("limit", 100, 1, 500)
+	offset := q.integer("offset", 0, 0, 1_000_000)
+	rootID := int64(q.integer("root_id", 0, 0, 1<<31-1))
+	if q.err != nil {
+		return q.err
+	}
+	list, total, facets, err := s.cfg.DB.ListProjects(r.Context(), db.ProjectFilter{
+		UserID: p.UserID, Source: q.str("source"), Text: q.str("q"), Type: q.str("type"), Category: category,
+		Confidence: confidence, Role: role, RootID: rootID, ReviewOnly: review == "true", Order: order,
+		Limit: limit, Offset: offset, WithFacets: true,
+	})
+	if err != nil {
+		return internalErr(err)
+	}
+	out := make([]folderDTO, 0, len(list))
+	for _, f := range list {
+		out = append(out, s.toFolderDTO(f))
+	}
+	conv := func(in []db.FacetValue) []countDTO {
+		res := make([]countDTO, 0, len(in))
+		for _, v := range in {
+			res = append(res, countDTO{Value: v.Value, Count: v.Count})
+		}
+		return res
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total": total, "order": order, "projects": out,
+		"facets": map[string]any{
+			"type": conv(facets.Type), "category": conv(facets.Category), "confidence": conv(facets.Confidence),
+			"needs_review": facets.NeedsReview,
+		},
+	})
 	return nil
 }

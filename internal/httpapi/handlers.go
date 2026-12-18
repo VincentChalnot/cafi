@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/db"
-	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/VincentChalnot/cafi/internal/webauth"
 )
 
@@ -218,12 +217,31 @@ type folderDTO struct {
 	MinMtime        *string     `json:"min_mtime"`
 	MaxMtime        *string     `json:"max_mtime"`
 	Markers         []markerDTO `json:"markers"`
+	// Project is the project detection result; null for folders that are not
+	// in a project.
+	Project *projectDTO `json:"project"`
 	// Stale is true while the statistics do not yet reflect the latest sync.
 	Stale      bool   `json:"stale"`
 	ComputedAt string `json:"computed_at"`
 }
 
-func toFolderDTO(f db.Folder) folderDTO {
+type projectDTO struct {
+	// Role is root (topmost project), subproject (nested, only noted) or
+	// inside (a folder below a root).
+	Role       string  `json:"role"`
+	Type       *string `json:"type"`
+	Category   *string `json:"category"`
+	Confidence *string `json:"confidence"`
+	// Markers are the markers that support the detection.
+	Markers []string `json:"markers"`
+	// RootID is the topmost enclosing project, for subprojects and inside folders.
+	RootID          *int64 `json:"root_id"`
+	SubprojectCount int    `json:"subproject_count"`
+	// NeedsReview: detected from weak markers only; to be settled by the LLM.
+	NeedsReview bool `json:"needs_review"`
+}
+
+func (s *Server) toFolderDTO(f db.Folder) folderDTO {
 	mimes := make([]countDTO, 0, len(f.MimeCounts))
 	for v, n := range f.MimeCounts {
 		mimes = append(mimes, countDTO{Value: v, Count: n})
@@ -236,15 +254,25 @@ func toFolderDTO(f db.Folder) folderDTO {
 	})
 	ms := make([]markerDTO, 0, len(f.Markers))
 	for _, key := range f.Markers { // stored sorted by key
-		m, ok := markers.Lookup(key)
+		m, ok := s.markerSet().Match(key)
 		if !ok {
 			ms = append(ms, markerDTO{Name: key, Type: "unknown", Category: "other"})
 			continue
 		}
 		ms = append(ms, markerDTO{Name: key, Type: m.Type, Category: m.Category, Weak: m.Weak})
 	}
+	var project *projectDTO
+	if p := f.Project; p != nil {
+		pm := p.Markers
+		if pm == nil {
+			pm = []string{}
+		}
+		project = &projectDTO{Role: p.Role, Type: p.Type, Category: p.Category, Confidence: p.Confidence, Markers: pm,
+			RootID: p.RootID, SubprojectCount: p.SubprojectCount, NeedsReview: p.NeedsReview}
+	}
 	return folderDTO{
-		ID: f.ID, Source: f.SourceCode, Path: f.Path, Name: f.Name, ParentID: f.ParentID, Depth: f.Depth,
+		Project: project,
+		ID:      f.ID, Source: f.SourceCode, Path: f.Path, Name: f.Name, ParentID: f.ParentID, Depth: f.Depth,
 		FolderCount: f.FolderCount, DirectFileCount: f.DirectFileCount, FileCount: f.FileCount,
 		DirectSize: f.DirectSize, TotalSize: f.TotalSize, MimeTypes: mimes,
 		MinMtime: rfc3339Ptr(f.MinMtime), MaxMtime: rfc3339Ptr(f.MaxMtime), Markers: ms,

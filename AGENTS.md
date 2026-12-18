@@ -28,6 +28,7 @@ command.
 | `mise run fakellm -- --listen :8089` | Run the fake OpenAI-compatible server (`docs/testing.md`). |
 | `mise run docker-build` | Build the `cafi-server` and `cafi-client` images (one multi-target `Dockerfile`). |
 | `mise run verify-client-migration` | Real-container check that the client state can move to another machine. |
+| `mise run web-build` | `web/`: `npm ci`, generate the API client, `svelte-check`, `vitest`, `vite build`. No Node on the host? use a `node:24` container (see `web/README.md`). |
 | `mise run smoke-api` | Real-image check of the HTTP API with `curl`, web token life cycle included. |
 | `mise run run-server` | gRPC (:50051) and HTTP API (:8080); needs `CAFI_JWT_SECRET` (mise sets a dev one). `cafi-server webtoken create <user>` issues a web token, `cafi-server folders rebuild` recomputes folder statistics. |
 
@@ -102,5 +103,7 @@ internal/server   Sync/Ping handlers               internal/auth     machine tok
 internal/scanner  walk, change detection, BLAKE3, MIME, SQLite state
 internal/fixtures fixture tree + manifest oracle   internal/fakellm  fake LLM API
 internal/testdb   PostgreSQL pool for tests        internal/paths    path normalisation
+internal/markers  project marker table, detection  internal/httpapi  HTTP API (api/openapi.yaml)
+web/              Svelte + Vite UI (static bundle) internal/folders  folder maintenance worker
 proto/            gRPC definitions                 docs/             architecture, specs, decisions
 ```

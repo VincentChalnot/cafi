@@ -102,6 +102,8 @@ survive recomputation as long as the folder exists.
   "mime_types": [{"value": "application/pdf", "count": 8}],
   "min_mtime": "2020-02-03T09:12:44Z", "max_mtime": "2021-11-20T16:01:09Z",
   "markers": [{"name": "go.mod", "type": "go", "category": "code", "weak": false}],
+  "project": {"role": "root", "type": "go", "category": "code", "confidence": "high",
+              "markers": ["go.mod"], "root_id": null, "subproject_count": 0, "needs_review": false},
   "stale": false, "computed_at": "2026-12-15T14:42:29Z"
 }
 ```
@@ -114,8 +116,14 @@ survive recomputation as long as the folder exists.
 - `markers` lists the project markers *directly inside* the folder: files such as
   `go.mod`, `Cargo.toml`, `*.prproj`, `*.lrcat`, or directories such as `.git/`,
   `.obsidian/` (the name carries a trailing slash), from the default table in
-  `internal/markers`. A marker is a hint; project detection is a later milestone.
-  `weak` markers (a lone `Makefile`) are poor hints.
+  `internal/markers`. A marker is a hint; `weak` markers (a lone `Makefile`) are
+  poor hints.
+- `project` is the detection verdict ([projects.md](projects.md)), `null` when
+  the folder is not in a project. `role` is `root` (topmost project), `subproject`
+  (a strong project nested in a root: noted, not classified) or `inside` (a folder
+  below a root; `type`, `category` and `confidence` are then null and `root_id`
+  names the root). `confidence` is `low` when only weak markers were found, with
+  `needs_review: true`.
 - Paths are relative to the source root, with no leading or trailing slash.
   `?path=/docs/` and `?path=docs` are the same folder; `.` and `..` segments are
   refused (422).
@@ -139,6 +147,26 @@ cafi-server folders rebuild --source home
 
 It is idempotent, takes a few seconds per million files, and never changes
 folder ids.
+
+### Projects
+
+`GET /api/v1/projects` lists the detected projects (topmost ones by default).
+
+| Parameter | Meaning |
+|---|---|
+| `source` | One source code (default: all of the user's). |
+| `q` | Case-insensitive substring of the path. |
+| `type`, `category`, `confidence` | Exact filters (`category`: `code`, `creative`, `other`; `confidence`: `high`, `low`). |
+| `role` | `root` (default), `subproject`, `any`. |
+| `root_id` | Only the projects nested in this root (use with `role=subproject`). |
+| `review=true` | Only the projects flagged for review. |
+| `order` | `path` (default), `-size`, `-file_count`, `-mtime`, `type`, `-subprojects`. |
+| `limit`, `offset` | Paging (`limit` 1–500, default 100). |
+
+The answer has `total`, `projects` (folders, as above) and `facets`: the counts of
+the source's projects by `type`, `category` and `confidence`, and `needs_review`
+— whatever the other filters, so a filter UI can list what exists. The server
+advertises the endpoint in `capabilities` (`projects`).
 
 ### Search
 
