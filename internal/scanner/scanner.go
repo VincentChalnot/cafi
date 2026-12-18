@@ -47,22 +47,57 @@ type ScanResult struct {
 	Deleted    []string
 }
 
-// WalkDirectory performs Step 1: recursive stat pass.
-// Returns a map of relative file paths to their FileStat.
-func WalkDirectory(sourceName, root string, gitIgnore *ignore.GitIgnore, verbose bool) (map[string]FileStat, error) {
-	files := make(map[string]FileStat)
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil // skip files we can't stat
-		}
+// WalkResult is the outcome of a walk.
+type WalkResult struct {
+	// Files maps relative paths to their stat information.
+	Files map[string]FileStat
+	// Unreadable lists the directories (or entries) that could not be read.
+	// Whatever was indexed under them is neither seen nor deleted: callers
+	// must leave its state untouched (see FilterDeleted).
+	Unreadable []Unreadable
+}
 
-		relPath, err := filepath.Rel(root, path)
-		if err != nil {
+// WalkDirectory performs Step 1: recursive stat pass.
+//
+// A root that cannot be read (missing, not a directory, dangling symlink,
+// not listable) is an error: silently returning no files would make every
+// indexed file look deleted. A root that is a symlink to a directory is
+// followed. A sub-directory that cannot be listed, or an entry that cannot be
+// stat'ed, does not fail the walk: it is reported in WalkResult.Unreadable
+// with its error code, so the caller can shield what is indexed below it.
+func WalkDirectory(sourceName, root string, gitIgnore *ignore.GitIgnore, verbose bool) (*WalkResult, error) {
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("source root %s: %w", root, err)
+	}
+	root = resolved
+	if info, err := os.Stat(root); err != nil {
+		return nil, fmt.Errorf("source root %s: %w", root, err)
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("source root %s is not a directory", root)
+	}
+	files := make(map[string]FileStat)
+	var unreadable []Unreadable
+	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		relPath, relErr := filepath.Rel(root, path)
+		if relErr != nil {
 			return nil
 		}
 		// Normalise to forward slashes so paths are stable across operating
 		// systems and round-trip with the server's SplitPath (foundations §3).
 		relPath = filepath.ToSlash(relPath)
+
+		if err != nil {
+			if relPath == "." {
+				return fmt.Errorf("source root %s: %w", root, err)
+			}
+			// An ignored entry is none of our business, readable or not.
+			if gitIgnore != nil && gitIgnore.MatchesPath(relPath) {
+				return nil
+			}
+			unreadable = append(unreadable, Unreadable{Path: relPath, Code: ErrCode(err), IsDir: info != nil && info.IsDir()})
+			return nil
+		}
 
 		// Apply ignore rules
 		if gitIgnore != nil && relPath != "." {
@@ -92,7 +127,10 @@ func WalkDirectory(sourceName, root string, gitIgnore *ignore.GitIgnore, verbose
 		}
 		return nil
 	})
-	return files, err
+	if err != nil {
+		return nil, err
+	}
+	return &WalkResult{Files: files, Unreadable: unreadable}, nil
 }
 
 // DetectChanges performs Step 2: compare current files against scan_state.
@@ -180,26 +218,34 @@ func DetectMIME(path string) (string, error) {
 	return http.DetectContentType(buf[:n]), nil
 }
 
-// ProcessCandidates performs Steps 3-4: compute BLAKE3 and detect MIME for candidates.
-// root is the base directory to use for opening the files.
-func ProcessCandidates(root string, candidates []Candidate) error {
-	for i := range candidates {
-		c := &candidates[i]
+// ProcessCandidates performs Steps 3-4: compute BLAKE3 and detect MIME for
+// candidates. root is the base directory to use for opening the files.
+//
+// It returns the candidates that were processed. A file that cannot be read
+// (permissions, I/O error, vanished since the walk) is not an error of the
+// scan: it is returned in failed, and its state must be left as it is, so
+// that the next scan tries again and nothing is reported deleted.
+func ProcessCandidates(root string, candidates []Candidate) (ok []Candidate, failed []Unreadable) {
+	ok = candidates[:0:0]
+	for _, c := range candidates {
 		absPath := filepath.Join(root, c.Path)
 		// Step 3: BLAKE3 computation (skip for pending retries)
 		if c.Type != CandidatePendingRetry {
 			hash, err := ComputeBLAKE3(absPath)
 			if err != nil {
-				return err
+				failed = append(failed, Unreadable{Path: c.Path, Code: ErrCode(err)})
+				continue
 			}
 			c.Blake3 = hash
 		}
 		// Step 4: MIME detection
 		mime, err := DetectMIME(absPath)
 		if err != nil {
-			return err
+			failed = append(failed, Unreadable{Path: c.Path, Code: ErrCode(err)})
+			continue
 		}
 		c.MimeType = mime
+		ok = append(ok, c)
 	}
-	return nil
+	return ok, failed
 }

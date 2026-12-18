@@ -2,8 +2,10 @@ package scanner
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -148,4 +150,88 @@ func TestStateDB_Migration(t *testing.T) {
 	if entry == nil || entry.Blake3 == nil || *entry.Blake3 != "new_hash" {
 		t.Fatal("failed to get entry inserted after migration")
 	}
+}
+
+func openWriterDB(t *testing.T) *StateDB {
+	t.Helper()
+	db, err := OpenStateDB(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// Batched writes are applied in the order they were queued and are visible
+// after Flush.
+func TestStateWriter_OrderAndFlush(t *testing.T) {
+	db := openWriterDB(t)
+	w := db.NewWriter(10, time.Minute)
+	for i := range 35 { // several batches of 10
+		w.Upsert("s", fmt.Sprintf("f%02d", i), "h", 1, 2)
+		if i%2 == 0 {
+			w.MarkSent("s", fmt.Sprintf("f%02d", i))
+		}
+	}
+	w.Delete("s", "f01")
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetAll("s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 34 {
+		t.Fatalf("%d rows, want 34", len(got))
+	}
+	if got["f00"].SentAt == nil || got["f03"].SentAt != nil {
+		t.Errorf("sent flags wrong: f00=%v f03=%v", got["f00"].SentAt, got["f03"].SentAt)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A lone write is committed when the window elapses, without any Flush.
+func TestStateWriter_CommitsAfterWindow(t *testing.T) {
+	db := openWriterDB(t)
+	w := db.NewWriter(1000, 20*time.Millisecond)
+	defer w.Close()
+	w.Upsert("s", "lonely", "h", 1, 2)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := db.GetAll("s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("write never committed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestStateWriter_CloseFlushesAndErrorsSurface(t *testing.T) {
+	db := openWriterDB(t)
+	w := db.NewWriter(1000, time.Minute)
+	w.Upsert("s", "a", "h", 1, 2)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.GetAll("s"); len(got) != 1 {
+		t.Fatalf("Close did not flush: %d rows", len(got))
+	}
+
+	if _, err := db.db.Exec("DROP TABLE scan_state"); err != nil {
+		t.Fatal(err)
+	}
+	w = db.NewWriter(10, time.Minute)
+	w.Upsert("s", "b", "h", 1, 2)
+	if err := w.Flush(); err == nil {
+		t.Error("a failed write was not reported")
+	}
+	_ = w.Close()
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -49,8 +50,12 @@ func clientDBPath() string {
 	return filepath.Join(xdgDataDir(), "cafi.db")
 }
 
-// ignoreFilePath returns the path to the blocklist file.
+// ignoreFilePath returns the path to the blocklist file. CAFI_IGNORE_FILE
+// overrides the XDG location (containers have no meaningful home directory).
 func ignoreFilePath() string {
+	if v := os.Getenv("CAFI_IGNORE_FILE"); v != "" {
+		return v
+	}
 	return filepath.Join(xdgConfigDir(), "ignore.txt")
 }
 
@@ -440,19 +445,21 @@ func scanCmd() *cobra.Command {
 	var parallelism int
 	var dryRun bool
 	var resetState bool
+	var allowEmpty bool
 	var verbose bool
 
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Scan all configured sources and sync to server",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runScan(parallelism, dryRun, resetState, verbose)
+			return runScan(parallelism, dryRun, resetState, verbose, allowEmpty)
 		},
 	}
 	cmd.Flags().IntVar(&parallelism, "parallelism", 4, "Number of concurrent event sends")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Scan only, do not connect to server or modify state")
 	cmd.Flags().BoolVar(&resetState, "reset-state", false, "Clear scan_state before scanning")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Display every path scanned")
+	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a source that is now empty although files were indexed (otherwise it is refused: the volume is probably not mounted)")
 	return cmd
 }
 
@@ -468,7 +475,7 @@ func searchCmd() *cobra.Command {
 	return cmd
 }
 
-func runScan(parallelism int, dryRun, resetState, verbose bool) error {
+func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) error {
 	clientDB, err := openClientDB()
 	if err != nil {
 		return err
@@ -530,6 +537,8 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 	}
 	defer stateDB.Close()
 
+	var failed []string // sources left untouched because they could not be scanned safely
+	var unreadable unreadableTotals
 	start := time.Now()
 
 	if !dryRun {
@@ -572,7 +581,17 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 		var acked atomic.Int64
 		var sendErrs atomic.Int64
 		recvDone := make(chan error, 1)
-		var mu sync.Mutex
+		// State writes are batched: one transaction per many files instead of
+		// one fsync per file.
+		writer := stateDB.NewWriter(scanner.DefaultBatchOps, scanner.DefaultBatchWindow)
+		defer writer.Close()
+		// gRPC streams do not support concurrent Send: serialise the senders.
+		var sendMu sync.Mutex
+		send := func(m *cafiv1.ClientMessage) error {
+			sendMu.Lock()
+			defer sendMu.Unlock()
+			return stream.Send(m)
+		}
 
 		// Receiver goroutine
 		go func() {
@@ -593,9 +612,7 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 					// The server attributes the ACK to a single source, so we mark
 					// exactly one local state row instead of guessing across sources
 					// (foundations §5).
-					mu.Lock()
-					_ = stateDB.MarkSent(sourceCode, path)
-					mu.Unlock()
+					writer.MarkSent(sourceCode, path)
 				case *cafiv1.ServerMessage_SyncError:
 					if msg.SyncError.GetFatal() {
 						recvDone <- fmt.Errorf("fatal server error: %s", msg.SyncError.GetMessage())
@@ -618,38 +635,29 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 		for _, src := range sources {
 			fmt.Printf("\nScanning source %q (%s)...\n", src.Code, src.Path)
 
-			currentFiles, err := scanner.WalkDirectory(src.Code, src.Path, gitIgnore, verbose)
-			if err != nil {
-				log.Printf("Error walking %s: %v", src.Path, err)
+			// The planner reads the state: make sure our own writes are in.
+			if err := writer.Flush(); err != nil {
+				return err
+			}
+			plan, err := planSource(src, gitIgnore, stateDB, verbose, allowEmpty)
+			var skipped *skipError
+			if errors.As(err, &skipped) {
+				log.Print(skipped)
+				failed = append(failed, src.Code)
 				continue
+			} else if err != nil {
+				return err
 			}
+			totalFiles += plan.files
+			totalCandidates += len(plan.candidates)
+			totalDeleted += len(plan.deleted)
+			unreadable.add(plan)
+			candidates, deleted := plan.candidates, plan.deleted
 
-			totalFiles += len(currentFiles)
-			fmt.Printf("  Found %d files\n", len(currentFiles))
-
-			stateEntries, err := stateDB.GetAll(src.Code)
-			if err != nil {
-				return fmt.Errorf("reading state for %s: %w", src.Code, err)
-			}
-
-			candidates, deleted := scanner.DetectChanges(currentFiles, stateEntries)
-
-			if err := scanner.ProcessCandidates(src.Path, candidates); err != nil {
-				return fmt.Errorf("processing candidates for %s: %w", src.Code, err)
-			}
-
-			totalCandidates += len(candidates)
-			totalDeleted += len(deleted)
-
-			// Persist computed hashes
+			// Persist computed hashes (batched: one transaction per many files)
 			for _, c := range candidates {
 				if c.Type != scanner.CandidatePendingRetry {
-					mu.Lock()
-					if err := stateDB.Upsert(src.Code, c.Path, c.Blake3, c.Mtime, c.Size); err != nil {
-						mu.Unlock()
-						return fmt.Errorf("updating state for %s: %w", c.Path, err)
-					}
-					mu.Unlock()
+					writer.Upsert(src.Code, c.Path, c.Blake3, c.Mtime, c.Size)
 				}
 			}
 
@@ -672,9 +680,12 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 							},
 						},
 					}
-					if sendErr := stream.Send(clientMsg); sendErr != nil {
+					if sendErr := send(clientMsg); sendErr != nil {
 						sendErrs.Add(1)
-						log.Printf("Error sending event for %s: %v", c.Path, sendErr)
+						log.Printf("Error sending event: %v", sendErr)
+						if verbose {
+							log.Printf("  (event was for %s)", c.Path)
+						}
 					} else if verbose {
 						log.Printf("Sent: %v", clientMsg)
 					}
@@ -695,9 +706,12 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 							},
 						},
 					}
-					if sendErr := stream.Send(clientMsg); sendErr != nil {
+					if sendErr := send(clientMsg); sendErr != nil {
 						sendErrs.Add(1)
-						log.Printf("Error sending delete for %s: %v", p, sendErr)
+						log.Printf("Error sending delete event: %v", sendErr)
+						if verbose {
+							log.Printf("  (delete was for %s)", p)
+						}
 					} else if verbose {
 						log.Printf("Sent: %v", clientMsg)
 					}
@@ -708,11 +722,7 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 
 			// Remove state entries for deleted files
 			for _, p := range deleted {
-				mu.Lock()
-				if delErr := stateDB.Delete(src.Code, p); delErr != nil {
-					log.Printf("Warning: failed to delete state for %s: %v", p, delErr)
-				}
-				mu.Unlock()
+				writer.Delete(src.Code, p)
 			}
 		}
 
@@ -745,46 +755,151 @@ func runScan(parallelism int, dryRun, resetState, verbose bool) error {
 
 		conn.Close()
 
+		if err := writer.Flush(); err != nil {
+			return err
+		}
+
 		fmt.Printf("\n=== Scan Summary ===\n")
 		fmt.Printf("Total files:  %d\n", totalFiles)
 		fmt.Printf("Candidates:   %d\n", totalCandidates)
 		fmt.Printf("Deleted:      %d\n", totalDeleted)
 		fmt.Printf("ACKed:        %d / %d\n", acked.Load(), totalCandidates+totalDeleted)
 		fmt.Printf("Send errors:  %d\n", sendErrs.Load())
+		unreadable.print()
 		fmt.Printf("Duration:     %.1fs\n", time.Since(start).Seconds())
+		if len(failed) > 0 {
+			return fmt.Errorf("%d source(s) could not be scanned and were left untouched: %s", len(failed), strings.Join(failed, ", "))
+		}
 	} else {
 		// Dry run mode
 		for _, src := range sources {
 			fmt.Printf("\nScanning source %q (%s)...\n", src.Code, src.Path)
 
-			currentFiles, err := scanner.WalkDirectory(src.Code, src.Path, gitIgnore, verbose)
-			if err != nil {
-				log.Printf("Error walking %s: %v", src.Path, err)
+			plan, err := planSource(src, gitIgnore, stateDB, verbose, allowEmpty)
+			var skipped *skipError
+			if errors.As(err, &skipped) {
+				log.Print(skipped)
+				failed = append(failed, src.Code)
 				continue
+			} else if err != nil {
+				return err
 			}
-
-			fmt.Printf("  Found %d files\n", len(currentFiles))
-
-			stateEntries, err := stateDB.GetAll(src.Code)
-			if err != nil {
-				return fmt.Errorf("reading state for %s: %w", src.Code, err)
-			}
-
-			candidates, deleted := scanner.DetectChanges(currentFiles, stateEntries)
-			if err := scanner.ProcessCandidates(src.Path, candidates); err != nil {
-				return fmt.Errorf("processing candidates for %s: %w", src.Code, err)
-			}
+			unreadable.add(plan)
 
 			fmt.Println("--- DRY RUN ---")
-			for _, c := range candidates {
+			for _, c := range plan.candidates {
 				fmt.Printf("  UPSERT %s:/%s (blake3=%s, mime=%s, size=%d)\n",
 					src.Code, c.Path, c.Blake3, c.MimeType, c.Size)
 			}
-			for _, p := range deleted {
+			for _, p := range plan.deleted {
 				fmt.Printf("  DELETED %s:/%s\n", src.Code, p)
 			}
 		}
-		fmt.Printf("\nDuration: %.1fs\n", time.Since(start).Seconds())
+		fmt.Printf("\n")
+		unreadable.print()
+		fmt.Printf("Duration: %.1fs\n", time.Since(start).Seconds())
+		if len(failed) > 0 {
+			return fmt.Errorf("%d source(s) could not be scanned: %s", len(failed), strings.Join(failed, ", "))
+		}
+	}
+	return nil
+}
+
+// skipError means a source was left untouched on purpose; the scan goes on
+// with the other sources and exits non-zero.
+type skipError struct{ msg string }
+
+func (e *skipError) Error() string { return e.msg }
+
+// sourcePlan is what the scan of one source decided to do.
+type sourcePlan struct {
+	files      int
+	candidates []scanner.Candidate
+	deleted    []string
+	// unreadableDirs are directories (or entries) that could not be listed or
+	// stat'ed; unreadableFiles could not be hashed. Neither is touched.
+	unreadableDirs  []scanner.Unreadable
+	unreadableFiles []scanner.Unreadable
+	// shielded is the number of indexed files below unreadable directories:
+	// kept as they are instead of being reported deleted.
+	shielded int
+}
+
+// planSource walks a source, compares it with the scan state and hashes what
+// changed. Whatever it could not read is neither sent nor deleted: the state
+// of an unreadable sub-directory is left exactly as it was, and an unreadable
+// file keeps its previous state so the next scan tries again. Only aggregates
+// are logged; paths are printed in verbose mode.
+func planSource(src sourceEntry, gitIgnore *ignore.GitIgnore, stateDB *scanner.StateDB, verbose, allowEmpty bool) (*sourcePlan, error) {
+	walk, err := scanner.WalkDirectory(src.Code, src.Path, gitIgnore, verbose)
+	if err != nil {
+		return nil, &skipError{fmt.Sprintf("source %q: %v", src.Code, err)}
+	}
+	fmt.Printf("  Found %d files\n", len(walk.Files))
+
+	stateEntries, err := stateDB.GetAll(src.Code)
+	if err != nil {
+		return nil, fmt.Errorf("reading state for %s: %w", src.Code, err)
+	}
+
+	candidates, deleted := scanner.DetectChanges(walk.Files, stateEntries)
+	deleted, shielded := scanner.FilterDeleted(deleted, walk.Unreadable)
+	if err := guardEmptyScan(src.Code, len(walk.Files), len(deleted), allowEmpty); err != nil {
+		return nil, &skipError{err.Error()}
+	}
+	candidates, failedFiles := scanner.ProcessCandidates(src.Path, candidates)
+
+	if verbose {
+		for _, u := range walk.Unreadable {
+			log.Printf("unreadable %s:/%s: %s", src.Code, u.Path, u.Code)
+		}
+		for _, u := range failedFiles {
+			log.Printf("unreadable file %s:/%s: %s", src.Code, u.Path, u.Code)
+		}
+	}
+	return &sourcePlan{
+		files:           len(walk.Files),
+		candidates:      candidates,
+		deleted:         deleted,
+		unreadableDirs:  walk.Unreadable,
+		unreadableFiles: failedFiles,
+		shielded:        shielded,
+	}, nil
+}
+
+// unreadableTotals aggregates what could not be read across sources.
+type unreadableTotals struct {
+	dirs, files []scanner.Unreadable
+	shielded    int
+}
+
+func (t *unreadableTotals) add(p *sourcePlan) {
+	t.dirs = append(t.dirs, p.unreadableDirs...)
+	t.files = append(t.files, p.unreadableFiles...)
+	t.shielded += p.shielded
+}
+
+// print reports aggregates only (counts per error code, never paths).
+func (t *unreadableTotals) print() {
+	if len(t.dirs) > 0 {
+		fmt.Printf("Unreadable:   %d directories/entries (%s); %d indexed files below them left untouched\n",
+			len(t.dirs), scanner.SummarizeCodes(t.dirs), t.shielded)
+	}
+	if len(t.files) > 0 {
+		fmt.Printf("Unreadable:   %d files (%s); left untouched, retried by the next scan\n",
+			len(t.files), scanner.SummarizeCodes(t.files))
+	}
+}
+
+// guardEmptyScan refuses to treat a source as entirely deleted. A source that
+// walks to zero files while the scan would delete some indexed ones is almost
+// always a volume that is not mounted (or mounted at the wrong path), not a
+// user who deleted everything: acting on it would tell the server that every
+// file is gone and make the next scan rehash them all. (Files below
+// unreadable directories are not counted: they are never deleted.)
+func guardEmptyScan(code string, files, wouldDelete int, allowEmpty bool) error {
+	if files == 0 && wouldDelete > 0 && !allowEmpty {
+		return fmt.Errorf("source %q is empty but %d files are indexed: is its volume mounted at the registered path? refusing to mark them deleted (use --allow-empty to override)", code, wouldDelete)
 	}
 	return nil
 }

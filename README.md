@@ -133,6 +133,26 @@ also be driven explicitly:
 Or via mise: `mise run migrate-up`, `migrate-down`, `migrate-status`,
 `migrate-create -- <name>`.
 
+## Docker images
+
+One `Dockerfile`, two targets, published to GHCR for `linux/amd64` when a `v*`
+tag is pushed (`.github/workflows/release-images.yml`):
+
+| Image | Target | Notes |
+|---|---|---|
+| `ghcr.io/vincentchalnot/cafi-server` | `cafi-server` | Pure-Go binary on Debian slim; `serve` by default. A **base image**: deployments extend it (`FROM cafi-server`) with their extraction toolchain. |
+| `ghcr.io/vincentchalnot/cafi-client` | `cafi-client` | CGO build (go-sqlite3) on Debian slim. State in the `/var/lib/cafi` volume (`CAFI_DB_URL`), optional blocklist at `CAFI_IGNORE_FILE` (default `/etc/cafi/ignore.txt`). Mount the scanned tree read-only at the path the source was registered with. |
+
+```bash
+docker build --target cafi-server -t cafi-server .
+docker build --target cafi-client -t cafi-client .   # or: mise run docker-build
+```
+
+The client state is portable: copy the volume to another machine that sees the
+same files at the same path and the next scan sends nothing; if the path
+changes, run `cafi-client source update-path <code> <new path>`
+(see [docs/testing.md](docs/testing.md#the-client-migration-lock)).
+
 ## TLS
 
 The server speaks plaintext; terminate TLS at a reverse proxy. The client opts
@@ -165,9 +185,10 @@ SQLite database (default `~/.local/share/cafi/cafi.db`). Configure it with
 |--------------------|---------|---------------------------------------------------------------------|
 | `CAFI_DB_URL`      | *(XDG)* | Override the path to the client's SQLite database.                  |
 | `CAFI_SKIP_VERIFY` | `0`     | Set to `1` to skip the connectivity/token check during `connect`.   |
+| `CAFI_IGNORE_FILE`  | *(XDG)* | Override the path of the gitignore-style blocklist.                 |
 
-A gitignore-style blocklist at `~/.config/cafi/ignore.txt` (if present) is
-applied to every scan to exclude paths.
+A gitignore-style blocklist at `~/.config/cafi/ignore.txt` (if present, or the
+file named by `CAFI_IGNORE_FILE`) is applied to every scan to exclude paths.
 
 ## CLI reference
 
@@ -190,6 +211,12 @@ connect <server> [--token T] [--tls]   Configure the server connection
 source  add|remove|list|               Manage local sources and the stored token
         refresh-token|update-path
 scan [--parallelism N] [--dry-run]     Scan all sources and sync to the server
+     [--allow-empty]                   (a source that is missing, or empty while files are
+                                        indexed, is refused so a missing mount is never read
+                                        as "everything deleted")
+                                       (unreadable sub-directories and files are left
+                                        untouched and reported as counts per error code;
+                                        -v prints their paths)
 search                                 (not yet implemented)
 ```
 
@@ -207,11 +234,19 @@ Common tasks are defined in `mise.toml`:
 | `mise run lint`       | `golangci-lint run ./...`                              |
 | `mise run test`       | Unit tests in short mode (no Docker required).         |
 | `mise run test-integration` | All tests, including Docker-backed integration tests. |
-| `mise run docker-build` | Build the server Docker image.                       |
+| `mise run docker-build` | Build the `cafi-server` and `cafi-client` Docker images. |
+| `mise run fixtures -- --out DIR` | Generate the fixture tree and its oracle manifest ([docs/fixtures.md](docs/fixtures.md)). |
+| `mise run fakellm` | Run the fake OpenAI-compatible LLM server. |
+| `mise run verify-client-migration` | Check, with real containers, that the client state can move to another machine. |
 
-`mise run test` skips the container-backed integration test so it stays green on
-a machine without Docker. CI (`.github/workflows/ci.yml`) runs the same
-short-mode suite on every push.
+`mise run test` skips the integration tests so it stays green on a machine without
+Docker. Integration tests use the PostgreSQL named by `DATABASE_URL` when it is
+set (no container is started; each test works in its own schema), otherwise a
+throwaway container. CI (`.github/workflows/ci.yml`) runs the short-mode suite,
+then the full suite against a ParadeDB service (migrations up/down/up included),
+and builds both Docker images on every push. See [docs/testing.md](docs/testing.md)
+(fixtures, fake LLM server, the client migration contract) and
+[docs/decisions.md](docs/decisions.md); agents: [AGENTS.md](AGENTS.md).
 
 ## License
 
