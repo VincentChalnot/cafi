@@ -175,10 +175,11 @@ C1/C2, the integration is: register each route in `Server.routes()` behind
 `Capabilities`; describe the four endpoints in the OpenAPI document (the
 route/OpenAPI test will ask for it).
 
-**UI.** A read-only view (summary by kind with reclaimable space; the cluster
-list; a cluster page with the members side by side, the likely original marked,
-the score components, and paths) is to be added in `web/`, which lives on
-C2's branch. Nothing in the API is shaped for it beyond what the domain says.
+**UI.** A read-only view in `web/` (C12, D129): summary by kind with reclaimable space;
+the cluster list, filtered by kind and source and sorted by recoverable space or by
+members; a cluster page with the members side by side, the likely original marked, the
+score components, and paths. Nothing in the API is shaped for it beyond what the domain
+says. No thumbnails: the API serves no image content (D129).
 
 ## 7. CLI
 

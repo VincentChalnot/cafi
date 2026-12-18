@@ -285,6 +285,13 @@ cancellation.
 - `web/`: vitest on the marker (colour by kind, shade by confidence, human is
   certain, flags), the filters, the routes and the export file name;
   `svelte-check` and the build.
+- The duplicates view (C12): vitest on its pure helpers (`duplicates.test.ts`: the score
+  weights of spec 08 §5, the breakdown, EXIF count, resolution and path labels, the
+  documented kinds and orders). It was also driven in a headless Chromium against the real
+  images with the fixtures: `scan`, `duplicates phash --root`, `duplicates build`, then the
+  list (9 exact, 4 near, 0 visual), the kind tabs, the sort, a near cluster of 4 images, an
+  exact cluster, back to the same page, an unknown cluster (the server's 404 message) and
+  the empty states. Not part of CI: the component has no browser test.
 
 ## Incremental rescan (C9)
 

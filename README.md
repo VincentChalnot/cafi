@@ -41,6 +41,9 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
 - **Review UI**: tree coloured by kind and confidence, review lists (unclassified,
   low confidence, score vs model), validate/correct/prioritise, theme taxonomy,
   Markdown export, progress dashboard ([docs/api.md](docs/api.md#classification-review-and-themes-c8)).
+- **Duplicates view** (read-only): clusters by kind (exact, near, visual) with filters,
+  sorted by recoverable space, and a cluster page with its members side by side, the
+  likely original and the score breakdown ([docs/specs/08-duplicates.md](docs/specs/08-duplicates.md)).
 - **HTTP API and web UI** — folder tree with statistics, search, project list
   ([docs/api.md](docs/api.md), [`web/`](web/README.md)).
 - **Content extraction** on the server with sandboxed, declarative processors

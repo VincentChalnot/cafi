@@ -1510,7 +1510,7 @@ to land in the stack, and numbered after the rest.)
 token), rate limit and error logging apply, the handlers and the user scoping are
 the package's, the capability `duplicates` is advertised, and `api/openapi.yaml`
 describes the four routes (the conformance test checks the responses against it).
-The web UI for duplicates is still not built.
+The web UI for duplicates is D129.
 
 ### D119. Migration `00030`
 
@@ -1646,3 +1646,30 @@ configuration: where a mount lives is a fact of one machine and one session.
   client cannot have finished): the scan returns the interruption, no deletion was sent,
   every event sent has its state row, marked sent if acknowledged, the deleted files keep
   their rows, and the next scan sends exactly the rest.
+
+### D129. The duplicates view: read-only, no thumbnails
+
+- **Context.** The plan (C5) asks for a read-only duplicates UI ("consultation seulement"); D65 and
+  spec 08 §6 deferred it until the stack was linear.
+- **Choices.**
+  - A `Duplicates` view in `web/` (nav entry when the `duplicates` capability is advertised), built
+    on the four existing routes through the generated client, with **no API change**. List: tabs per
+    kind with clusters and recoverable size from `GET /duplicates`; filters = kind, source; sort =
+    recoverable space (default) or members, as the API documents (server-side, so it holds for any
+    number of clusters); 50 per page; "Open" keeps the filters, so "← All clusters" returns to the
+    same page. The state is in the URL hash like the other views.
+  - Cluster page: members side by side, likely original first with its badge (a guess, said so in
+    the tooltip), size, resolution, **EXIF field count** (`details.exif_fields`, recorded for near and
+    visual clusters; "–" for exact ones), every path linked to its folder in the tree, and for near and
+    visual members the score with its four components and their weights (50/20/20/10, spec 08 §5;
+    a test pins the weights to the spec). An exact cluster has one member per path and no score.
+  - **No thumbnails.** The API serves no image content: no blob, preview or thumbnail route exists
+    (`api/openapi.yaml`), and serving originals to a browser is not a decision to take inside a
+    read-only view (access control per blob, size, formats, Immich previews that are the server's
+    to proxy, not the page's). The view says so rather than guessing at URLs. A later milestone that adds
+    a safe preview route can add the `<img>`; nothing else in the view depends on it.
+  - No action: nothing moves, deletes or marks a cluster (spec 08 §8).
+- **Verified.** `svelte-check`, vitest (helpers), build; and a headless Chromium on the built bundle
+  against the real server image with the fixtures after `duplicates phash` and `duplicates build`
+  (9 exact, 4 near clusters): list, tabs, sort, a 4-image near cluster, an exact cluster, back link,
+  404 for an unknown cluster, empty visual tab, no console error from the view.

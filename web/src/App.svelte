@@ -7,6 +7,7 @@
   import Review from './lib/Review.svelte';
   import Taxonomy from './lib/Taxonomy.svelte';
   import Dashboard from './lib/Dashboard.svelte';
+  import Duplicates from './lib/Duplicates.svelte';
 
   onMount(() => app.init());
 
@@ -14,6 +15,7 @@
   const path = $derived(app.route.params.get('path') ?? '');
   const projectsEnabled = $derived(app.has('projects'));
   const classification = $derived(app.has('classification'));
+  const duplicates = $derived(app.has('duplicates'));
 </script>
 
 {#if !app.ready}
@@ -32,6 +34,9 @@
         <a href="#/review" class:active={app.route.view === 'review'}>Review</a>
         <a href="#/taxonomy" class:active={app.route.view === 'taxonomy'}>Themes</a>
         <a href="#/dashboard" class:active={app.route.view === 'dashboard'}>Progress</a>
+      {/if}
+      {#if duplicates}
+        <a href="#/duplicates" class:active={app.route.view === 'duplicates'}>Duplicates</a>
       {/if}
     </nav>
     {#if app.route.view === 'tree'}
@@ -58,6 +63,8 @@
       <Taxonomy />
     {:else if app.route.view === 'dashboard' && classification}
       <Dashboard />
+    {:else if app.route.view === 'duplicates' && duplicates}
+      <Duplicates />
     {:else}
       <Tree {source} {path} />
     {/if}

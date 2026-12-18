@@ -31,6 +31,18 @@ end is accepted. For a different origin, set `HTTP_CORS_ORIGINS` on the server.
 Sign in with a token from `cafi-server webtoken create <user>`; it is kept in
 `localStorage` and a 401 from the server clears it.
 
+## Duplicates
+
+**Duplicates** (shown when the server advertises the `duplicates` capability) is
+read-only. The list shows the clusters of the last build, filtered by kind
+(exact, near, visual) and source, sorted by recoverable space (or by number of
+members), with the counts and reclaimable size of each kind on the tabs. A cluster
+opens as its members side by side: size, resolution, EXIF field count, every path
+(linked to its folder in the tree), the *likely original* badge and, for near and
+visual clusters, the score broken down into resolution, size, EXIF and age with their
+weights. There is no preview: the API serves no image content. The state is in the
+URL (`#/duplicates?kind=near&order=members&cluster=10`). Nothing acts on a cluster.
+
 ## Review screens
 
 Besides the tree and the project list (spec 03): **Review** (lists by filter:
