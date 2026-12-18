@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -56,22 +58,42 @@ type ContentPolicy struct {
 	SkipPrefixes []string
 }
 
+// foldersFresh is the condition on sources s: the folders are up to date with the
+// index, so whether a file is inside a project is known.
+const foldersFresh = `(s.folders_built_at IS NOT NULL AND s.index_generation = s.folders_generation)`
+
+// sourceCond is the part of a claim's condition that depends on the source alone,
+// for the sources that can be claimed from right now. A claim looks at no queue row
+// when no source satisfies it (typically: the folders of the only source are being
+// rebuilt), instead of finding every row's paths unusable one after the other.
+func (p ContentPolicy) sourceCond(base string) string {
+	if p.SkipProjects {
+		return base + " AND " + foldersFresh
+	}
+	return base
+}
+
 // pathCond is the SQL condition for "this live path of the blob may be indexed",
 // on file_paths fp and sources s. With fresh, a claim also requires the folders
 // of the source to be up to date: whether a file is inside a project is only
 // known once they are, and a blob must not be pulled in the meantime.
 func (p ContentPolicy) pathCond(a *sqlArgs, fresh bool) string {
-	conds := []string{"fp.deleted_at IS NULL"}
+	return p.pathCondAs(a, fresh, "fp", "s")
+}
+
+// pathCondAs is pathCond for a path and a source known under other aliases.
+func (p ContentPolicy) pathCondAs(a *sqlArgs, fresh bool, fp, s string) string {
+	conds := []string{fp + ".deleted_at IS NULL"}
 	if p.SkipProjects && fresh {
-		conds = append(conds, `(s.folders_built_at IS NOT NULL AND s.index_generation = s.folders_generation)`)
+		conds = append(conds, strings.ReplaceAll(foldersFresh, "s.", s+"."))
 	}
 	if p.SkipProjects {
-		conds = append(conds, `NOT EXISTS (SELECT 1 FROM folders f WHERE f.source_id = fp.source_id AND f.path = fp.folder AND (f.project_role IS NOT NULL OR f.dependency_dir IS NOT NULL))`)
+		conds = append(conds, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM folders f WHERE f.source_id = %[1]s.source_id AND f.path = %[1]s.folder AND (f.project_role IS NOT NULL OR f.dependency_dir IS NOT NULL))`, fp))
 	}
 	if len(p.SkipPrefixes) > 0 {
 		conds = append(conds, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM unnest(%s::text[], %s::text[]) AS sk(code, pfx)
-			WHERE (sk.code = '' OR sk.code = s.code) AND (fp.folder = sk.pfx OR left(fp.folder, length(sk.pfx) + 1) = sk.pfx || '/'))`,
-			a.add(p.SkipSources), a.add(p.SkipPrefixes)))
+			WHERE (sk.code = '' OR sk.code = %s.code) AND (%[4]s.folder = sk.pfx OR left(%[4]s.folder, length(sk.pfx) + 1) = sk.pfx || '/'))`,
+			a.add(p.SkipSources), a.add(p.SkipPrefixes), s, fp))
 	}
 	return strings.Join(conds, " AND ")
 }
@@ -116,22 +138,43 @@ func scanClaim(row pgx.Row) (*Claim, error) {
 	return &c, nil
 }
 
+// Routes of a queue row (migration 00090): a hint of where a claim finds its
+// paths, kept by PolicySweep and by the triggers that see a path change. Every
+// claim still checks the exact eligibility of the paths it reaches.
+const (
+	RouteRemote       = -1 // indexable only through a source the server pulls from
+	RouteUnclassified = 0  // not looked at yet, or a path changed since
+	RouteLocal        = 1  // has an indexable path on a local source
+	RouteNone         = 9  // nothing indexable: the row is skipped
+)
+
+// reach says which sources a claim may go through right now.
+type reach struct {
+	cond string
+	args []any
+}
+
 // claim leases the best queue row satisfying qCond, reached through a live
-// path satisfying pathCond. Order: priority, then smaller first, then oldest.
-func (d *DB) claim(ctx context.Context, a *sqlArgs, qCond, pathCond, newStatus, instance string) (*Claim, error) {
+// path satisfying pathCond. Order: priority, then smaller first, then oldest:
+// the order of the partial index the qCond selects (index_queue_claim_*_idx), so
+// the scan stops at the first row that can be claimed.
+func (d *DB) claim(ctx context.Context, a *sqlArgs, qCond, pathCond, newStatus, instance string, via reach) (*Claim, error) {
+	var usable bool
+	if err := d.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM sources s WHERE "+via.cond+")", via.args...).Scan(&usable); err != nil || !usable {
+		return nil, err
+	}
 	status, inst := a.add(newStatus), a.add(instance)
 	sql := fmt.Sprintf(`
 		WITH c AS (
 		  SELECT q.blob_id, q.claim_id AS stage_id, p.source_id, p.code, p.strategy, p.spath, p.folder, p.filename, p.mtime
 		    FROM index_queue q
-		    JOIN blobs b ON b.id = q.blob_id
 		    JOIN LATERAL (
 		      SELECT fp.source_id, s.code, s.strategy, s.path AS spath, fp.folder, fp.filename, fp.mtime
 		        FROM file_paths fp JOIN sources s ON s.id = fp.source_id
 		       WHERE fp.blob_id = q.blob_id AND %s
 		       ORDER BY fp.id LIMIT 1) p ON true
 		   WHERE %s
-		   ORDER BY q.priority, b.size, q.created_at
+		   ORDER BY q.priority, q.size, q.created_at, q.blob_id
 		     FOR UPDATE OF q SKIP LOCKED
 		   LIMIT 1)
 		UPDATE index_queue q SET status = %s, locked_by = %s, claim_id = %s, locked_at = now(), updated_at = now()
@@ -145,7 +188,8 @@ func (d *DB) claim(ctx context.Context, a *sqlArgs, qCond, pathCond, newStatus, 
 func (d *DB) ClaimLocal(ctx context.Context, instance string, pol ContentPolicy) (*Claim, error) {
 	var a sqlArgs
 	pathCond := "s.strategy = 1 AND s.path IS NOT NULL AND " + pol.pathCond(&a, true)
-	return d.claim(ctx, &a, "q.status = 'pending' AND q.available_after <= now()", pathCond, QueueProcessing, instance)
+	via := reach{cond: pol.sourceCond("s.strategy = 1 AND s.path IS NOT NULL")}
+	return d.claim(ctx, &a, "q.status = 'pending' AND q.route >= 0 AND q.available_after <= now()", pathCond, QueueProcessing, instance, via)
 }
 
 // ClaimPull leases a blob to pull from one of the given remote sources, for a
@@ -155,10 +199,14 @@ func (d *DB) ClaimPull(ctx context.Context, instance string, sourceIDs []int, po
 	var a sqlArgs
 	ids := a.add(sourceIDs)
 	pathCond := "s.strategy = 2 AND fp.source_id = ANY(" + ids + ") AND " + pol.pathCond(&a, true)
-	qCond := fmt.Sprintf(`q.status IN ('pending', 'awaiting_source') AND q.available_after <= now() AND b.size <= %s
-		AND NOT EXISTS (SELECT 1 FROM file_paths fp JOIN sources s ON s.id = fp.source_id
-		                 WHERE fp.blob_id = q.blob_id AND s.strategy = 1 AND s.path IS NOT NULL AND %s)`, a.add(maxSize), pol.pathCond(&a, true))
-	return d.claim(ctx, &a, qCond, pathCond, QueueStaging, instance)
+	// The local copy is looked for through the row's paths, after the queue order has picked the row: the
+	// condition is part of the path lookup, so that no plan evaluates it for the whole queue first.
+	pathCond += fmt.Sprintf(` AND NOT EXISTS (SELECT 1 FROM file_paths lp JOIN sources ls ON ls.id = lp.source_id
+		                 WHERE lp.blob_id = q.blob_id AND ls.strategy = 1 AND ls.path IS NOT NULL AND %s)`,
+		pol.pathCondAs(&a, true, "lp", "ls"))
+	qCond := fmt.Sprintf(`q.status IN ('pending', 'awaiting_source') AND q.route <= 0 AND q.available_after <= now() AND q.size <= %s`, a.add(maxSize))
+	via := reach{cond: pol.sourceCond("s.strategy = 2 AND s.id = ANY($1)"), args: []any{sourceIDs}}
+	return d.claim(ctx, &a, qCond, pathCond, QueueStaging, instance, via)
 }
 
 // ClaimStaged leases a blob whose bytes are staged, for the processors.
@@ -288,31 +336,112 @@ func (d *DB) ResetInFlight(ctx context.Context, maxAttempts int) (int64, error) 
 	return tag.RowsAffected(), err
 }
 
-// PolicySweep applies the content policy to the queue: pending and awaiting
-// rows with no indexable path are skipped (no_path when every path is deleted,
-// policy when what remains is in a project or a skipped subtree), and skipped
-// rows that regained an indexable path are pending again. Folder detection and
-// scans change the answer over time, so this runs periodically.
+// sweepChunk is how many queue rows one statement of the sweep classifies.
+const sweepChunk = 20000
+
+// inSweepScope is the queue rows the content policy decides about: waiting ones,
+// and those skipped by the policy itself (not for lack of a processor).
+const inSweepScope = `(q.status IN ('pending', 'awaiting_source') OR (q.status = 'skipped' AND q.reason IN ('policy', 'no_path')))`
+
+// fingerprint identifies the policy in the state PolicySweep records.
+func (p ContentPolicy) fingerprint() string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%t\x00%q\x00%q", p.SkipProjects, p.SkipSources, p.SkipPrefixes)
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// PolicySweep applies the content policy to the queue and records where each row
+// is reached (index_queue.route): pending and awaiting rows with no indexable path
+// are skipped (no_path when every path is deleted, policy when what remains is in
+// a project or a skipped subtree), skipped rows that regained an indexable path are
+// pending again, and the others learn whether a local source or only a remote one
+// reaches them, which is what the claims read instead of looking at every row.
+//
+// Only the rows whose paths or folders changed since they were classified are looked
+// at (the triggers of migration 00090 reset them: a path that appears, moves or goes,
+// a folder that becomes or stops being a project or a dependency directory), unless the
+// policy or the configuration of a source (strategy, path, retirement) changed:
+// then every row is classified again.
 func (d *DB) PolicySweep(ctx context.Context, pol ContentPolicy) (skipped, revived int64, err error) {
-	var a sqlArgs
-	cond := pol.pathCond(&a, false)
-	tag, err := d.Pool.Exec(ctx, fmt.Sprintf(`
-		UPDATE index_queue q SET status = 'skipped', updated_at = now(),
-		       reason = CASE WHEN EXISTS (SELECT 1 FROM file_paths x WHERE x.blob_id = q.blob_id AND x.deleted_at IS NULL)
-		                     THEN 'policy' ELSE 'no_path' END
-		 WHERE q.status IN ('pending', 'awaiting_source')
-		   AND NOT EXISTS (SELECT 1 FROM file_paths fp JOIN sources s ON s.id = fp.source_id WHERE fp.blob_id = q.blob_id AND %s)`, cond), a.vals...)
-	if err != nil {
+	var stamp, stored string
+	if err := d.Pool.QueryRow(ctx, `
+		SELECT md5($1::text || coalesce((SELECT string_agg(id::text || ':' || strategy::text || ':' || coalesce(path, '') || ':' ||
+		                                         (retired_at IS NOT NULL)::text, ',' ORDER BY id) FROM sources), ''))`,
+		pol.fingerprint()).Scan(&stamp); err != nil {
 		return 0, 0, err
 	}
-	skipped = tag.RowsAffected()
-	var b sqlArgs
-	cond = pol.pathCond(&b, false)
-	tag, err = d.Pool.Exec(ctx, fmt.Sprintf(`
-		UPDATE index_queue q SET status = 'pending', reason = NULL, available_after = now(), updated_at = now()
-		 WHERE q.status = 'skipped' AND q.reason IN ('policy', 'no_path')
-		   AND EXISTS (SELECT 1 FROM file_paths fp JOIN sources s ON s.id = fp.source_id WHERE fp.blob_id = q.blob_id AND %s)`, cond), b.vals...)
-	return skipped, tag.RowsAffected(), err
+	if err := d.Pool.QueryRow(ctx, `SELECT stamp FROM queue_policy_state`).Scan(&stored); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, 0, err
+	}
+	full := stored != stamp
+	for after := 0; ; {
+		n, last, s, r, err := d.classify(ctx, pol, after, full)
+		if err != nil {
+			return skipped, revived, err
+		}
+		skipped, revived = skipped+s, revived+r
+		if n < sweepChunk {
+			break
+		}
+		after = last
+	}
+	if full {
+		_, err = d.Pool.Exec(ctx, `INSERT INTO queue_policy_state (stamp) VALUES ($1) ON CONFLICT (id) DO UPDATE SET stamp = EXCLUDED.stamp`, stamp)
+	}
+	return skipped, revived, err
+}
+
+// classify decides the rows of the scope with blob id above after, at most
+// sweepChunk of them (all, or the ones not classified), and returns how many it
+// looked at, the last blob id, and how many it skipped and revived. A row whose
+// paths changed while the chunk was read keeps its invalidation: route_seq tells.
+func (d *DB) classify(ctx context.Context, pol ContentPolicy, after int, all bool) (n, last int, skipped, revived int64, err error) {
+	var a sqlArgs
+	afterArg, limit := a.add(after), a.add(sweepChunk)
+	scope := inSweepScope
+	if !all {
+		scope = "q.route = 0 AND " + inSweepScope
+	}
+	rows, err := d.Pool.Query(ctx, fmt.Sprintf(`
+		WITH cand AS (
+		  SELECT q.blob_id, q.status AS old_status, q.route_seq
+		    FROM index_queue q WHERE q.blob_id > %s AND %s ORDER BY q.blob_id LIMIT %s),
+		cls AS (
+		  SELECT c.blob_id, c.old_status, c.route_seq, l.live,
+		         CASE WHEN e.eligible = 0 THEN 9 WHEN e.has_local THEN 1 ELSE -1 END AS new_route,
+		         CASE WHEN e.eligible = 0 THEN 'skipped' WHEN c.old_status = 'skipped' THEN 'pending' ELSE c.old_status END AS new_status
+		    FROM cand c
+		    CROSS JOIN LATERAL (
+		      SELECT count(*) AS eligible, coalesce(bool_or(s.strategy = 1 AND s.path IS NOT NULL), false) AS has_local
+		        FROM file_paths fp JOIN sources s ON s.id = fp.source_id
+		       WHERE fp.blob_id = c.blob_id AND %s) e
+		    CROSS JOIN LATERAL (
+		      SELECT EXISTS (SELECT 1 FROM file_paths x WHERE x.blob_id = c.blob_id AND x.deleted_at IS NULL) AS live) l),
+		changed AS (
+		  UPDATE index_queue q SET route = cls.new_route, status = cls.new_status,
+		         reason = CASE WHEN cls.new_status = cls.old_status THEN q.reason
+		                       WHEN cls.new_status = 'skipped' THEN CASE WHEN cls.live THEN 'policy' ELSE 'no_path' END END,
+		         available_after = CASE WHEN cls.old_status = 'skipped' AND cls.new_status = 'pending' THEN now() ELSE q.available_after END,
+		         updated_at = CASE WHEN cls.new_status <> cls.old_status THEN now() ELSE q.updated_at END
+		   FROM cls
+		  WHERE q.blob_id = cls.blob_id AND q.route_seq = cls.route_seq AND q.status = cls.old_status
+		    AND (q.route <> cls.new_route OR q.status <> cls.new_status)
+		  RETURNING cls.old_status, cls.new_status)
+		SELECT (SELECT count(*) FROM cand), (SELECT coalesce(max(blob_id), 0) FROM cand),
+		       count(*) FILTER (WHERE old_status <> 'skipped' AND new_status = 'skipped'),
+		       count(*) FILTER (WHERE old_status = 'skipped' AND new_status = 'pending')
+		  FROM changed`, afterArg, scope, limit, pol.pathCond(&a, false)), a.vals...)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		err = rows.Scan(&n, &last, &skipped, &revived)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	return n, last, skipped, revived, err
 }
 
 // EnqueueBlob adds a blob to the queue. An existing row is left alone: the

@@ -463,6 +463,15 @@ RETURNING blob_id;
 ```
 
 `SKIP LOCKED` gives a correct multi-worker queue without an external broker.
+
+The statement above is the idea; the real claims (`internal/db/index.go`) add the
+blob's path, the content policy and the freshness of the folders, and are written so
+that the cost of a claim does not grow with the length of the queue (D250, D251):
+the row's size is copied into the queue (`index_queue.size`) so the order `priority,
+size, created_at` is an index order, `index_queue.route` tells whether a local claim
+or a pull is the one that reaches the row, and rows the policy keeps out are skipped
+by the sweep instead of being looked at by every claim. `cafi-claimbench`
+(`docs/testing.md`) measures it on a synthetic queue the size of a real instance.
 Stale locks (`locked_at` older than a timeout) are reclaimed on a sweep, which
 also covers server crashes mid-processing.
 

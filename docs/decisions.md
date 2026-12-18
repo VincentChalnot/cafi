@@ -2421,3 +2421,34 @@ record the design of the three specs; nothing is implemented by them.
   schema (table, column, kind) but not the deleted data.
 - **Consequences.** The review items on Paperless confirmation and send races (P1-07, P1-13) no longer apply. Spec 09 §2.6 and T7 and spec 10 §D and V5 are
   marked removed and keep their numbers.
+
+### D250. A claim reads the queue in index order and looks only at rows it can take
+
+- **Context.** On an instance with 735k blobs and ~221k rows waiting, a claim took seconds and the database sat at 200 % CPU. `ORDER BY priority, size, created_at` had
+  to be applied to the whole waiting queue after each row's path lookup and policy check (folder flags, skipped prefixes, local copy), so every claim paid for
+  every waiting row, whether or not it could ever be claimed: the files of project or dependency folders, the blobs held only by a remote source when a local
+  claim looked, everything when the folders of the source were being rebuilt.
+- **Decision.** (1) The blob's size is copied into `index_queue.size` (a blob's size never changes; a trigger fills it on insert and follows the blob), so the claim
+  order is the order of three partial indexes (`index_queue_claim_local_idx`, `index_queue_claim_pull_idx`, `index_queue_staged_idx`) and the scan stops at the
+  first row that can be taken. (2) `index_queue.route` records where a row is reached (remote only, local, nothing, or not looked at yet): `ClaimLocal` reads the
+  rows that are local or unclassified, `ClaimPull` the rows that are remote or unclassified. The exact eligibility (live path, policy, local copy, fresh folders)
+  is still checked by every claim on the rows it reaches: the hint only decides which rows it has to look at, and a wrong hint costs time, never a wrong claim.
+  (3) A claim first asks whether any source can be claimed from now (`strategy`, `ids`, fresh folders) and looks at no row if none can. (4) The local-copy test of a
+  pull is part of the path lookup of the row, not a condition on the whole queue.
+- **Ordering and eligibility** are unchanged: priority, smaller first, oldest first (then blob id), the same paths and the same freshness rule (D40). One consequence of the hint: a blob
+  with an indexable copy on a local source is left to the local claim, even while the folders of that local source are being rebuilt (before, the pull took its remote copy in the meantime).
+- **Alternatives rejected.** Claiming in batches (the lease, `claim_id` and retry semantics are per row and the first row is already cheap once the scan stops);
+  a materialized view of eligible rows (stale by construction); dropping the freshness gate.
+- **Upgrade.** Migration 00090 backfills `size` and adds the indexes, then the first sweep classifies the whole queue (chunked). Down drops all of it.
+
+### D251. The policy sweep classifies what changed, and everything when the policy or a source changed
+
+- **Decision.** `PolicySweep` classifies the rows whose hint is stale (`route = 0`). The triggers of migration 00090 reset a row when a path of its blob appears, moves or
+  disappears, when a folder holding one of its paths becomes or stops being a project or a dependency directory (the folder rebuild writes the flags; nothing else
+  changes what the policy says of a path), and when a finished row comes back to the queue. It classifies every waiting row (and every row skipped by policy, which may be
+  revived) only when the policy or the configuration of a source changed: `queue_policy_state` keeps a stamp of the policy and of each source's `strategy`, `path` and
+  retirement (the upgrade has none: the first sweep classifies the whole queue, in chunks). A row with no indexable path is skipped (`no_path` / `policy`), one that
+  regained one is pending again, as before. `route_seq` counts invalidations, so a chunk that read the paths before a change never overwrites the reset the change made.
+- **Why.** The sweep ran every 30 s over the whole queue; it now costs as much as what changed. Folder detection decides what is inside a project and runs after every scan:
+  a rebuild that changes no flag changes nothing in the queue.
+- **Cost.** One indexed update of the queue row for each path inserted, moved or deleted, and for each folder whose flag changes (a rescan that changes nothing writes nothing).

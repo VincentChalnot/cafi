@@ -99,6 +99,7 @@ download is a live relay. Plus:
 ```
 cmd/cafi-server   gRPC server and admin CLI        cmd/cafi-client   scan client CLI
 cmd/cafi-fixtures fixture generator                cmd/cafi-fakellm  fake OpenAI-compatible server
+cmd/cafi-claimbench claim benchmark on a synthetic queue (test DB only, docs/testing.md)
 internal/db       pgx pool, queries, goose migrations
 internal/server   Sync/Ping handlers               internal/auth     machine tokens, interceptor
 internal/scanner  walk, change detection, BLAKE3, MIME, SQLite state
