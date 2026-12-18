@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/download"
 	"github.com/VincentChalnot/cafi/internal/folders"
 	"github.com/VincentChalnot/cafi/internal/indexer"
 	"github.com/VincentChalnot/cafi/internal/markers"
@@ -185,6 +187,12 @@ func serveCmd() *cobra.Command {
 			)
 			grpcIndexer := server.NewIndexerServer(database, verbose)
 			grpcIndexer.Folders = folderWorker
+			// Clients attached between scans serve downloads of originals; nothing
+			// depends on content indexation. The HTTP layer reaches originals
+			// through internal/download.Service only, with a target resolved
+			// under the caller's authorization.
+			downloads := download.NewRelay(download.Options{TempDir: cfg.DownloadDir, MaxBytes: cfg.DownloadMaxBytes})
+			grpcIndexer.Relay = downloads
 
 			// Content indexation: queue, workers, staging (CAFI_PROCESSORS_FILE).
 			var pv indexer.PreviewMaker
@@ -211,10 +219,29 @@ func serveCmd() *cobra.Command {
 				log.Fatalf("Failed to listen: %v", err)
 			}
 
-			// Graceful shutdown
+			// Graceful shutdown. stopWorkers is shared with the failure path below:
+			// whoever gets there first cancels and joins, once.
+			var stopOnce sync.Once
+			stopWorkers := func() {
+				stopOnce.Do(func() {
+					cancel()
+					if content != nil {
+						content.Wait()
+						_ = content.Close()
+					}
+					if embedder != nil {
+						embedder.Wait()
+					}
+					if classifier != nil {
+						classifier.Wait()
+					}
+				})
+			}
 			sigCh := make(chan os.Signal, 1)
 			signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+			shutdownDone := make(chan struct{})
 			go func() {
+				defer close(shutdownDone)
 				sig := <-sigCh
 				log.Printf("Received signal %v, shutting down gracefully...", sig)
 				shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
@@ -228,17 +255,7 @@ func serveCmd() *cobra.Command {
 				case <-shutdownCtx.Done():
 					grpcServer.Stop()
 				}
-				cancel()
-				if content != nil {
-					content.Wait()
-					_ = content.Close()
-				}
-				if embedder != nil {
-					embedder.Wait()
-				}
-				if classifier != nil {
-					classifier.Wait()
-				}
+				stopWorkers()
 			}()
 
 			go func() {
@@ -249,7 +266,7 @@ func serveCmd() *cobra.Command {
 			}()
 
 			log.Printf("gRPC server listening on %s", cfg.GRPCAddr)
-			if err := grpcServer.Serve(lis); err != nil {
+			if err := serveAndJoin(func() error { return grpcServer.Serve(lis) }, shutdownDone, stopWorkers); err != nil {
 				fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
 				os.Exit(1)
 			}

@@ -75,7 +75,19 @@ func HumanChange(oldCount, newCount, oldSize, newSize int64, oldNames, newNames 
 // model is still not asked again for an input it has answered), and flags the
 // human decisions whose folder changed by at least humanChange (0 to 1). A source
 // that was never classified is left alone.
-func (d *DB) Rescan(ctx context.Context, sourceID int, humanChange float64) (*RescanReport, error) {
+//
+// It runs in a repeatable-read transaction taken before it waits for the
+// source's lock, so a rebuild that finished meanwhile can make it fail to
+// serialize: it then starts again.
+func (d *DB) Rescan(ctx context.Context, sourceID int, humanChange float64) (rep *RescanReport, err error) {
+	err = RetryTransient(ctx, func() error {
+		rep, err = d.rescan(ctx, sourceID, humanChange)
+		return err
+	})
+	return rep, err
+}
+
+func (d *DB) rescan(ctx context.Context, sourceID int, humanChange float64) (*RescanReport, error) {
 	rep := &RescanReport{}
 	var any bool
 	if err := d.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM decisions WHERE source_id = $1)`, sourceID).Scan(&any); err != nil {

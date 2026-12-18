@@ -236,7 +236,10 @@ func TestDetectChanges_PendingRetry(t *testing.T) {
 	}
 }
 
-func TestDetectChanges_PendingRetryNilBlake3(t *testing.T) {
+// A state row without a digest is a deletion awaiting its ACK. A file that
+// exists again with the same size and mtime is a fresh upsert to hash, not a
+// retry of something already computed.
+func TestDetectChanges_NilBlake3IsAFreshUpsert(t *testing.T) {
 	current := map[string]FileStat{
 		"a.txt": {Path: "a.txt", Mtime: 100, Size: 50},
 	}
@@ -249,8 +252,8 @@ func TestDetectChanges_PendingRetryNilBlake3(t *testing.T) {
 	if len(candidates) != 1 {
 		t.Fatalf("expected 1 candidate, got %d", len(candidates))
 	}
-	if candidates[0].Type != CandidatePendingRetry {
-		t.Errorf("expected CandidatePendingRetry, got %d", candidates[0].Type)
+	if candidates[0].Type != CandidateModified {
+		t.Errorf("expected CandidateModified, got %d", candidates[0].Type)
 	}
 	if candidates[0].Blake3 != "" {
 		t.Errorf("expected empty blake3 for nil entry, got %q", candidates[0].Blake3)

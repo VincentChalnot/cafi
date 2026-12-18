@@ -117,6 +117,8 @@ func (p *Puller) Drain(ctx context.Context, st Stream, sess Session) error {
 	// Often enough to notice a stall within about 1.5 times the timeout, at most every half second.
 	tick := time.NewTicker(max(10*time.Millisecond, min(500*time.Millisecond, time.Duration(cfg.StallTimeout)/2)))
 	defer tick.Stop()
+	beat := time.NewTicker(HeartbeatInterval)
+	defer beat.Stop()
 	cancelling := time.Time{}
 	for {
 		if time.Now().After(deadline) && cancelling.IsZero() {
@@ -145,6 +147,12 @@ func (p *Puller) Drain(ctx context.Context, st Stream, sess Session) error {
 			if len(recv) == 0 {
 				d.stalled(time.Duration(cfg.StallTimeout))
 			}
+		case <-beat.C:
+			// Waiting for staging space, a slow claim or a slow client is not
+			// the silence of a dead server.
+			if err := d.st.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Heartbeat{Heartbeat: &cafiv1.Heartbeat{}}}); err != nil {
+				return err
+			}
 		case r := <-recv:
 			if r.err != nil {
 				if errors.Is(r.err, io.EOF) && len(d.active) == 0 {
@@ -158,6 +166,10 @@ func (p *Puller) Drain(ctx context.Context, st Stream, sess Session) error {
 		}
 	}
 }
+
+// HeartbeatInterval is how often the server tells a client it is alive while
+// it has nothing else to send. It must stay well under the client's patience.
+var HeartbeatInterval = 5 * time.Second
 
 func (d *drain) stop() error {
 	return d.st.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Stop{Stop: &cafiv1.Stop{}}})
@@ -315,7 +327,7 @@ func (d *drain) fail(ctx context.Context, tr *transfer, cancelClient bool, cause
 // record notes a failed acquisition and schedules the retry.
 func (d *drain) record(ctx context.Context, c *db.Claim, step int, cause error, delay time.Duration) error {
 	s, bg := d.p.s, context.WithoutCancel(ctx)
-	s.log.Warn("pull failed", "blob", c.BlobID, "path", path.Join(c.SourceCode+":"+c.Folder, c.Filename), "error", cause)
+	s.log.Warn("pull failed", "blob", c.BlobID, "source", c.SourceCode, "error", cause)
 	_ = s.opts.DB.RecordError(bg, c, "", step, cause.Error())
 	_, err := s.opts.DB.Retry(bg, c, delay, s.opts.MaxAttempts, cause.Error())
 	return err

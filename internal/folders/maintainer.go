@@ -32,7 +32,7 @@ type Maintainer struct {
 	Debounce time.Duration
 
 	mu      sync.Mutex
-	after   func(ctx context.Context, sourceID int)
+	after   func(ctx context.Context, sourceID int) error
 	pending map[int]bool
 	busy    bool
 	wake    chan struct{}
@@ -49,19 +49,17 @@ func NewMaintainer(database *db.DB, debounce time.Duration) *Maintainer {
 // OnRebuilt sets a function called after the folders of a source were
 // recomputed (the classification rescan hangs here). It runs in the rebuilding
 // goroutine, so a slow one delays the next rebuild.
-func (m *Maintainer) OnRebuilt(f func(ctx context.Context, sourceID int)) {
+func (m *Maintainer) OnRebuilt(f func(ctx context.Context, sourceID int) error) {
 	m.mu.Lock()
 	m.after = f
 	m.mu.Unlock()
 }
 
-func (m *Maintainer) rebuilt(ctx context.Context, sourceID int) {
+func (m *Maintainer) rebuild(ctx context.Context, sourceID int) (int, error) {
 	m.mu.Lock()
 	f := m.after
 	m.mu.Unlock()
-	if f != nil {
-		f(ctx, sourceID)
-	}
+	return m.DB.RebuildFoldersWithHook(ctx, sourceID, f)
 }
 
 // Schedule requests a rebuild of a source's folders.
@@ -83,23 +81,23 @@ func (m *Maintainer) Refresh(ctx context.Context, sourceID int) error {
 	delete(m.pending, sourceID)
 	m.mu.Unlock()
 	start := time.Now()
-	n, err := m.DB.RebuildFolders(ctx, sourceID)
+	n, err := m.rebuild(ctx, sourceID)
 	if err != nil {
+		m.Schedule(sourceID)
 		return err
 	}
 	log.Printf("folders: source %d rebuilt: %d folders in %s", sourceID, n, time.Since(start).Round(time.Millisecond))
-	m.rebuilt(ctx, sourceID)
 	return nil
 }
 
-// Backfill schedules every source that has paths but no folders yet.
+// Backfill resumes stale snapshots and unfinished notifications.
 func (m *Maintainer) Backfill(ctx context.Context) error {
 	ids, err := m.DB.SourcesNeedingFolders(ctx)
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
-		log.Printf("folders: source %d has no folder statistics yet, scheduling a rebuild", id)
+		log.Printf("folders: source %d needs maintenance, scheduling a rebuild", id)
 		m.Schedule(id)
 	}
 	return nil
@@ -129,7 +127,7 @@ func (m *Maintainer) Run(ctx context.Context) {
 
 		for _, id := range ids {
 			start := time.Now()
-			n, err := m.DB.RebuildFolders(ctx, id)
+			n, err := m.rebuild(ctx, id)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
@@ -139,7 +137,6 @@ func (m *Maintainer) Run(ctx context.Context) {
 				continue
 			}
 			log.Printf("folders: source %d rebuilt: %d folders in %s", id, n, time.Since(start).Round(time.Millisecond))
-			m.rebuilt(ctx, id)
 		}
 		m.mu.Lock()
 		m.busy = false

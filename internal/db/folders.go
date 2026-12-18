@@ -110,8 +110,14 @@ const DetectionChanged = "project-detection-changed"
 // backfill path for a database populated before folders existed
 // (`cafi-server folders rebuild`).
 func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
+	return d.RebuildFoldersWithHook(ctx, sourceID, nil)
+}
+
+// RebuildFoldersWithHook records a durable post-commit notification until the
+// consumer succeeds. A crash between publishing and notifying replays it on startup.
+func (d *DB) RebuildFoldersWithHook(ctx context.Context, sourceID int, hook func(context.Context, int) error) (int, error) {
 	set := d.markerSet()
-	tx, err := d.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := d.Pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -122,25 +128,35 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 		return 0, fmt.Errorf("locking source %d: %w", sourceID, err)
 	}
 
+	// A repeatable-read transaction updating the same source as a long scan
+	// would continually fail serialization at publication. Freeze just the
+	// live inputs, reading the generation first: a concurrent mutation can
+	// leave this snapshot conservatively stale, never falsely current.
+	var generation int64
+	if err := tx.QueryRow(ctx, `SELECT index_generation FROM sources WHERE id = $1`, sourceID).Scan(&generation); err != nil {
+		return 0, err
+	}
+
 	steps := []struct {
 		what string
 		sql  string
 		args []any
 	}{
+		{"input snapshot", `
+			CREATE TEMP TABLE cafi_paths ON COMMIT DROP AS
+			SELECT fp.folder, fp.filename, fp.blob_id, fp.mtime, b.size, b.mime_type
+			  FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
+			 WHERE fp.source_id = $1 AND fp.deleted_at IS NULL`, []any{sourceID}},
 		{"direct statistics", `
 			CREATE TEMP TABLE cafi_direct ON COMMIT DROP AS
-			SELECT fp.folder, count(*)::bigint AS cnt, coalesce(sum(b.size), 0)::bigint AS size,
+			SELECT fp.folder, count(*)::bigint AS cnt, coalesce(sum(fp.size), 0)::bigint AS size,
 			       min(fp.mtime) AS min_mtime, max(fp.mtime) AS max_mtime,
 			       md5(string_agg(fp.filename || ':' || fp.blob_id || ':' || fp.mtime, ',' ORDER BY fp.filename COLLATE "C")) AS sig
-			  FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
-			 WHERE fp.source_id = $1 AND fp.deleted_at IS NULL
-			 GROUP BY fp.folder`, []any{sourceID}},
+			  FROM cafi_paths fp GROUP BY fp.folder`, nil},
 		{"direct mime types", `
 			CREATE TEMP TABLE cafi_direct_mime ON COMMIT DROP AS
-			SELECT fp.folder, coalesce(b.mime_type, '') AS mime, count(*)::bigint AS cnt
-			  FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
-			 WHERE fp.source_id = $1 AND fp.deleted_at IS NULL
-			 GROUP BY fp.folder, coalesce(b.mime_type, '')`, []any{sourceID}},
+			SELECT folder, coalesce(mime_type, '') AS mime, count(*)::bigint AS cnt
+			  FROM cafi_paths GROUP BY folder, coalesce(mime_type, '')`, nil},
 		// Every folder with a file below it, with recursive aggregates: each
 		// direct row is expanded to all its ancestors (root included).
 		{"recursive statistics", `
@@ -257,15 +273,25 @@ func (d *DB) RebuildFolders(ctx context.Context, sourceID int) (int, error) {
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM cafi_nodes`).Scan(&count); err != nil {
 		return 0, err
 	}
-	// now() is the transaction start: anything committed after it makes the
-	// source stale again (index_changed_at > folders_built_at).
-	if _, err := tx.Exec(ctx, `UPDATE sources SET folders_built_at = now(), folders_markers_hash = $2 WHERE id = $1`, sourceID, set.Hash()); err != nil {
+	var notification *time.Time
+	if err := tx.QueryRow(ctx, `UPDATE sources SET folders_generation = $3, folders_markers_hash = $2,
+		folders_built_at = CASE WHEN index_generation = $3 THEN greatest(clock_timestamp(), index_changed_at)
+		                   ELSE least(now(), index_changed_at - interval '1 microsecond') END,
+		folders_notify_at = CASE WHEN $4 THEN clock_timestamp() ELSE folders_notify_at END
+		WHERE id = $1 RETURNING folders_notify_at`, sourceID, set.Hash(), generation, hook != nil).Scan(&notification); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("committing folders of source %d: %w", sourceID, err)
 	}
-	return count, nil
+	if hook != nil {
+		if err := hook(ctx, sourceID); err != nil {
+			return count, err
+		}
+		_, err = d.Pool.Exec(ctx, `UPDATE sources SET folders_notify_at = NULL
+			WHERE id = $1 AND folders_notify_at = $2`, sourceID, notification)
+	}
+	return count, err
 }
 
 // detectFolderProjects fills cafi_nodes with the markers of each folder and the
@@ -274,10 +300,9 @@ func detectFolderProjects(ctx context.Context, tx pgx.Tx, sourceID int, set *mar
 	// Files that can matter: a marker or something a rule requires.
 	files := map[string][]string{}
 	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT folder, filename FROM file_paths
-		 WHERE source_id = $1 AND deleted_at IS NULL
-		   AND (lower(filename) = ANY($2) OR lower(substring(filename from '\.[^.]*$')) = ANY($3))`,
-		sourceID, set.PrefilterNames(), set.PrefilterExts())
+		SELECT DISTINCT folder, filename FROM cafi_paths
+		 WHERE lower(filename) = ANY($1) OR lower(substring(filename from '\.[^.]*$')) = ANY($2)`,
+		set.PrefilterNames(), set.PrefilterExts())
 	if err != nil {
 		return fmt.Errorf("finding marker files of source %d: %w", sourceID, err)
 	}
@@ -477,14 +502,14 @@ func (d *DB) GetSourceFolderState(ctx context.Context, sc authz.Scope, code stri
 	return &s, nil
 }
 
-// SourcesNeedingFolders lists the sources that have paths but whose folders
-// were never built (a database populated before folders existed), or were built
-// with a different marker table (an upgrade, a changed CAFI_MARKERS_FILE).
+// SourcesNeedingFolders includes interrupted rebuilds and notifications,
+// even if the change removed the source's last file.
 func (d *DB) SourcesNeedingFolders(ctx context.Context) ([]int, error) {
 	rows, err := d.Pool.Query(ctx,
 		`SELECT s.id FROM sources s
-		  WHERE (s.folders_built_at IS NULL OR s.folders_markers_hash IS DISTINCT FROM $1)
-		    AND EXISTS (SELECT 1 FROM file_paths fp WHERE fp.source_id = s.id AND fp.deleted_at IS NULL)
+		  WHERE s.index_generation <> s.folders_generation OR s.folders_notify_at IS NOT NULL
+		     OR ((s.folders_built_at IS NULL OR s.folders_markers_hash IS DISTINCT FROM $1)
+		         AND EXISTS (SELECT 1 FROM file_paths fp WHERE fp.source_id = s.id AND fp.deleted_at IS NULL))
 		  ORDER BY s.id`, d.markerSet().Hash())
 	if err != nil {
 		return nil, err

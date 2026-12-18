@@ -105,10 +105,8 @@ func buildWorld(t *testing.T, hidden bool) *world {
 	if hidden {
 		addFiles(t, e.d, e.home, hiddenFiles)
 	}
-	for _, s := range []int{e.home, e.nas} {
-		if _, err := e.d.RebuildFolders(ctx, s); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := e.d.RebuildFolders(ctx, e.home); err != nil {
+		t.Fatal(err)
 	}
 	w.storeContent("blobA", "invoice total 120 euros")
 	w.storeContent(hexA, "extra invoice details")

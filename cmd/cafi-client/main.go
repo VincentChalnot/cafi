@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -157,6 +156,7 @@ func main() {
 	rootCmd.AddCommand(connectCmd())
 	rootCmd.AddCommand(sourceCmd())
 	rootCmd.AddCommand(scanCmd())
+	rootCmd.AddCommand(daemonCmd())
 	rootCmd.AddCommand(searchCmd())
 
 	if err := rootCmd.Execute(); err != nil {
@@ -557,6 +557,11 @@ var errInterrupted = errors.New("scan interrupted: the events already sent and t
 // acknowledge what it already sent.
 var ackDrainTimeout = 5 * time.Second
 
+// ackIdleTimeout is how long the server may stay silent, while the client waits
+// for an ACK or the Stop, before the scan gives up. The server sends a
+// Heartbeat during the work that sends nothing else, so silence is not slowness.
+var ackIdleTimeout = 30 * time.Second
+
 // exitError makes the process exit with a given status.
 type exitError struct {
 	code int
@@ -639,6 +644,15 @@ func runScan(ctx context.Context, opts scanOptions) error {
 	if ctx.Err() != nil {
 		return errInterrupted
 	}
+	if parallelism <= 0 {
+		return errors.New("--parallelism must be positive")
+	}
+	if pullOptions.MaxConcurrent < 0 {
+		return errors.New("--max-pulls must not be negative (0 never sends contents)")
+	}
+	if dryRun && opts.ResetState {
+		return errors.New("--dry-run cannot be combined with --reset-state")
+	}
 	clientDB, err := openClientDB()
 	if err != nil {
 		return err
@@ -701,7 +715,7 @@ func runScan(ctx context.Context, opts scanOptions) error {
 	// Reset state if requested: all of it, or the scope of the scan.
 	if opts.ResetState {
 		var err error
-		if opts.Source == "" {
+		if opts.Source == "" && len(only) == 0 {
 			err = stateDB.DeleteAll()
 		} else {
 			err = stateDB.DeleteScope(sources[0].Code, only)
@@ -723,13 +737,24 @@ func runScan(ctx context.Context, opts scanOptions) error {
 			return fmt.Errorf("connecting to server: %w", err)
 		}
 
+		defer conn.Close()
 		md := metadata.Pairs("authorization", "Bearer "+token)
-		streamCtx := metadata.NewOutgoingContext(context.Background(), md)
+		streamCtx, cancelStream := context.WithCancel(metadata.NewOutgoingContext(context.Background(), md))
+		defer cancelStream()
+		// A blocked Send must also observe the deadline for draining on interruption.
+		drainTimeout := ackDrainTimeout
+		drain := context.AfterFunc(ctx, func() {
+			select {
+			case <-time.After(drainTimeout):
+				cancelStream()
+			case <-streamCtx.Done():
+			}
+		})
+		defer drain()
 
 		client := cafiv1.NewIndexerClient(conn)
 		stream, err := client.Sync(streamCtx)
 		if err != nil {
-			conn.Close()
 			return fmt.Errorf("opening sync stream: %w", err)
 		}
 
@@ -746,7 +771,6 @@ func runScan(ctx context.Context, opts scanOptions) error {
 		}
 		handshake := &cafiv1.ClientMessage{Message: &cafiv1.ClientMessage_Handshake{Handshake: hs}}
 		if err := stream.Send(handshake); err != nil {
-			conn.Close()
 			return fmt.Errorf("sending handshake: %w", err)
 		}
 		if verbose {
@@ -755,9 +779,13 @@ func runScan(ctx context.Context, opts scanOptions) error {
 
 		// Process all sources
 		var totalFiles, totalCandidates, totalDeleted int
-		var acked atomic.Int64
-		var sendErrs atomic.Int64
-		recvDone := make(chan error, 1)
+		var acked int
+		var recvErr error
+		recvDone := make(chan struct{})
+		var ending atomic.Bool
+		var pending sync.Map // [source, path] -> digest (empty for delete); one event per path per stream
+		scanCtx, stopScan := context.WithCancel(ctx)
+		defer stopScan()
 		// State writes are batched: one transaction per many files instead of
 		// one fsync per file.
 		writer := stateDB.NewWriter(scanner.DefaultBatchOps, scanner.DefaultBatchWindow)
@@ -772,23 +800,53 @@ func runScan(ctx context.Context, opts scanOptions) error {
 
 		// Serves the server's PullRequests (content of remote sources), after the
 		// scan: the server asks once it has our EndOfQueue.
-		pulls := newPullServer(sources, send, max(pullOptions.MaxConcurrent, 1), pullOptions.MaxBlobSize, verbose)
-		defer pulls.cancelAll()
+		pulls := newPullServer(sources, send, pullOptions.MaxConcurrent, pullOptions.MaxBlobSize, verbose)
 		// Any traffic, in either direction, counts as activity: a long transfer
 		// must not look like a dead server.
 		var lastActivity atomic.Int64
 		lastActivity.Store(time.Now().UnixNano())
 		touch := func() { lastActivity.Store(time.Now().UnixNano()) }
+		// A server that stops answering must also free a Send blocked on flow
+		// control, not only the wait after the end of the queue: a watchdog
+		// cancels the stream when events or the Stop are owed and nothing came.
+		var outstanding atomic.Int64
+		var timedOut atomic.Bool
+		go func() {
+			tick := time.NewTicker(max(time.Millisecond, min(time.Second, ackIdleTimeout/4)))
+			defer tick.Stop()
+			for {
+				select {
+				case <-streamCtx.Done():
+					return
+				case <-tick.C:
+					if (outstanding.Load() > 0 || ending.Load()) && time.Since(time.Unix(0, lastActivity.Load())) > ackIdleTimeout {
+						timedOut.Store(true)
+						cancelStream()
+						return
+					}
+				}
+			}
+		}()
 		sendRaw := send
 		send = func(m *cafiv1.ClientMessage) error { touch(); return sendRaw(m) }
 		pulls.send = send
 
-		// Receiver goroutine
+		// Join the only producer of pull goroutines and ACK writes first. On
+		// every exit, including idle timeout, writer.Close runs after both.
+		defer func() {
+			cancelStream()
+			<-recvDone
+			pulls.cancelAll()
+			pulls.wait()
+		}()
 		go func() {
+			defer close(recvDone)
+			defer stopScan()
+			defer cancelStream()
 			for {
 				resp, err := stream.Recv()
 				if err != nil {
-					recvDone <- err
+					recvErr = fmt.Errorf("sync ended before Stop: %w", err)
 					return
 				}
 				touch()
@@ -797,51 +855,68 @@ func runScan(ctx context.Context, opts scanOptions) error {
 				}
 				switch msg := resp.Message.(type) {
 				case *cafiv1.ServerMessage_EventAck:
-					acked.Add(1)
-					sourceCode := msg.EventAck.GetSourceCode()
-					path := msg.EventAck.GetPath()
-					// The server attributes the ACK to a single source, so we mark
-					// exactly one local state row instead of guessing across sources
-					// (foundations §5).
-					writer.MarkSent(sourceCode, path)
-				case *cafiv1.ServerMessage_SyncError:
-					if msg.SyncError.GetFatal() {
-						recvDone <- fmt.Errorf("fatal server error: %s", msg.SyncError.GetMessage())
+					a := msg.EventAck
+					code, path := a.GetSourceCode(), a.GetPath()
+					digest, exists := pending.LoadAndDelete([2]string{code, path})
+					if !exists || digest != a.GetBlake3() {
+						recvErr = errors.New("unexpected event acknowledgement")
 						return
 					}
-					log.Printf("Server error (non-fatal): %s", msg.SyncError.GetMessage())
+					outstanding.Add(-1)
+					if digest == "" {
+						writer.Delete(code, path)
+					} else {
+						writer.MarkSent(code, path)
+					}
+					acked++
+				case *cafiv1.ServerMessage_SyncError:
+					recvErr = errors.New("server rejected a sync event")
+					return
 				case *cafiv1.ServerMessage_PullRequest:
 					pulls.handle(msg.PullRequest)
 				case *cafiv1.ServerMessage_CancelPull:
 					pulls.cancel(msg.CancelPull.GetRequestId())
+				case *cafiv1.ServerMessage_Heartbeat:
+					// Activity, already counted above.
 				case *cafiv1.ServerMessage_Stop:
 					if verbose {
 						log.Printf("Received Stop from server")
 					}
-					recvDone <- nil
+					if !ending.Load() {
+						recvErr = errors.New("server stopped before end of queue")
+					}
 					return
 				}
 			}
 		}()
 
-		sem := make(chan struct{}, parallelism)
-		var wg sync.WaitGroup
-
-		cut := false // an interruption stopped the scan before its end
+		var sendErr error
+		sendEvent := func(fe *cafiv1.FileEvent) {
+			pending.Store([2]string{fe.GetSourceCode(), fe.GetPath()}, fe.GetBlake3())
+			outstanding.Add(1)
+			m := &cafiv1.ClientMessage{Message: &cafiv1.ClientMessage_FileEvent{FileEvent: fe}}
+			if err := send(m); err != nil {
+				sendErr = fmt.Errorf("sending sync event: %w", err)
+				stopScan()
+			} else if verbose {
+				log.Printf("Sent: %v", m)
+			}
+		}
 		for _, src := range sources {
-			if ctx.Err() != nil {
-				cut = true
+			if scanCtx.Err() != nil {
 				break
 			}
-			fmt.Printf("\nScanning source %q (%s)%s...\n", src.Code, src.Path, scopeNote(only))
+			fmt.Printf("\nScanning source %q...\n", src.Code)
+			if verbose {
+				log.Printf("Root: %s%s", src.Path, scopeNote(only))
+			}
 
 			// The planner reads the state: make sure our own writes are in.
 			if err := writer.Flush(); err != nil {
 				return err
 			}
-			plan, err := planSource(ctx, src, gitIgnore, stateDB, only, verbose, allowEmpty)
-			if ctx.Err() != nil {
-				cut = true
+			plan, err := planSource(scanCtx, src, gitIgnore, stateDB, only, verbose, allowEmpty)
+			if scanCtx.Err() != nil {
 				break
 			}
 			var skipped *skipError
@@ -860,149 +935,73 @@ func runScan(ctx context.Context, opts scanOptions) error {
 			// scan state (batched) and its event sent as soon as it is hashed, so an
 			// interrupted scan loses at most the files still in flight and a long
 			// scan makes visible progress on the server.
-			hashCandidates(ctx, src, plan, parallelism, verbose, func(c scanner.Candidate) {
-				if c.Type != scanner.CandidatePendingRetry {
-					writer.Upsert(src.Code, c.Path, c.Blake3, c.Mtime, c.Size)
-				}
-				clientMsg := &cafiv1.ClientMessage{
-					Message: &cafiv1.ClientMessage_FileEvent{
-						FileEvent: &cafiv1.FileEvent{
-							Blake3:     c.Blake3,
-							Path:       c.Path,
-							Mtime:      c.Mtime,
-							Size:       c.Size,
-							MimeType:   c.MimeType,
-							EventType:  cafiv1.EventType_EVENT_TYPE_UPSERT,
-							SourceCode: src.Code,
-						},
-					},
-				}
-				if sendErr := send(clientMsg); sendErr != nil {
-					sendErrs.Add(1)
-					log.Printf("Error sending event: %v", sendErr)
-					if verbose {
-						log.Printf("  (event was for %s)", c.Path)
-					}
-				} else if verbose {
-					log.Printf("Sent: %v", clientMsg)
-				}
+			hashCandidates(scanCtx, src, plan, parallelism, verbose, func(c scanner.Candidate) {
+				writer.Upsert(src.Code, c.Path, c.Blake3, c.Mtime, c.Size)
+				sendEvent(&cafiv1.FileEvent{
+					Blake3: c.Blake3, Path: c.Path, Mtime: c.Mtime, Size: c.Size, MimeType: c.MimeType,
+					EventType: cafiv1.EventType_EVENT_TYPE_UPSERT, SourceCode: src.Code,
+				})
 			})
-			// ACKs are expected for the files that could be read only.
 			totalCandidates -= len(plan.unreadableFiles)
 			unreadable.add(plan)
-
-			// A deletion is sent, and its state row removed, only if it really
-			// went out: one that is interrupted or fails is found again by the
-			// next scan.
-			var sentMu sync.Mutex
-			var sentDeleted []string
+			if scanCtx.Err() != nil || len(deleted) == 0 {
+				continue
+			}
 			for _, p := range deleted {
-				if ctx.Err() != nil {
-					cut = true
+				writer.PendingDelete(src.Code, p)
+			}
+			if err := writer.Flush(); err != nil {
+				return err
+			}
+			for _, p := range deleted {
+				if scanCtx.Err() != nil {
 					break
 				}
-				sem <- struct{}{}
-				wg.Add(1)
-				go func() {
-					defer func() { <-sem; wg.Done() }()
-					clientMsg := &cafiv1.ClientMessage{
-						Message: &cafiv1.ClientMessage_FileEvent{
-							FileEvent: &cafiv1.FileEvent{
-								Path:       p,
-								EventType:  cafiv1.EventType_EVENT_TYPE_DELETED,
-								SourceCode: src.Code,
-							},
-						},
-					}
-					if sendErr := send(clientMsg); sendErr != nil {
-						sendErrs.Add(1)
-						log.Printf("Error sending delete event: %v", sendErr)
-						if verbose {
-							log.Printf("  (delete was for %s)", p)
-						}
-						return
-					}
-					if verbose {
-						log.Printf("Sent: %v", clientMsg)
-					}
-					sentMu.Lock()
-					sentDeleted = append(sentDeleted, p)
-					sentMu.Unlock()
-				}()
-			}
-
-			wg.Wait()
-			totalDeleted += len(sentDeleted)
-
-			// Remove state entries for deleted files
-			for _, p := range sentDeleted {
-				writer.Delete(src.Code, p)
-			}
-			if ctx.Err() != nil {
-				cut = true
-				break
+				sendEvent(&cafiv1.FileEvent{Path: p, EventType: cafiv1.EventType_EVENT_TYPE_DELETED, SourceCode: src.Code})
+				totalDeleted++
 			}
 		}
 
-		recvFinished := false
-		if !cut {
-			// All sources processed, send EndOfQueue
-			endOfQueue := &cafiv1.ClientMessage{
-				Message: &cafiv1.ClientMessage_EndOfQueue{
-					EndOfQueue: &cafiv1.EndOfQueue{},
-				},
-			}
-			if err := stream.Send(endOfQueue); err != nil {
+		if scanCtx.Err() == nil {
+			ending.Store(true)
+			if err := send(&cafiv1.ClientMessage{Message: &cafiv1.ClientMessage_EndOfQueue{EndOfQueue: &cafiv1.EndOfQueue{}}}); err != nil {
+				if ctx.Err() != nil {
+					return errInterrupted
+				}
 				return fmt.Errorf("sending end of queue: %w", err)
 			}
-			if verbose {
-				log.Printf("Sent: %v", endOfQueue)
-			}
-
-			// The stream stays open until the server sends Stop: it may ask for file
-			// contents first (remote sources). Silence in both directions for 30 s
-			// means the server is gone.
-			idle := time.NewTicker(time.Second)
-			defer idle.Stop()
-		waitStop:
-			for {
-				select {
-				case err := <-recvDone:
-					recvFinished = true
-					if err != nil && err != io.EOF {
-						log.Printf("Stream ended with error: %v", err)
-					}
-					break waitStop
-				case <-ctx.Done():
-					cut = true
-					break waitStop
-				case <-idle.C:
-					if time.Since(time.Unix(0, lastActivity.Load())) > 30*time.Second {
-						return fmt.Errorf("timeout waiting for ACKs")
-					}
-				}
-			}
-		}
-		pulls.cancelAll()
-		pulls.wait()
-		if err := stream.CloseSend(); err != nil {
-			log.Printf("Closing the stream: %v", err)
-		}
-		if cut && !recvFinished {
-			// Interrupted: no EndOfQueue (the server ends the session on the
-			// closed stream); give it a moment to acknowledge what was sent, so
-			// those state rows are marked as sent.
-			fmt.Println("\nInterrupted: saving the scan state...")
 			select {
-			case err := <-recvDone:
-				if err != nil && err != io.EOF {
-					log.Printf("Stream ended with error: %v", err)
-				}
-			case <-time.After(ackDrainTimeout):
+			case <-recvDone:
+			case <-ctx.Done():
 			}
 		}
-
-		conn.Close()
+		if ctx.Err() != nil {
+			// Half-close only while scanning (pulls may send after EndOfQueue).
+			// The cancellation deadline above bounds the ACK drain in either case.
+			if !ending.Load() {
+				sendMu.Lock()
+				_ = stream.CloseSend()
+				sendMu.Unlock()
+			} else {
+				cancelStream()
+			}
+			<-recvDone
+			return errInterrupted
+		}
+		if timedOut.Load() {
+			<-recvDone
+			return fmt.Errorf("timeout waiting for the server: %d events unacknowledged, nothing received for %s", outstanding.Load(), ackIdleTimeout)
+		}
+		if sendErr != nil {
+			return sendErr
+		}
+		<-recvDone
+		if recvErr != nil {
+			return recvErr
+		}
+		if acked != totalCandidates+totalDeleted {
+			return fmt.Errorf("incomplete sync: %d of %d events acknowledged", acked, totalCandidates+totalDeleted)
+		}
 
 		if err := writer.Flush(); err != nil {
 			return err
@@ -1012,13 +1011,9 @@ func runScan(ctx context.Context, opts scanOptions) error {
 		fmt.Printf("Total files:  %d\n", totalFiles)
 		fmt.Printf("Candidates:   %d\n", totalCandidates)
 		fmt.Printf("Deleted:      %d\n", totalDeleted)
-		fmt.Printf("ACKed:        %d / %d\n", acked.Load(), totalCandidates+totalDeleted)
-		fmt.Printf("Send errors:  %d\n", sendErrs.Load())
+		fmt.Printf("ACKed:        %d / %d\n", acked, totalCandidates+totalDeleted)
 		unreadable.print()
 		fmt.Printf("Duration:     %.1fs\n", time.Since(start).Seconds())
-		if cut {
-			return errInterrupted
-		}
 		if len(failed) > 0 {
 			return fmt.Errorf("%d source(s) could not be scanned and were left untouched: %s", len(failed), strings.Join(failed, ", "))
 		}

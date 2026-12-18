@@ -122,6 +122,6 @@ func (d *DB) TouchSourceSeen(ctx context.Context, sourceID int) error {
 // MarkIndexChanged records that a sync session changed the paths of a source,
 // which makes its folder statistics stale.
 func (d *DB) MarkIndexChanged(ctx context.Context, sourceID int) error {
-	_, err := d.Pool.Exec(ctx, `UPDATE sources SET index_changed_at = now() WHERE id = $1`, sourceID)
+	_, err := d.Pool.Exec(ctx, invalidateFolders, sourceID)
 	return err
 }

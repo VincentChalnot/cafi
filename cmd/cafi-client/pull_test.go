@@ -21,6 +21,10 @@ type sent struct {
 func (s *sent) send(m *cafiv1.ClientMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c := m.GetBlobChunk(); c != nil {
+		// The sender reuses its buffer once Send returns, as gRPC allows it to.
+		c.Data = append([]byte(nil), c.Data...)
+	}
 	s.msgs = append(s.msgs, m)
 	return nil
 }
@@ -149,4 +153,91 @@ func TestPullServerBusyAndCancel(t *testing.T) {
 	if _, end, fail := out.byRequest("a"); end != nil || fail == nil || fail.GetCode() != cafiv1.PullErrorCode_PULL_ERROR_CANCELLED {
 		t.Errorf("cancelled transfer: end %v error %v", end, fail)
 	}
+}
+
+// The opt-out and the containment of a source hold where the file is read, not
+// where the request is trusted: none of these may produce a data chunk.
+func TestPullServerNeverSendsOutsideItsPromises(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	content := strings.Repeat("original!", 200)
+	must(os.MkdirAll(filepath.Join(root, "A", "deep"), 0o755))
+	must(os.WriteFile(filepath.Join(root, "A", "deep", "f.txt"), []byte(content), 0o644))
+	must(os.MkdirAll(filepath.Join(outside, "deep"), 0o755))
+	must(os.WriteFile(filepath.Join(outside, "deep", "f.txt"), []byte(strings.Repeat("SECRET!!!", 200)), 0o644))
+	sources := []sourceEntry{{Code: "home", Path: root}}
+	req := func(id string) *cafiv1.PullRequest {
+		return &cafiv1.PullRequest{RequestId: id, SourceCode: "home", PathHint: "A/deep/f.txt", Blake3: b3(content), Size: uint64(len(content)), ChunkSize: 100}
+	}
+
+	t.Run("pulls disabled", func(t *testing.T) {
+		out := &sent{}
+		for _, max := range []int{0, -1} {
+			p := newPullServer(sources, out.send, max, 0, false)
+			p.handle(req("off"))
+			p.wait()
+			chunks, end, fail := out.byRequest("off")
+			if len(chunks) != 0 || end != nil || fail == nil || fail.GetCode() != cafiv1.PullErrorCode_PULL_ERROR_PERMISSION_DENIED {
+				t.Fatalf("max %d: %d chunks, end %v, error %v", max, len(chunks), end, fail)
+			}
+		}
+	})
+
+	t.Run("ordinary nested file", func(t *testing.T) {
+		out := &sent{}
+		p := newPullServer(sources, out.send, 1, 0, false)
+		p.handle(req("ok"))
+		p.wait()
+		if chunks, end, fail := out.byRequest("ok"); fail != nil || end == nil || len(chunks) != 18 {
+			t.Fatalf("%d chunks, end %v, error %v", len(chunks), end, fail)
+		}
+	})
+
+	t.Run("ancestor replaced by a link after the scan", func(t *testing.T) {
+		out := &sent{}
+		p := newPullServer(sources, out.send, 1, 0, false)
+		must(os.Rename(filepath.Join(root, "A", "deep"), filepath.Join(root, "A", "deep.moved")))
+		must(os.Symlink(filepath.Join(outside, "deep"), filepath.Join(root, "A", "deep")))
+		defer func() {
+			must(os.Remove(filepath.Join(root, "A", "deep")))
+			must(os.Rename(filepath.Join(root, "A", "deep.moved"), filepath.Join(root, "A", "deep")))
+		}()
+		p.handle(req("link"))
+		p.wait()
+		if chunks, end, fail := out.byRequest("link"); len(chunks) != 0 || end != nil || fail == nil {
+			t.Fatalf("%d chunks, end %v, error %v", len(chunks), end, fail)
+		}
+		if _, _, fail := out.byRequest("link"); strings.Contains(fail.GetMessage(), root) {
+			t.Errorf("the error tells the server the client's paths: %q", fail.GetMessage())
+		}
+	})
+
+	t.Run("parent swapped between open and read", func(t *testing.T) {
+		out := &sent{}
+		p := newPullServer(sources, out.send, 1, 0, false)
+		pullAfterOpen = func() {
+			must(os.Rename(filepath.Join(root, "A", "deep"), filepath.Join(root, "A", "deep.moved")))
+			must(os.Symlink(filepath.Join(outside, "deep"), filepath.Join(root, "A", "deep")))
+		}
+		defer func() {
+			pullAfterOpen = nil
+			must(os.Remove(filepath.Join(root, "A", "deep")))
+			must(os.Rename(filepath.Join(root, "A", "deep.moved"), filepath.Join(root, "A", "deep")))
+		}()
+		p.handle(req("swap"))
+		p.wait()
+		chunks, end, fail := out.byRequest("swap")
+		var all []byte
+		for _, c := range chunks {
+			all = append(all, c...)
+		}
+		if strings.Contains(string(all), "SECRET") || (fail == nil && string(all) != content) {
+			t.Fatalf("bytes from outside the source were sent: %q (error %v, end %v)", all[:min(len(all), 20)], fail, end)
+		}
+	})
 }

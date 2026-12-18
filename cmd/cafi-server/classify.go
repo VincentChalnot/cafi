@@ -102,8 +102,8 @@ func newCurator(cfg *config.Config, ai *aiconfig.Config, database *db.DB, emb *e
 
 // rescanHook runs after the folders of a source were recomputed by a sync
 // session: what changed since it was classified goes back in the queue.
-func rescanHook(cur *classify.Curator, workers *classify.Service, plans *tidy.Store, database *db.DB) func(ctx context.Context, sourceID int) {
-	return func(ctx context.Context, sourceID int) {
+func rescanHook(cur *classify.Curator, workers *classify.Service, plans *tidy.Store, database *db.DB) func(ctx context.Context, sourceID int) error {
+	return func(ctx context.Context, sourceID int) error {
 		rep, err := cur.Rescan(ctx, sourceID)
 		if err != nil {
 			log.Printf("rescan: source %d: %v", sourceID, err)
@@ -111,12 +111,13 @@ func rescanHook(cur *classify.Curator, workers *classify.Service, plans *tidy.St
 		// Tidy plans rest on the folders that were just recomputed, whatever the rescan did.
 		sweepTidy(ctx, plans, database, sourceID, err == nil && !rep.Skipped)
 		if err != nil || rep.Skipped {
-			return
+			return err
 		}
 		log.Printf("rescan: source %d: %d folder(s) changed, %d queued for classification, %d human decision(s) flagged to review", sourceID, rep.Changed, rep.Requeued, rep.Flagged)
 		if rep.Requeued > 0 && workers != nil {
 			workers.Wake()
 		}
+		return nil
 	}
 }
 

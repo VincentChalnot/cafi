@@ -1,16 +1,23 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log"
 	"net"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/indexer"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"github.com/VincentChalnot/cafi/internal/testdb"
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -153,6 +160,11 @@ func TestSyncFlow(t *testing.T) {
 	if scheduled.calls() != 1 {
 		t.Fatalf("folders scheduled %d times after the first event, want 1", scheduled.calls())
 	}
+	// The ACK promises that the staleness of the folders is already durable.
+	var stale bool
+	if err := pool.QueryRow(ctx, `SELECT index_generation <> folders_generation FROM sources WHERE id = $1`, sourceID).Scan(&stale); err != nil || !stale {
+		t.Fatalf("an acknowledged path left the folders marked fresh: %v %v", stale, err)
+	}
 	if ack.Blake3 != "abc123def456" || ack.Path != "/test/file.txt" || ack.SourceCode != "test-source" {
 		t.Fatalf("Unexpected ack: %+v", ack)
 	}
@@ -212,3 +224,121 @@ func TestSyncFlow(t *testing.T) {
 	// Close stream
 	_ = stream.CloseSend()
 }
+
+type beatStream struct {
+	grpc.ServerStream
+	mu    sync.Mutex
+	beats int
+	fail  error
+}
+
+func (b *beatStream) Send(m *cafiv1.ServerMessage) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if m.GetHeartbeat() != nil {
+		b.beats++
+	}
+	return b.fail
+}
+
+func (b *beatStream) Recv() (*cafiv1.ClientMessage, error) { return nil, errors.New("not used") }
+
+func (b *beatStream) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.beats
+}
+
+type blockingRefresher struct {
+	recordingScheduler
+	release chan struct{}
+}
+
+func (b *blockingRefresher) Refresh(ctx context.Context, _ int) error {
+	select {
+	case <-b.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// A long folder rebuild before the pull phase must not look like a dead server.
+func TestFolderRefreshSendsHeartbeats(t *testing.T) {
+	old := indexer.HeartbeatInterval
+	indexer.HeartbeatInterval = 5 * time.Millisecond
+	defer func() { indexer.HeartbeatInterval = old }()
+	r := &blockingRefresher{release: make(chan struct{})}
+	s := &IndexerServer{Folders: r}
+	st := &beatStream{}
+	done := make(chan error, 1)
+	go func() { done <- s.refreshFolders(t.Context(), st, map[int]bool{1: true}) }()
+	deadline := time.After(5 * time.Second)
+	for st.count() < 3 {
+		select {
+		case <-deadline:
+			t.Fatalf("only %d heartbeats while refreshing", st.count())
+		case err := <-done:
+			t.Fatalf("returned before the refresh: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	close(r.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A client that is gone ends the wait instead of leaving the refresh attached.
+func TestFolderRefreshStopsWhenTheClientIsGone(t *testing.T) {
+	old := indexer.HeartbeatInterval
+	indexer.HeartbeatInterval = time.Millisecond
+	defer func() { indexer.HeartbeatInterval = old }()
+	r := &blockingRefresher{release: make(chan struct{})}
+	gone := errors.New("gone")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := &IndexerServer{Folders: r}
+	done := make(chan error, 1)
+	go func() { done <- s.refreshFolders(ctx, &beatStream{fail: gone}, map[int]bool{1: true}) }()
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	if err := <-done; !errors.Is(err, gone) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// The sync log is read by operators, not by the owner of the files: a rejected
+// event is logged, and told to the client, without its path or the database's
+// text (which quotes the row), unless verbose mode asks for them.
+func TestRejectedEventsDoNotLogPaths(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	secret := "Taxes 2024/ma-maladie.pdf"
+	dbErr := &pgconn.PgError{Code: "23505", Detail: "Key (folder, filename)=(" + secret + ") already exists."}
+	fe := &cafiv1.FileEvent{Path: secret, EventType: cafiv1.EventType_EVENT_TYPE_UPSERT}
+	for _, verbose := range []bool{false, true} {
+		buf.Reset()
+		s := &IndexerServer{Verbose: verbose}
+		st := &captureStream{}
+		if err := s.rejectEvent(st, "upsert", 7, fe, dbErr); err != nil {
+			t.Fatal(err)
+		}
+		if msg := st.last.GetSyncError().GetMessage(); strings.Contains(msg, "Taxes") || !strings.Contains(msg, "23505") || st.last.GetSyncError().GetFatal() {
+			t.Errorf("message to the client: %q", msg)
+		}
+		if got := strings.Contains(buf.String(), "Taxes"); got != verbose {
+			t.Errorf("verbose=%v: path in the log = %v: %s", verbose, got, buf.String())
+		}
+		if !strings.Contains(buf.String(), "source 7") {
+			t.Errorf("the log says nothing useful: %s", buf.String())
+		}
+	}
+}
+
+type captureStream struct {
+	beatStream
+	last *cafiv1.ServerMessage
+}
+
+func (c *captureStream) Send(m *cafiv1.ServerMessage) error { c.last = m; return nil }

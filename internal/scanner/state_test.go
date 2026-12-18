@@ -173,6 +173,7 @@ func TestStateWriter_OrderAndFlush(t *testing.T) {
 			w.MarkSent("s", fmt.Sprintf("f%02d", i))
 		}
 	}
+	w.PendingDelete("s", "f01")
 	w.Delete("s", "f01")
 	if err := w.Flush(); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"sync"
@@ -28,11 +29,12 @@ type stateOp struct {
 // While a batch is open the writer holds the state database's single
 // connection: do not call the StateDB's own methods between Flush calls.
 type StateWriter struct {
-	db     *StateDB
-	maxOps int
-	window time.Duration
-	ops    chan stateOp
-	done   chan struct{}
+	db         *StateDB
+	maxOps     int
+	window     time.Duration
+	ops        chan stateOp
+	done       chan struct{}
+	generation [16]byte
 
 	mu  sync.Mutex
 	err error
@@ -47,6 +49,7 @@ func (s *StateDB) NewWriter(maxOps int, window time.Duration) *StateWriter {
 		window = DefaultBatchWindow
 	}
 	w := &StateWriter{db: s, maxOps: maxOps, window: window, ops: make(chan stateOp, 4*maxOps), done: make(chan struct{})}
+	rand.Read(w.generation[:])
 	go w.run()
 	return w
 }
@@ -113,7 +116,7 @@ func (w *StateWriter) run() {
 // Upsert queues StateDB.Upsert.
 func (w *StateWriter) Upsert(sourceID, path, blake3 string, mtime, size int64) {
 	w.ops <- stateOp{apply: func(tx *sql.Tx) error {
-		_, err := tx.Exec(upsertSQL, sourceID, path, blake3, mtime, size, blake3, mtime, size)
+		_, err := tx.Exec(upsertSQL, sourceID, path, blake3, mtime, size, w.generation[:])
 		return err
 	}}
 }
@@ -121,15 +124,25 @@ func (w *StateWriter) Upsert(sourceID, path, blake3 string, mtime, size int64) {
 // MarkSent queues StateDB.MarkSent. The timestamp is taken when it is applied.
 func (w *StateWriter) MarkSent(sourceID, path string) {
 	w.ops <- stateOp{apply: func(tx *sql.Tx) error {
-		_, err := tx.Exec(markSentSQL, time.Now().Unix(), sourceID, path)
+		_, err := tx.Exec(markSentSQL+` AND generation = ? AND blake3 IS NOT NULL`, time.Now().Unix(), sourceID, path, w.generation[:])
 		return err
 	}}
 }
 
-// Delete queues StateDB.Delete.
+// PendingDelete records a retryable tombstone. Flush before sending deletes:
+// a server commit followed by a lost ACK must also cover a file restored later.
+func (w *StateWriter) PendingDelete(sourceID, path string) {
+	w.ops <- stateOp{apply: func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE scan_state SET blake3 = NULL, sent_at = NULL, generation = ?
+			WHERE source_id = ? AND path = ?`, w.generation[:], sourceID, path)
+		return err
+	}}
+}
+
+// Delete settles an acknowledged deletion of this generation only.
 func (w *StateWriter) Delete(sourceID, path string) {
 	w.ops <- stateOp{apply: func(tx *sql.Tx) error {
-		_, err := tx.Exec(deleteSQL, sourceID, path)
+		_, err := tx.Exec(deleteSQL+` AND generation = ? AND blake3 IS NULL`, sourceID, path, w.generation[:])
 		return err
 	}}
 }

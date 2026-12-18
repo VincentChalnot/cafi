@@ -2237,6 +2237,41 @@ record the design of the three specs; nothing is implemented by them.
   has not seen is sent in bulk.
 - **Not done.** The "already in Paperless" check (open question 1: another hash), editable title and tags, the executor. Merging categories keeps the target's flag.
 
+### D210. Folder freshness is a generation advanced with the path, not a timestamp
+
+- **The path mutation invalidates, in the same statement.** `UpsertFilePath` and `MarkFileDeleted` advance `sources.index_generation` in the statement that changes
+  the path, before the ACK, the queue row or the worker wakeup can exist. A rebuild records the generation it read first (`folders_generation`) and publishes
+  `folders_built_at` only if nothing moved since; a change that raced it leaves the source stale, never falsely fresh. `skip_projects` claims require
+  `index_generation = folders_generation`.
+- **Recovery needs no live path.** A source whose generation differs from the one built, or with an owed notification (`folders_notify_at`, cleared only after the
+  rescan hook succeeded), is rebuilt at startup even when its last file was deleted. Deleting an already deleted path changes nothing and invalidates nothing.
+- **The rebuild is no longer a repeatable-read transaction.** It froze its snapshot and then updated the row that every ingested event updates, which failed with
+  SQLSTATE 40001 at publication (reproduced by `TestRebuildAmidstIngestionNeverFailsToSerialize`). It copies the live inputs into a temporary table instead.
+  `Rescan` keeps its isolation level and is retried on serialization failures and deadlocks (`db.RetryTransient`, 5 attempts), as are the ingestion statements.
+
+### D211. A silent server is not a dead one: heartbeats, and a watchdog for a silent stream
+
+- **The 28 ACK timeouts.** The server recomputes folders synchronously between `EndOfQueue` and the pull phase, and waits for staging space or a slow claim in the
+  pull loop, saying nothing for minutes while the client allowed 30 s. The server now sends `Heartbeat` (every 5 s) in both waits; an older client counts any message
+  as activity and ignores the unknown one. The client watchdog also covers the scanning phase (a `Send` blocked on flow control against a server that stopped
+  reading) and cancels the stream when ACKs or the Stop are owed and nothing came for `ackIdleTimeout`.
+- **Rejected events are told and logged without data.** The client gets the SQLSTATE class, never the database's text (it quotes the row); the log carries the source id
+  and the class. Paths and full errors appear only with `--verbose`. Failed pulls log the source and blob, no path.
+
+### D212. Live downloads: the daemon attaches, the relay verifies before releasing
+
+- **A separate `Attach` stream.** `cafi-client daemon` stays attached (heartbeats both ways every 30 s, dropped after 90 s of silence, reconnect with backoff 1 s to 5 min and
+  jitter) independently of scans, so downloads need neither content indexation nor a scan session. Scans keep serving pulls under `--max-pulls`; downloads have their
+  own opt-out and limits (`--max-downloads 0` never attaches; `PullRequest.download` keeps the two channels apart, each refusing the other's requests).
+- **Exact identity only.** `download.Service` takes a `Target` (source, relative path, BLAKE3, size) already authorized by the caller. The relay asks the client holding
+  exactly that source for exactly that path; it never looks for another holder of the digest and an unattached source is `ErrOffline`. The client opens each component
+  relative to the previous one without following links and streams the descriptor it stat'ed.
+- **Store and forward.** The relay writes the stream into a private file unlinked at creation (a crash leaves nothing), bounded by a disk budget, a per-client slot count,
+  a stall timeout and a total timeout, and releases it only when size and BLAKE3 equal the indexed ones. A file changed since the scan is `ErrChanged` and none of its bytes leave.
+  Cost: the first byte reaches the user after the whole transfer. Cancelling sends `CancelPull`; the file is deleted on `Close`.
+- **A newer attachment of a source replaces the older** (which is told to stop and does not retry quickly); the registry is in memory, one server instance.
+- **Not done.** `Range` requests, and a pre-verification pass on the client (the relay already refuses wrong bytes, a pass would only save the transfer).
+
 ### D230. `${NAME}` references in the auth file
 
 - **One generic mechanism, not per-field `*_env` settings.** Any string in `CAFI_AUTH_FILE` (`public_url`, `issuer`, `client_id`, `login_groups`, `audiences`, group-map entries...) may contain `${NAME}`;
