@@ -20,7 +20,7 @@ func expandConfig(c *Config, getenv func(string) string) error {
 
 func expandValue(v reflect.Value, path string, getenv func(string) string) error {
 	switch v.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if v.IsNil() {
 			return nil
 		}
