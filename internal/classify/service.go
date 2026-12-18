@@ -34,7 +34,7 @@ type LLM interface {
 type Embedder interface {
 	ActiveModel() *db.EmbedModel
 	QueryVector(ctx context.Context, q string) ([]float32, error)
-	LabelVectors(ctx context.Context, labels []string) (map[string][]float32, error)
+	LabelVectors(ctx context.Context, ownerID int, labels []string) (map[string][]float32, error)
 }
 
 // Metrics counts what the model did since the service was built.
@@ -77,9 +77,7 @@ type Service struct {
 	metrics Metrics
 	seen    struct {
 		sync.Mutex
-		known bool
-		up    bool
-		at    time.Time
+		byOwner map[int]llmSeen
 	}
 	instance string
 	wake     chan struct{}
@@ -169,21 +167,30 @@ func (s *Service) worker(ctx context.Context) {
 	}
 }
 
+// llmSeen is the last state of the endpoint written for one owner.
+type llmSeen struct {
+	up bool
+	at time.Time
+}
+
 // noteLLM records for the dashboard whether the endpoint answered. It writes when
 // the state changes and otherwise at most every 30 seconds.
-func (s *Service) noteLLM(ctx context.Context, up bool, model string, cause error) {
+func (s *Service) noteLLM(ctx context.Context, ownerID int, up bool, model string, cause error) {
 	s.seen.Lock()
-	if s.seen.known && s.seen.up == up && time.Since(s.seen.at) < 30*time.Second {
+	if last, ok := s.seen.byOwner[ownerID]; ok && last.up == up && time.Since(last.at) < 30*time.Second {
 		s.seen.Unlock()
 		return
 	}
-	s.seen.known, s.seen.up, s.seen.at = true, up, time.Now()
+	if s.seen.byOwner == nil {
+		s.seen.byOwner = map[int]llmSeen{}
+	}
+	s.seen.byOwner[ownerID] = llmSeen{up: up, at: time.Now()}
 	s.seen.Unlock()
 	msg := ""
 	if cause != nil {
-		msg = cause.Error()
+		msg = "LLM endpoint unavailable"
 	}
-	if err := s.DB.SetLLMState(context.WithoutCancel(ctx), up, model, publicEndpoint(s.LLMCfg.Endpoint), msg); err != nil {
+	if err := s.DB.SetLLMState(context.WithoutCancel(ctx), ownerID, up, model, publicEndpoint(s.LLMCfg.Endpoint), msg); err != nil {
 		s.Log.Warn("classification: cannot record the state of the LLM endpoint", "error", err)
 	}
 }
@@ -206,7 +213,6 @@ func (s *Service) waitEndpoint(ctx context.Context) {
 	first := true
 	for ctx.Err() == nil {
 		err := s.LLM.Ping(ctx)
-		s.noteLLM(ctx, err == nil, "", err)
 		if err == nil {
 			s.Log.Info("classification: the LLM endpoint is back")
 			return
@@ -236,7 +242,6 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 	err = s.process(ctx, c)
 	switch {
 	case err == nil:
-		s.noteLLM(ctx, true, "", nil)
 		return true, s.DB.FinishClassification(context.WithoutCancel(ctx), c.SourceID, c.Path, db.ClassifyDone, "")
 	case errors.Is(err, errSkipped):
 		return true, s.DB.FinishClassification(ctx, c.SourceID, c.Path, db.ClassifySkipped, err.Error())
@@ -250,7 +255,7 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 		if errors.As(err, &ue) {
 			cause = ue.Cause
 		}
-		s.noteLLM(ctx, false, "", cause)
+		s.noteLLM(ctx, c.OwnerID, false, "", cause)
 		return true, fmt.Errorf("%w: %v", ErrUnavailable, cause)
 	default:
 		failed, e := s.DB.RetryClassification(ctx, c.SourceID, c.Path, 30*time.Second*time.Duration(c.Attempts+1), s.Cfg.MaxAttempts, err.Error())
@@ -304,12 +309,12 @@ func (s *Service) process(ctx context.Context, c *db.ClassifyClaim) error {
 	if err != nil {
 		return err
 	}
-	s.noteLLM(ctx, true, model, nil)
+	s.noteLLM(ctx, c.OwnerID, true, model, nil)
 	sum, err := s.builder.Build(ctx, f)
 	if err != nil {
 		return err
 	}
-	if sum.Vocabulary, err = s.vocabulary(ctx); err != nil {
+	if sum.Vocabulary, err = s.vocabulary(ctx, c.OwnerID); err != nil {
 		return err
 	}
 	if sum.Examples, err = s.examples(ctx, f, sum); err != nil {
@@ -337,7 +342,7 @@ func (s *Service) process(ctx context.Context, c *db.ClassifyClaim) error {
 	if err != nil || cur == nil {
 		return err
 	}
-	if err := s.scoreCoherence(ctx, f, cur); err != nil {
+	if err := s.scoreCoherence(ctx, c.OwnerID, f, cur); err != nil {
 		return err
 	}
 	// The baseline of the next rescan.

@@ -56,7 +56,11 @@ func (s *Service) Compare(ctx context.Context, sourceID int, prefix, a, b string
 	if err != nil {
 		return nil, err
 	}
-	res, err := LoadResolver(ctx, s.DB)
+	ownerID, err := s.DB.SourceOwner(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	res, err := LoadResolver(ctx, s.DB, ownerID)
 	if err != nil {
 		return nil, err
 	}

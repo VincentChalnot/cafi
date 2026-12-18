@@ -115,6 +115,7 @@ type srcRules struct {
 type Scope struct {
 	UserID int
 	srcs   map[int]*srcRules
+	narrow []Narrow
 }
 
 // Clean normalises a path prefix: no leading or trailing slash.
@@ -129,7 +130,7 @@ func covers(prefix, path string) bool {
 // only reduce what its user has. readOnly caps the permissions at browse and
 // content (a "read" web token).
 func Compile(userID int, owned []int, grants []Grant, narrow []Narrow, readOnly bool) Scope {
-	s := Scope{UserID: userID, srcs: map[int]*srcRules{}}
+	s := Scope{UserID: userID, srcs: map[int]*srcRules{}, narrow: narrow}
 	get := func(id int) *srcRules {
 		if s.srcs[id] == nil {
 			s.srcs[id] = &srcRules{}
@@ -188,6 +189,10 @@ func Compile(userID int, owned []int, grants []Grant, narrow []Narrow, readOnly 
 	}
 	return s
 }
+
+// Unrestricted means the authenticated credential is not narrowed by source,
+// prefix or permission. The token's read-only ceiling still applies.
+func (s Scope) Unrestricted() bool { return s.UserID > 0 && s.narrow == nil }
 
 func (s Scope) ids() []int {
 	out := make([]int, 0, len(s.srcs))

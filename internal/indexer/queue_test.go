@@ -322,9 +322,9 @@ func TestBackfillQueuesOldBlobsAndMatchesAgainAfterAConfigChange(t *testing.T) {
 	rel := e.write("old/a.txt", "an old blob\n")
 	p := filepath.Join(e.root, rel)
 	hash := e.hashOfFile(p)
-	id, _ := e.d.UpsertBlob(ctx, hash, "text/plain; charset=utf-8", 12)
+	id, _ := e.d.UpsertBlob(ctx, e.source, hash, "text/plain; charset=utf-8", 12)
 	_ = e.d.UpsertFilePath(ctx, e.source, "old", "a.txt", id, 1)
-	pdf, _ := e.d.UpsertBlob(ctx, "pdfhash", "application/pdf", 100)
+	pdf, _ := e.d.UpsertBlob(ctx, e.source, "pdfhash", "application/pdf", 100)
 	_ = e.d.UpsertFilePath(ctx, e.source, "old", "a.pdf", pdf, 1)
 	e.svc.backfill(ctx)
 	if r := e.row(id); r.Status != db.QueuePending {

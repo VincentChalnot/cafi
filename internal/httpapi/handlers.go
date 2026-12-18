@@ -55,10 +55,11 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, p *authn.Princi
 		auth["csrf_token"] = p.CSRF
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":       user,
-		"scope":      p.Scope,
-		"expires_at": p.ExpiresAt.UTC().Format(time.RFC3339),
-		"auth":       auth,
+		"user":              user,
+		"scope":             p.Scope,
+		"can_manage_spaces": p.Scope == ScopeAdmin && p.Access.Unrestricted(),
+		"expires_at":        p.ExpiresAt.UTC().Format(time.RFC3339),
+		"auth":              auth,
 		"server": map[string]any{
 			"version":      Version,
 			"capabilities": s.capabilities(),
@@ -77,6 +78,7 @@ func (s *Server) authMethods(ctx context.Context) []string {
 }
 
 type sourceDTO struct {
+	ID             int     `json:"id"`
 	Code           string  `json:"code"`
 	Strategy       string  `json:"strategy"`
 	Path           *string `json:"path"`
@@ -107,7 +109,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *authn.Princi
 	out := make([]sourceDTO, 0, len(list))
 	for _, src := range list {
 		out = append(out, sourceDTO{
-			Code: src.Code, Strategy: strategyName(src.Strategy), Path: src.Path,
+			ID: src.ID, Code: src.Code, Strategy: strategyName(src.Strategy), Path: src.Path,
 			FileCount: src.FileCount, TotalSize: src.TotalSize,
 			LastSeenAt: timePtr(src.LastSeenAt), Online: false,
 			FoldersBuiltAt: timePtr(src.FoldersBuiltAt),
@@ -144,6 +146,11 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request, p *authn.Principa
 }
 
 type blobPathDTO struct {
+	FileID   string `json:"file_id"`
+	SourceID int    `json:"source_id,omitempty"`
+	SpaceID  string `json:"space_id,omitempty"`
+	Owner    string `json:"owner"`
+	Access   string `json:"access"`
 	Source   string `json:"source"`
 	Folder   string `json:"folder"`
 	Filename string `json:"filename"`
@@ -159,7 +166,7 @@ func joinPath(folder, filename string) string {
 }
 
 func pathDTO(p db.BlobPath) blobPathDTO {
-	return blobPathDTO{Source: p.Source, Folder: p.Folder, Filename: p.Filename, Path: joinPath(p.Folder, p.Filename), Mtime: rfc3339(p.Mtime)}
+	return blobPathDTO{FileID: p.FileID, SourceID: p.SourceID, SpaceID: p.SpaceID, Owner: p.Owner, Access: p.Access, Source: p.Source, Folder: p.Folder, Filename: p.Filename, Path: joinPath(p.Folder, p.Filename), Mtime: rfc3339(p.Mtime)}
 }
 
 // GET /api/v1/blobs/{blake3}

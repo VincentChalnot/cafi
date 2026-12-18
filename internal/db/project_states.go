@@ -42,7 +42,7 @@ func (d *DB) SetProjectState(ctx context.Context, sc authz.Scope, userID int, f 
 	if f.Project == nil || (f.Project.Role != "root" && f.Project.Role != "subproject") {
 		return nil, ErrNotAProject
 	}
-	if !sc.Can(authz.Decide, f.SourceID, f.Path) {
+	if userID != sc.UserID || !sc.Can(authz.Browse, f.SourceID, f.Path) || !sc.Can(authz.Decide, f.SourceID, f.Path) {
 		return nil, ErrNoPermission
 	}
 	ok := false
@@ -108,7 +108,7 @@ func (d *DB) ProjectCatalogueStats(ctx context.Context, sc authz.Scope, sourceID
 	var a sqlArgs
 	err = d.Pool.QueryRow(ctx, `
 		SELECT count(*), count(*) FILTER (WHERE c.state IN ('active', 'archived', 'abandoned')),
-		       coalesce(sum(f.total_size) FILTER (WHERE c.state = 'archived'), 0)::bigint
+		       coalesce(sum(`+visCol(sc, &a, "f", "total_size")+`) FILTER (WHERE c.state = 'archived'), 0)::bigint
 		  FROM folders f LEFT JOIN current_project_states c ON c.source_id = f.source_id AND c.path = f.path
 		 WHERE f.project_role = 'root' AND f.source_id = ANY(`+a.add(sourceIDs)+`) AND `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path"), a.vals...).Scan(&total, &settled, &archivedBytes)
 	return

@@ -443,14 +443,14 @@ func TestDashboardShowsTheWholePipeline(t *testing.T) {
 		t.Errorf("llm/embedding: %v %v", llm, r.body["embedding"])
 	}
 
-	if err := e.d.SetLLMState(ctx, false, "qwen", "http://llm:8080", "connection refused"); err != nil {
+	if err := e.d.SetLLMState(ctx, e.userID, false, "qwen", "http://llm:8080", "connection refused"); err != nil {
 		t.Fatal(err)
 	}
 	llm = e.get("/api/v1/dashboard").body["llm"].(map[string]any)
 	if llm["state"] != "down" || llm["last_error"] != "connection refused" || llm["endpoint"] != "http://llm:8080" || llm["last_ok_at"] != nil {
 		t.Errorf("down: %v", llm)
 	}
-	if err := e.d.SetLLMState(ctx, true, "", "", ""); err != nil {
+	if err := e.d.SetLLMState(ctx, e.userID, true, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	llm = e.get("/api/v1/dashboard").body["llm"].(map[string]any)

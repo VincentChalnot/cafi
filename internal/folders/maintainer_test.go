@@ -24,7 +24,7 @@ func TestMaintainerRebuildsScheduledSourcesAndBackfills(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		blob, _ := d.UpsertBlob(ctx, "hash-"+code, "text/plain", 10)
+		blob, _ := d.UpsertBlob(ctx, id, "hash-"+code, "text/plain", 10)
 		if err := d.UpsertFilePath(ctx, id, "dir/sub", "f.txt", blob, 100); err != nil {
 			t.Fatal(err)
 		}
@@ -76,7 +76,7 @@ func TestMaintainerTellsWhenASourceWasRebuilt(t *testing.T) {
 	}
 	uid, _ := d.CreateUser(ctx, "vincent")
 	id, _ := d.CreateSource(ctx, uid, "a", 0, nil)
-	blob, _ := d.UpsertBlob(ctx, "h", "text/plain", 10)
+	blob, _ := d.UpsertBlob(ctx, id, "h", "text/plain", 10)
 	_ = d.UpsertFilePath(ctx, id, "dir", "f.txt", blob, 100)
 
 	m := NewMaintainer(d, 10*time.Millisecond)

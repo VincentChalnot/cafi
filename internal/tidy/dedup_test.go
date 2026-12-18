@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/VincentChalnot/cafi/internal/authz"
-	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/duplicates"
 )
 
@@ -168,46 +167,104 @@ func TestACopyInAProtectedTreeIsLeftAlone(t *testing.T) {
 	}
 }
 
-func TestDedupPermissionsAndVisibility(t *testing.T) {
+// A decision about a cluster concerns every copy: a credential that cannot see or cannot decide on all of
+// them records nothing, whatever it holds elsewhere.
+func TestDedupNeedsAuthorityOnEveryMember(t *testing.T) {
 	w, dups := dupWorld(t)
 	ctx := context.Background()
 	w.fileBlob(wfile{"Perso/Secret", "facture.pdf", 5000, wMtime - 5000}, "dup-blob")
 	w.rebuild()
 	buildClusters(t, w)
-	for _, g := range []db.NewGrant{
-		{UserID: &w.partner, SourceID: w.home, Perms: []authz.Perm{authz.Browse, authz.Plan}},
-		{UserID: &w.partner, SourceID: w.home, Prefix: "Perso", Deny: true, Perms: authz.All},
-	} {
-		if _, err := w.d.AddGrant(ctx, g); err != nil {
-			t.Fatal(err)
-		}
-	}
-	partner := w.scopeOf(w.partner)
-	id := clusterOf(t, w, dups, partner)
-	if _, err := w.store.ResolveCluster(ctx, partner, w.partner, dups, id, ResolveRequest{Action: DedupKeep}); !errors.Is(err, ErrForbidden) {
+	id := clusterOf(t, w, dups, w.sc)
+
+	// No decide permission at all.
+	reader := w.narrowed([]authz.Perm{authz.Browse, authz.Plan})
+	if _, err := w.store.ResolveCluster(ctx, reader, w.vincent, dups, id, ResolveRequest{Action: DedupKeep}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("deciding needs the decide permission: %v", err)
 	}
-	if _, err := w.d.AddGrant(ctx, db.NewGrant{UserID: &w.partner, SourceID: w.home, Perms: []authz.Perm{authz.Decide}}); err != nil {
-		t.Fatal(err)
-	}
-	partner = w.scopeOf(w.partner)
-	res, err := w.store.ResolveCluster(ctx, partner, w.partner, dups, id, ResolveRequest{Action: DedupKeep})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The oldest copy is the hidden one: the partner never keeps it nor quarantines it; their own oldest stays.
-	if res.Created != 2 || res.Kept[0] != "home:Documents/Factures/facture.pdf" {
-		t.Fatalf("%+v", res)
-	}
-	for _, o := range w.ops(res.PlanID, OpFilter{}) {
-		if strings.HasPrefix(o.SrcPath, "Perso") {
-			t.Fatalf("%+v", o)
+	// Decide on an unrelated subtree does not reach the copies.
+	elsewhere := w.narrowedBy([]authz.Narrow{{SourceID: w.home, Perms: []authz.Perm{authz.Browse, authz.Plan}}, {SourceID: w.home, Prefix: "Misc", Perms: []authz.Perm{authz.Decide}}})
+	for _, action := range []string{DedupKeepAll, DedupNotDuplicates, DedupKeep} {
+		if _, err := w.store.ResolveCluster(ctx, elsewhere, w.vincent, dups, id, ResolveRequest{Action: action}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("%s with decide on an unrelated folder: %v", action, err)
 		}
 	}
-	// Nor does a cluster the caller does not see exist for them.
+	// A copy the credential cannot see: it cannot settle for the whole cluster.
+	blind := w.narrowed([]authz.Perm{authz.Browse, authz.Plan, authz.Decide}, "Perso")
+	if _, err := w.store.ResolveCluster(ctx, blind, w.vincent, dups, id, ResolveRequest{Action: DedupNotDuplicates}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a cluster with a hidden member: %v", err)
+	}
+	// Removing a copy needs plan on it, not only decide.
+	noPlan := w.narrowed([]authz.Perm{authz.Browse, authz.Decide})
+	if _, err := w.store.ResolveCluster(ctx, noPlan, w.vincent, dups, id, ResolveRequest{Action: DedupKeep}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("keep without plan: %v", err)
+	}
+	if revs, _ := w.store.Reviews(ctx, w.sc, dups, 0, 10); len(revs) != 0 {
+		t.Fatalf("a refused decision left a review: %+v", revs)
+	}
+	// With everything the owner decides; the hidden oldest copy stays.
+	res, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep})
+	if err != nil || res.Created != 3 || res.Kept[0] != "home:Perso/Secret/facture.pdf" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	// A stranger has no cluster to decide.
 	stranger, _ := w.d.CreateUser(ctx, "stranger")
 	if _, err := w.store.ResolveCluster(ctx, w.scopeOf(stranger), stranger, dups, id, ResolveRequest{Action: DedupNotDuplicates}); err == nil {
 		t.Fatal("a stranger decided a cluster")
+	}
+	// A scope cannot act for someone else.
+	if _, err := w.store.ResolveCluster(ctx, w.sc, w.partner, dups, id, ResolveRequest{Action: DedupNotDuplicates}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("deciding in another user's name: %v", err)
+	}
+}
+
+// What a decision says about the kept copy must not reach a credential that cannot see it: the reviews, the
+// operations, their events and the approved revision are withheld as a whole, and come back for the owner.
+func TestAKeptCopyTheCredentialCannotSeeStaysOutOfEveryRecord(t *testing.T) {
+	w, dups := dupWorld(t)
+	ctx := context.Background()
+	id := clusterOf(t, w, dups, w.sc)
+	res, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep})
+	if err != nil || res.Kept[0] != "home:Documents/Factures/facture.pdf" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := w.store.Approve(ctx, w.sc, w.vincent, res.PlanID, ApproveRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	// The removed copies are visible, the kept one (Documents) is not.
+	outside := w.narrowed([]authz.Perm{authz.Browse, authz.Plan}, "Documents")
+	if revs, err := w.store.Reviews(ctx, outside, dups, 0, 10); err != nil || len(revs) != 0 {
+		t.Fatalf("a review that names a copy the credential cannot see: %+v %v", revs, err)
+	}
+	if rows, total, err := w.store.ListOps(ctx, outside, res.PlanID, OpFilter{Limit: 10}); err != nil || len(rows) != 0 || total != 0 {
+		t.Fatalf("operations that name the kept copy in their rationale: %d %d %v", len(rows), total, err)
+	}
+	if evs, err := w.store.Events(ctx, outside, res.PlanID, 100); err != nil || len(evs) != 0 {
+		t.Fatalf("events of those operations: %+v %v", evs, err)
+	}
+	if revs, err := w.store.Revisions(ctx, outside, res.PlanID); err != nil || len(revs) != 0 {
+		t.Fatalf("a revision whose operations name the kept copy: %+v %v", revs, err)
+	}
+	if _, err := w.store.GetRevision(ctx, outside, res.PlanID, 1); err == nil {
+		t.Fatal("the revision is readable")
+	}
+	// The owner reads all of it.
+	if revs, _ := w.store.Reviews(ctx, w.sc, dups, 0, 10); len(revs) != 1 {
+		t.Fatalf("%+v", revs)
+	}
+	if rows, _, _ := w.store.ListOps(ctx, w.sc, res.PlanID, OpFilter{Limit: 10}); len(rows) != 2 {
+		t.Fatalf("%d", len(rows))
+	}
+	if revs, _ := w.store.Revisions(ctx, w.sc, res.PlanID); len(revs) != 1 {
+		t.Fatalf("%+v", revs)
+	}
+	// Once the credential sees the kept copy too, it reads them.
+	wide := w.narrowed([]authz.Perm{authz.Browse, authz.Plan})
+	if revs, _ := w.store.Reviews(ctx, wide, dups, 0, 10); len(revs) != 1 {
+		t.Fatalf("%+v", revs)
+	}
+	if rows, _, _ := w.store.ListOps(ctx, wide, res.PlanID, OpFilter{Limit: 10}); len(rows) != 2 {
+		t.Fatalf("%d", len(rows))
 	}
 }
 

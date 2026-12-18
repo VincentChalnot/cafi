@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/VincentChalnot/cafi/internal/authz"
+	"github.com/VincentChalnot/cafi/internal/db"
 )
 
 // RevisionFormat is the format of the revisions approved now. Format 2 hashes the verification basis of
@@ -281,7 +282,8 @@ func (s *Store) Revisions(ctx context.Context, sc authz.Scope, planID int64) ([]
 	if _, err := s.loadPlan(ctx, sc, planID); err != nil {
 		return nil, err
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT `+revColumns+` FROM tidy_revisions r JOIN tidy_plans p ON p.id = r.plan_id JOIN users u ON u.id = r.approved_by WHERE r.plan_id = $1 ORDER BY r.rev DESC`, planID)
+	var a sqlArgs
+	rows, err := s.Pool.Query(ctx, `SELECT `+revColumns+` FROM tidy_revisions r JOIN tidy_plans p ON p.id = r.plan_id JOIN users u ON u.id = r.approved_by WHERE r.plan_id = `+a.add(planID)+` AND `+revisionVisible(sc, &a)+` ORDER BY r.rev DESC`, a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -303,12 +305,21 @@ func (s *Store) GetRevision(ctx context.Context, sc authz.Scope, planID int64, r
 	if _, err := s.loadPlan(ctx, sc, planID); err != nil {
 		return nil, err
 	}
-	r, err := scanRevision(s.Pool.QueryRow(ctx, `SELECT `+revColumns+` FROM tidy_revisions r JOIN tidy_plans p ON p.id = r.plan_id JOIN users u ON u.id = r.approved_by WHERE r.plan_id = $1 AND r.rev = $2`, planID, rev))
+	var a sqlArgs
+	r, err := scanRevision(s.Pool.QueryRow(ctx, `SELECT `+revColumns+` FROM tidy_revisions r JOIN tidy_plans p ON p.id = r.plan_id JOIN users u ON u.id = r.approved_by WHERE r.plan_id = `+a.add(planID)+` AND r.rev = `+a.add(rev)+` AND `+revisionVisible(sc, &a), a.vals...))
 	if err != nil {
 		return nil, err
 	}
 	s.restrict(sc, r)
 	return r, nil
+}
+
+// The rationale, basis and checksum form one immutable document. Withhold
+// it as a whole if any duplicate reference cannot be authorized.
+func revisionVisible(sc authz.Scope, a *sqlArgs) string {
+	return `NOT EXISTS (SELECT FROM jsonb_array_elements(r.ops) item
+		LEFT JOIN tidy_ops o ON o.id = (item->>'id')::bigint AND o.plan_id = r.plan_id
+		WHERE item->>'kind' = 'delete_copy' AND NOT ` + db.DuplicateLocationsVisible(sc, a.add, "o.duplicate_locations") + `)`
 }
 
 func (s *Store) restrict(sc authz.Scope, r *Revision) {

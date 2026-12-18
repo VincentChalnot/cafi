@@ -52,7 +52,7 @@ func (w *World) Index(rel, blake3 string, size, mtime int64) int {
 func (w *World) IndexMime(rel, blake3, mime string, size, mtime int64) int {
 	w.T.Helper()
 	ctx := context.Background()
-	blob, err := w.DB.UpsertBlob(ctx, blake3, mime, size)
+	blob, err := w.DB.UpsertBlob(ctx, w.SourceID, blake3, mime, size)
 	if err != nil {
 		w.T.Fatal(err)
 	}

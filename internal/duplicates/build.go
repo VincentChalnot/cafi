@@ -22,6 +22,7 @@ const DefaultNearThreshold = 6
 
 // BuildOptions configure BuildClusters.
 type BuildOptions struct {
+	OwnerID int // zero builds each owner's index independently
 	// NearThreshold is the maximum Hamming distance of linked images (0..15).
 	NearThreshold int
 	Progress      func(string)
@@ -70,11 +71,56 @@ func BuildClusters(ctx context.Context, pool *pgxpool.Pool, opt BuildOptions) (*
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	params, _ := json.Marshal(map[string]any{"near_threshold": opt.NearThreshold})
-	if err := tx.QueryRow(ctx, `INSERT INTO duplicate_builds (params) VALUES ($1) RETURNING id`, params).Scan(&rep.BuildID); err != nil {
+	// Serialize replacements per owner, in the same order even for two full builds.
+	rows, err := tx.Query(ctx, `SELECT id FROM users u WHERE ($1::int = 0 OR id = $1)
+		AND EXISTS (SELECT FROM sources s WHERE s.user_id = u.id AND s.retired_at IS NULL)
+		ORDER BY id FOR NO KEY UPDATE`, opt.OwnerID)
+	if err != nil {
 		return nil, err
 	}
-	w := &writer{tx: tx, build: rep.BuildID}
+	owners, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, err
+	}
+	for _, owner := range owners {
+		r, err := buildOwner(ctx, tx, owner, opt, say)
+		if err != nil {
+			return nil, err
+		}
+		if len(owners) == 1 {
+			return r, tx.Commit(ctx)
+		}
+		rep.HashedImages += r.HashedImages
+		rep.FlatImages += r.FlatImages
+		rep.ChainedNear += r.ChainedNear
+		for distance, n := range r.NearByDistance {
+			rep.NearByDistance[distance] += n
+		}
+		rep.Exact.add(r.Exact)
+		rep.Near.add(r.Near)
+		rep.Visual.add(r.Visual)
+	}
+	rep.Seconds = time.Since(start).Seconds()
+	return rep, tx.Commit(ctx)
+}
+
+func (k *KindStats) add(other KindStats) {
+	k.Clusters += other.Clusters
+	k.Members += other.Members
+	k.ReclaimableBytes += other.ReclaimableBytes
+}
+
+func buildOwner(ctx context.Context, tx pgx.Tx, owner int, opt BuildOptions, say func(string, ...any)) (*BuildReport, error) {
+	start := time.Now()
+	rep := &BuildReport{NearThreshold: opt.NearThreshold, NearByDistance: map[int]int{}}
+	if _, err := tx.Exec(ctx, `DELETE FROM duplicate_builds WHERE owner_id = $1`, owner); err != nil {
+		return nil, err
+	}
+	params, _ := json.Marshal(map[string]any{"near_threshold": opt.NearThreshold})
+	if err := tx.QueryRow(ctx, `INSERT INTO duplicate_builds (owner_id, params) VALUES ($1, $2) RETURNING id`, owner, params).Scan(&rep.BuildID); err != nil {
+		return nil, err
+	}
+	w := &writer{tx: tx, build: rep.BuildID, owner: owner}
 
 	if err := buildExact(ctx, tx, w, rep); err != nil {
 		return nil, fmt.Errorf("exact clusters: %w", err)
@@ -97,16 +143,14 @@ func BuildClusters(ctx context.Context, pool *pgxpool.Pool, opt BuildOptions) (*
 	if _, err := tx.Exec(ctx, `UPDATE duplicate_builds SET stats = $2 WHERE id = $1`, rep.BuildID, stats); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM duplicate_builds WHERE id <> $1`, rep.BuildID); err != nil {
-		return nil, err
-	}
-	return rep, tx.Commit(ctx)
+	return rep, nil
 }
 
 // writer inserts clusters and their members.
 type writer struct {
 	tx      pgx.Tx
 	build   int
+	owner   int
 	members [][]any
 }
 
@@ -151,9 +195,9 @@ func buildExact(ctx context.Context, tx pgx.Tx, w *writer, rep *BuildReport) err
 	rows, err := tx.Query(ctx, `
 SELECT fp.blob_id, b.size, fp.id, fp.folder, fp.filename, fp.mtime
   FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
- WHERE fp.deleted_at IS NULL AND b.size > 0
-   AND fp.blob_id IN (SELECT blob_id FROM file_paths WHERE deleted_at IS NULL GROUP BY blob_id HAVING count(*) > 1)
- ORDER BY fp.blob_id, fp.id`)
+ WHERE b.owner_id = $1 AND fp.deleted_at IS NULL AND b.size > 0
+   AND EXISTS (SELECT FROM file_paths other WHERE other.blob_id = fp.blob_id AND other.deleted_at IS NULL AND other.id <> fp.id)
+ ORDER BY fp.blob_id, fp.id`, w.owner)
 	if err != nil {
 		return err
 	}
@@ -252,9 +296,9 @@ func round3(f float64) float64 { return float64(int(f*1000+0.5)) / 1000 }
 // buildNear: blobs whose pHashes are within the threshold, single linkage.
 func buildNear(ctx context.Context, tx pgx.Tx, w *writer, rep *BuildReport, threshold int, say func(string, ...any)) error {
 	rows, err := tx.Query(ctx, `
-SELECT p.blob_id, p.phash, p.flat FROM blob_phash p
- WHERE EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = p.blob_id AND fp.deleted_at IS NULL)
- ORDER BY p.blob_id`)
+SELECT p.blob_id, p.phash, p.flat FROM blob_phash p JOIN blobs b ON b.id = p.blob_id
+ WHERE b.owner_id = $1 AND EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = p.blob_id AND fp.deleted_at IS NULL)
+ ORDER BY p.blob_id`, w.owner)
 	if err != nil {
 		return err
 	}
@@ -333,9 +377,12 @@ func buildVisual(ctx context.Context, tx pgx.Tx, w *writer, rep *BuildReport) er
 	rows, err := tx.Query(ctx, `
 SELECT f.duplicate_group, f.blob_id
   FROM imported_files f JOIN imports i ON i.id = f.import_id
+  JOIN sources s ON s.id = i.source_id JOIN blobs b ON b.id = f.blob_id
  WHERE i.kind = 'immich' AND f.status = 'matched' AND f.duplicate_group IS NOT NULL
+   AND s.user_id = $1 AND s.retired_at IS NULL AND b.owner_id = $1
+   AND EXISTS (SELECT FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL)
  GROUP BY f.duplicate_group, f.blob_id
- ORDER BY f.duplicate_group, f.blob_id`)
+ ORDER BY f.duplicate_group, f.blob_id`, w.owner)
 	if err != nil {
 		return err
 	}

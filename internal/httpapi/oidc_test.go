@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/authn"
-	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/oidctest"
 	"github.com/VincentChalnot/cafi/internal/testdb"
@@ -504,13 +503,11 @@ func TestRevalidationBitesWithinTheDelay(t *testing.T) {
 	}
 }
 
-const mappedHousehold = "[[auth.group_map]]\nclaim_group = \"cafi-family\"\ngroup = \"household\"\n"
-
 func TestRefreshRejectsAnotherIdentity(t *testing.T) {
 	for _, via := range []string{"id_token", "userinfo", "changed issuer"} {
 		t.Run(via, func(t *testing.T) {
-			e := newOIDCEnv(t, oidcOpts{tail: mappedHousehold})
-			e.idp.AddUser(oidctest.User{Sub: "other", Groups: []string{"cafi-users", "cafi-family"}})
+			e := newOIDCEnv(t, oidcOpts{})
+			e.idp.AddUser(oidctest.User{Sub: "other", Groups: []string{"cafi-users"}})
 			b := e.browser()
 			b.login("")
 			before := e.idp.TokenHits()
@@ -531,8 +528,8 @@ func TestRefreshRejectsAnotherIdentity(t *testing.T) {
 				t.Error("sent a refresh token after the issuer changed")
 			}
 			var n int
-			if err := e.d.Pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM group_members) + (SELECT count(*) FROM sessions)`).Scan(&n); err != nil || n != 0 {
-				t.Fatalf("foreign membership or live session: count=%d, err=%v", n, err)
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT count(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("live session: count=%d, err=%v", n, err)
 			}
 		})
 	}
@@ -561,30 +558,6 @@ func TestRefreshRotationSurvivesUserInfoOutage(t *testing.T) {
 	e.clock.Advance(time.Minute)
 	if code, _ := b.session(); code != http.StatusOK || !sessionFreshness(t, e).After(before) {
 		t.Fatalf("retry with rotated credential failed: %d", code)
-	}
-}
-
-func TestRefreshRotationSurvivesGroupFailure(t *testing.T) {
-	e := newOIDCEnv(t, oidcOpts{tail: mappedHousehold})
-	b := e.browser()
-	b.login("")
-	e.idp.SetUser(oidctest.User{Sub: "sub-alice", Groups: []string{"cafi-users", "cafi-family"}})
-	before := sessionFreshness(t, e)
-	e.clock.Advance(16 * time.Minute)
-	if _, err := e.d.Pool.Exec(t.Context(), `ALTER TABLE group_members ADD CONSTRAINT reject_sync CHECK (origin <> 'idp')`); err != nil {
-		t.Fatal(err)
-	}
-	if code, _ := b.session(); code != http.StatusInternalServerError || !sessionFreshness(t, e).Equal(before) {
-		t.Fatalf("failed refresh: status=%d, want 500 and unchanged freshness", code)
-	}
-	if _, err := e.d.Pool.Exec(t.Context(), `ALTER TABLE group_members DROP CONSTRAINT reject_sync`); err != nil {
-		t.Fatal(err)
-	}
-	if code, _ := b.session(); code != http.StatusOK || !sessionFreshness(t, e).After(before) {
-		t.Fatalf("retry with rotated credential failed: %d", code)
-	}
-	if auditCount(t, e, "group_synced") != 1 {
-		t.Fatal("retry did not apply the new membership exactly once")
 	}
 }
 
@@ -953,73 +926,6 @@ func TestKeyRotationAndUnknownKeys(t *testing.T) {
 	}
 }
 
-func TestGroupsFollowTheProviderAndGrantsFollowGroups(t *testing.T) {
-	ctx := context.Background()
-	e := newOIDCEnv(t, oidcOpts{tail: "[[auth.group_map]]\nclaim_group = \"cafi-family\"\ngroup = \"household\"\n"})
-	alice := oidctest.User{Sub: "sub-alice", Username: "alice", Email: "alice@example.net", Name: "Alice", Groups: []string{"cafi-users", "cafi-family"}}
-	e.idp.SetUser(alice)
-	gid, err := e.d.EnsureGroup(ctx, "household", "local")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bob, _ := e.d.CreateUser(ctx, "bob")
-	if err := e.d.SetMember(ctx, gid, bob, true); err != nil {
-		t.Fatal(err)
-	}
-	home, err := e.d.ResolveSource(ctx, "home", "vincent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.d.AddGrant(ctx, db.NewGrant{GroupID: &gid, SourceID: home, Perms: authz.Roles["reader"]}); err != nil {
-		t.Fatal(err)
-	}
-	members := func() string {
-		ms, _ := e.d.GroupMembers(ctx, gid)
-		return strings.Join(ms, ",")
-	}
-	sources := func(b *browser) int {
-		_, body := b.get("/api/v1/sources")
-		var m map[string]any
-		_ = json.Unmarshal(body, &m)
-		return len(list(m["sources"]))
-	}
-
-	b := e.browser()
-	b.login("")
-	if got := members(); got != "alice,bob" {
-		t.Fatalf("members after login: %s", got)
-	}
-	if sources(b) != 1 {
-		t.Fatal("a member of the household does not see the home source")
-	}
-	// Leaving the provider's group ends the membership at the next revalidation; bob, put there by hand, stays.
-	alice.Groups = []string{"cafi-users"}
-	e.idp.SetUser(alice)
-	e.clock.Advance(16 * time.Minute)
-	if sources(b) != 0 {
-		t.Error("the grant outlived the membership")
-	}
-	if got := members(); got != "bob" {
-		t.Errorf("members after the change: %s", got)
-	}
-	// And back: a new login restores it.
-	alice.Groups = []string{"cafi-users", "cafi-family"}
-	e.idp.SetUser(alice)
-	b = e.browser()
-	b.login("")
-	if members() != "alice,bob" || sources(b) != 1 {
-		t.Errorf("after coming back: %s", members())
-	}
-	// A group the provider does not map is never touched.
-	other, _ := e.d.EnsureGroup(ctx, "accounting", "local")
-	_ = e.d.SetMember(ctx, other, bob, true)
-	b2 := e.browser()
-	b2.login("")
-	if ms, _ := e.d.GroupMembers(ctx, other); strings.Join(ms, ",") != "bob" {
-		t.Errorf("an unmapped group changed: %v", ms)
-	}
-}
-
 func auditCount(t *testing.T, e *oidcEnv, action string) int {
 	t.Helper()
 	var n int
@@ -1029,23 +935,23 @@ func auditCount(t *testing.T, e *oidcEnv, action string) int {
 	return n
 }
 
-// Sign-ins, refusals, provisioning, linking, group changes and the end of sessions leave one row each, and no secret.
+// Sign-ins, refusals, provisioning, linking and the end of sessions leave one row each, and no secret.
 func TestAuthEventsAreAudited(t *testing.T) {
 	ctx := context.Background()
-	e := newOIDCEnv(t, oidcOpts{tail: "[[auth.group_map]]\nclaim_group = \"cafi-family\"\ngroup = \"household\"\n"})
+	e := newOIDCEnv(t, oidcOpts{})
 	alice := oidctest.User{Sub: "sub-alice", Username: "alice", Email: "alice@example.net", Name: "Alice", Groups: []string{"cafi-users", "cafi-family"}}
 	e.idp.SetUser(alice)
 
 	b := e.browser()
 	b.login("")
-	if auditCount(t, e, "login") != 1 || auditCount(t, e, "user_provisioned") != 1 || auditCount(t, e, "group_synced") != 1 {
-		t.Fatalf("after a first login: login %d, provisioned %d, group_synced %d", auditCount(t, e, "login"), auditCount(t, e, "user_provisioned"), auditCount(t, e, "group_synced"))
+	if auditCount(t, e, "login") != 1 || auditCount(t, e, "user_provisioned") != 1 {
+		t.Fatalf("after a first login: login %d, provisioned %d", auditCount(t, e, "login"), auditCount(t, e, "user_provisioned"))
 	}
 	// A second login of the same person: a login, nothing else.
 	b2 := e.browser()
 	b2.login("")
-	if auditCount(t, e, "login") != 2 || auditCount(t, e, "user_provisioned") != 1 || auditCount(t, e, "group_synced") != 1 {
-		t.Errorf("after a second login: login %d, provisioned %d, group_synced %d", auditCount(t, e, "login"), auditCount(t, e, "user_provisioned"), auditCount(t, e, "group_synced"))
+	if auditCount(t, e, "login") != 2 || auditCount(t, e, "user_provisioned") != 1 {
+		t.Errorf("after a second login: login %d, provisioned %d", auditCount(t, e, "login"), auditCount(t, e, "user_provisioned"))
 	}
 	// Refusals.
 	e.idp.AddUser(oidctest.User{Sub: "sub-eve", Username: "eve", Groups: []string{"strangers"}})

@@ -28,7 +28,7 @@ func run(t *testing.T, c *cobra.Command, args ...string) (string, error) {
 	return string(out), err
 }
 
-func TestGrantCommandsAndTheAuditTrailOfTheOperator(t *testing.T) {
+func TestSourceRetirementAndTheAuditTrailOfTheOperator(t *testing.T) {
 	pool, dsn := testdb.PoolDSN(t)
 	t.Setenv("DATABASE_URL", dsn)
 	t.Setenv("CAFI_JWT_SECRET", strings.Repeat("s", 40))
@@ -37,27 +37,19 @@ func TestGrantCommandsAndTheAuditTrailOfTheOperator(t *testing.T) {
 	if err := d.RunMigrations(ctx); err != nil {
 		t.Fatal(err)
 	}
-	vid, _ := d.CreateUser(ctx, "vincent")
 	if _, err := d.CreateUser(ctx, "partner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.CreateSource(ctx, vid, "home", 0, nil); err != nil {
-		t.Fatal(err)
-	}
-
 	steps := []struct {
 		c    *cobra.Command
 		args []string
 	}{
-		{groupCmd(), []string{"add", "household"}},
-		{groupCmd(), []string{"join", "household", "partner"}},
-		{grantCmd(), []string{"add", "--group", "household", "--source", "home", "--role", "curator", "--note", "the household"}},
-		{grantCmd(), []string{"add", "--user", "partner", "--source", "home", "--path", "Perso", "--deny", "--all"}},
-		{policyCmd(), []string{"owner_priority", "--source", "home"}},
+		{sourceCmd(), []string{"add", "partner", "home"}},
 		{userCmdForTest(), []string{"disable", "partner"}},
 		{userCmdForTest(), []string{"enable", "partner"}},
 		{webtokenCmd(), []string{"create", "partner", "--name", "laptop", "--narrow", "home:docs:browse"}},
 		{webtokenCmd(), []string{"revoke", "partner", "laptop"}},
+		{sourceCmd(), []string{"remove", "partner", "home"}},
 	}
 	for _, s := range steps {
 		if _, err := run(t, s.c, s.args...); err != nil {
@@ -65,38 +57,8 @@ func TestGrantCommandsAndTheAuditTrailOfTheOperator(t *testing.T) {
 		}
 	}
 
-	out, err := run(t, grantCmd(), "list", "--effective", "--user", "partner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"home (vincent)", "allow browse,content,decide,plan on the whole source (granted to group household)",
-		"DENY ", "on Perso (granted to user partner)", "except Perso"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("effective rights lack %q:\n%s", want, out)
-		}
-	}
-	if out, _ := run(t, grantCmd(), "list", "--source", "home"); !strings.Contains(out, "the household") || !strings.Contains(out, "DENY") {
-		t.Errorf("grant list:\n%s", out)
-	}
-	// A policy that does not exist, a role that does not exist, a permission that does not.
-	if _, err := run(t, policyCmd(), "quorum", "--source", "home"); err == nil {
-		t.Error("quorum is not implemented and says so")
-	}
-	if _, err := run(t, grantCmd(), "add", "--user", "partner", "--source", "home", "--role", "boss"); err == nil {
-		t.Error("an unknown role was accepted")
-	}
-	if _, err := run(t, grantCmd(), "add", "--user", "partner", "--group", "household", "--source", "home", "--all"); err == nil {
-		t.Error("a grant for a user and a group at once")
-	}
-	if _, err := run(t, grantCmd(), "rm", "999"); err == nil {
-		t.Error("removing a grant that does not exist")
-	}
-	if _, err := run(t, grantCmd(), "rm", "1"); err != nil {
-		t.Fatal(err)
-	}
-
 	// Each administrative action left one row, from the command line, without secrets.
-	want := map[string]int{"source_added": 0, "grant_added": 2, "grant_removed": 1, "policy_changed": 1, "user_disabled": 1, "user_enabled": 1, "token_created": 1, "token_revoked": 1}
+	want := map[string]int{"source_added": 1, "source_removed": 1, "user_disabled": 1, "user_enabled": 1, "token_created": 1, "token_revoked": 1}
 	rows, err := pool.Query(ctx, `SELECT action, via, subject::text FROM audit_log`)
 	if err != nil {
 		t.Fatal(err)

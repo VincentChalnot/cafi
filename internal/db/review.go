@@ -214,31 +214,32 @@ type LLMState struct {
 	UpdatedAt time.Time
 }
 
-// SetLLMState records that the endpoint answered (up) or did not (down). Since
-// moves only when the state changes.
-func (d *DB) SetLLMState(ctx context.Context, up bool, model, endpoint, errMsg string) error {
+// SetLLMState records that the endpoint answered (up) or did not (down) while
+// working for an owner. Since moves only when the state changes.
+func (d *DB) SetLLMState(ctx context.Context, ownerID int, up bool, model, endpoint, errMsg string) error {
 	state := "down"
 	if up {
 		state = "up"
 	}
 	_, err := d.Pool.Exec(ctx, `
-		INSERT INTO llm_state (state, last_ok_at, last_error, model, endpoint)
-		VALUES ($1, CASE WHEN $1 = 'up' THEN now() END, nullif($4, ''), nullif($2, ''), nullif($3, ''))
-		ON CONFLICT (id) DO UPDATE SET
+		INSERT INTO llm_state (owner_id, state, last_ok_at, last_error, model, endpoint)
+		VALUES ($5, $1, CASE WHEN $1 = 'up' THEN now() END, nullif($4, ''), nullif($2, ''), nullif($3, ''))
+		ON CONFLICT (owner_id) DO UPDATE SET
 		   since = CASE WHEN llm_state.state = EXCLUDED.state THEN llm_state.since ELSE now() END,
 		   state = EXCLUDED.state,
 		   last_ok_at = CASE WHEN EXCLUDED.state = 'up' THEN now() ELSE llm_state.last_ok_at END,
 		   last_error = EXCLUDED.last_error,
 		   model = coalesce(EXCLUDED.model, llm_state.model),
 		   endpoint = coalesce(EXCLUDED.endpoint, llm_state.endpoint),
-		   updated_at = now()`, state, model, endpoint, errMsg)
+		   updated_at = now()`, state, model, endpoint, errMsg, ownerID)
 	return err
 }
 
-// GetLLMState returns the last recorded state (nil if no worker ever ran).
-func (d *DB) GetLLMState(ctx context.Context) (*LLMState, error) {
+// GetLLMState returns the last state recorded for an owner's work (nil if no
+// worker ever ran for them).
+func (d *DB) GetLLMState(ctx context.Context, ownerID int) (*LLMState, error) {
 	var s LLMState
-	err := d.Pool.QueryRow(ctx, `SELECT state, since, last_ok_at, last_error, model, endpoint, updated_at FROM llm_state`).
+	err := d.Pool.QueryRow(ctx, `SELECT state, since, last_ok_at, last_error, model, endpoint, updated_at FROM llm_state WHERE owner_id = $1`, ownerID).
 		Scan(&s.State, &s.Since, &s.LastOKAt, &s.LastError, &s.Model, &s.Endpoint, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

@@ -193,7 +193,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 		embedding = map[string]any{"enabled": true, "model": m.Code, "vectors": vectors, "queue": queue}
 	}
 	llmState := map[string]any{"configured": s.cfg.LLMConfigured, "state": "unknown"}
-	if ls, err := s.cfg.DB.GetLLMState(ctx); err != nil {
+	if ls, err := s.cfg.DB.GetLLMState(ctx, p.UserID); err != nil {
 		return internalErr(err)
 	} else if ls != nil {
 		llmState["state"] = ls.State

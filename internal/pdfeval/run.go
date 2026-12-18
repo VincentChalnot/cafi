@@ -22,18 +22,18 @@ type Judge interface {
 
 // Options configure a run.
 type Options struct {
-	DB       *db.DB
-	Judge    Judge
-	Methods  []Extractor
-	Resolver *classify.ThemeResolver
+	DB      *db.DB
+	Judge   Judge
+	Methods []Extractor
 	// Roots gives, by source code, a directory of this machine holding that
 	// source's files (a remote source mounted here), as `duplicates phash --root`
 	// does. A rooted source is readable like a local one, but a file is only used
 	// when its BLAKE3 matches the blob, whatever its size and mtime say.
 	Roots map[string]string
-	// Source restricts the sample to one source code ("" for all); Seed and Sample
-	// make it reproducible.
+	// Source restricts the sample to one source code ("" for all) and Owner to the
+	// sources of one username ("" for all); Seed and Sample make it reproducible.
 	Source string
+	Owner  string
 	Seed   int64
 	Sample int
 	// ExcerptChars is how much of an extract the classifier gets (what the real
@@ -130,9 +130,28 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 	for code := range opt.Roots {
 		rooted = append(rooted, code)
 	}
-	refs, population, remote, err := opt.DB.PDFSample(ctx, opt.Source, strconv.FormatInt(opt.Seed, 10), opt.Sample, rooted)
+	refs, population, remote, err := opt.DB.PDFSample(ctx, opt.Owner, opt.Source, strconv.FormatInt(opt.Seed, 10), opt.Sample, rooted)
 	if err != nil {
 		return nil, err
+	}
+	// Themes are compared in the taxonomy of the owner of each PDF.
+	refOwner := make([]int, len(refs))
+	ownerOfSource := map[int]int{}
+	resolvers := map[int]*classify.ThemeResolver{}
+	for i, ref := range refs {
+		owner, ok := ownerOfSource[ref.SourceID]
+		if !ok {
+			if owner, err = opt.DB.SourceOwner(ctx, ref.SourceID); err != nil {
+				return nil, err
+			}
+			ownerOfSource[ref.SourceID] = owner
+		}
+		refOwner[i] = owner
+		if resolvers[owner] == nil {
+			if resolvers[owner], err = classify.LoadResolver(ctx, opt.DB, owner); err != nil {
+				return nil, err
+			}
+		}
 	}
 	rep := &Report{
 		Seed: opt.Seed, Requested: opt.Sample, Population: population, RemoteOnly: remote, Sampled: len(refs),
@@ -265,7 +284,7 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 				}
 				if x.v.Outcome != classify.OutcomeUnknown && y.v.Outcome != classify.OutcomeUnknown {
 					themeN++
-					if opt.Resolver.Same(x.v.Theme, y.v.Theme) {
+					if resolvers[refOwner[i]].Same(x.v.Theme, y.v.Theme) {
 						themeAgree++
 					}
 				}

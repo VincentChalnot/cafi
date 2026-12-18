@@ -211,7 +211,7 @@ func TestSkippedCardsGoBehindTheOthersAndComeBack(t *testing.T) {
 	}
 }
 
-// A partner who may not see Perso: its bytes do not exist for her, not in a total and not in a rank.
+// A credential that may not see Perso: its bytes do not exist for it, not in a total and not in a rank.
 func TestHiddenSubtreesDoNotShapeWhatTheReaderSees(t *testing.T) {
 	w := newWorld(t)
 	for i := range 3 {
@@ -221,17 +221,8 @@ func TestHiddenSubtreesDoNotShapeWhatTheReaderSees(t *testing.T) {
 	w.rebuild()
 	w.llm("Docs/Visible", db.KindBlock, "Divers", 0.5)
 	w.llm("Docs/Perso", db.KindBlock, "Intime", 0.5)
-	ctx := context.Background()
-	for _, g := range []db.NewGrant{
-		{UserID: &w.partner, SourceID: w.home, Perms: []authz.Perm{authz.Browse, authz.Decide}},
-		{UserID: &w.partner, SourceID: w.home, Prefix: "Docs/Perso", Deny: true, Perms: authz.All},
-	} {
-		if _, err := w.d.AddGrant(ctx, g); err != nil {
-			t.Fatal(err)
-		}
-	}
-	partner := w.scopeOf(w.partner)
-	page := w.queue(QueueFilter{Scope: partner, UserID: w.partner})
+	partner := w.narrowed([]authz.Perm{authz.Browse, authz.Decide}, "Docs/Perso")
+	page := w.queue(QueueFilter{Scope: partner, UserID: w.vincent})
 	items := byPath(page)
 	if _, ok := items["Docs/Perso"]; ok {
 		t.Fatal("a hidden folder is a card")

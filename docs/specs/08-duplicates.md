@@ -122,7 +122,7 @@ images hashed since the last build.
   is stored as the same 64 bits in a signed `bigint`.
 - `blob_phash_errors(blob_id, origin, reason)`.
 - `duplicate_builds`, `duplicate_clusters`, `duplicate_members`. A build
-  replaces the previous one in a transaction. Exact members are file paths
+  is the owner's (`duplicate_builds.owner_id`, D247) and replaces that owner's previous one in a transaction. Exact members are file paths
   (`file_path_id`), the others blobs.
 
 ## 5. Likely original

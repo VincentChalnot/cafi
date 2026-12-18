@@ -270,7 +270,8 @@ func under(prefix, path string) bool {
 // which they hold content. Neither a missing blob nor one only reachable through paths they cannot see says so.
 func (s *Service) access(ctx context.Context, sc authz.Scope, b3 string) (*blobInfo, error) {
 	var bi blobInfo
-	err := s.pool.QueryRow(ctx, `SELECT id, size, coalesce(mime_type, '') FROM blobs WHERE blake3 = $1`, b3).Scan(&bi.id, &bi.size, &bi.mime)
+	// Only the caller's own inventory: the digest alone never selects a row of somebody else's.
+	err := s.pool.QueryRow(ctx, `SELECT id, size, coalesce(mime_type, '') FROM blobs WHERE blake3 = $1 AND owner_id = $2`, b3, sc.UserID).Scan(&bi.id, &bi.size, &bi.mime)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrForbidden
 	}
@@ -337,6 +338,13 @@ func artifactKey(b3 string, kind Kind) string {
 	return b3 + "." + string(kind) + "." + generatorVersion + ".jpg"
 }
 
+// cacheKey is the key of a rendition made on demand. Unlike an artifact, whose bytes were verified when it was made,
+// a rendition can come from an inventory claim (Immich's thumbnail of a matched digest): it is partitioned by owner,
+// so one inventory's claim never serves another.
+func cacheKey(owner int, b3 string, kind Kind) string {
+	return b3 + ".u" + strconv.Itoa(owner) + "." + string(kind) + "." + generatorVersion + ".jpg"
+}
+
 // Serve returns the rendition of a blob for a caller, from the cache or made now. The access check runs on every
 // call, cached or not.
 func (s *Service) Serve(ctx context.Context, sc authz.Scope, userID int, b3 string, kind Kind) (*Image, error) {
@@ -347,9 +355,53 @@ func (s *Service) Serve(ctx context.Context, sc authz.Scope, userID int, b3 stri
 	if err != nil {
 		return nil, err
 	}
-	key := artifactKey(b3, kind)
-	if data, ok := s.artifacts.get(key); ok {
-		return &Image{Data: data, ContentType: "image/jpeg", ETag: `"` + key + `"`}, nil
+	return s.serve(ctx, userID, sc.UserID, b3, bi, kind)
+}
+
+// File is one live version of an indexed file the caller was already authorized to read the content of.
+type File struct {
+	OwnerID    int
+	BlobID     int
+	Blake3     string
+	Size       int64
+	Mime       string
+	SourceID   int
+	SourceCode string
+	Folder     string
+	Filename   string
+}
+
+// ServeFile returns the rendition of one file version. The caller has resolved f under the requester's rights (own
+// file, or content access to a space); nothing here widens that, and the digest alone grants nothing.
+func (s *Service) ServeFile(ctx context.Context, userID int, f File, kind Kind) (*Image, error) {
+	if !isHex64(f.Blake3) {
+		return nil, ErrForbidden
+	}
+	bi := &blobInfo{id: f.BlobID, size: f.Size, mime: f.Mime, allowed: true}
+	l := location{code: f.SourceCode, folder: f.Folder, name: f.Filename}
+	var root *string
+	if err := s.pool.QueryRow(ctx, `SELECT path FROM sources WHERE id = $1`, f.SourceID).Scan(&root); err != nil {
+		return nil, err
+	}
+	if r, ok := s.cfg.Roots[l.code]; ok {
+		l.root = r
+	} else if root != nil {
+		l.root = *root
+	}
+	for _, e := range s.cfg.SkipPaths {
+		sc, pfx, _ := strings.Cut(e, ":")
+		if (sc == "*" || sc == l.code) && under(strings.Trim(pfx, "/"), l.folder) {
+			bi.immichManaged = true
+		}
+	}
+	bi.locations = []location{l}
+	return s.serve(ctx, userID, f.OwnerID, f.Blake3, bi, kind)
+}
+
+func (s *Service) serve(ctx context.Context, userID, owner int, b3 string, bi *blobInfo, kind Kind) (*Image, error) {
+	akey, key := artifactKey(b3, kind), cacheKey(owner, b3, kind)
+	if data, ok := s.artifacts.get(akey); ok {
+		return &Image{Data: data, ContentType: "image/jpeg", ETag: `"` + akey + `"`}, nil
 	}
 	if data, ok := s.cache.get(key); ok {
 		return &Image{Data: data, ContentType: "image/jpeg", ETag: `"` + key + `"`}, nil

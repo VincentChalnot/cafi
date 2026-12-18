@@ -134,33 +134,34 @@ const opFolder = `CASE WHEN o.node_type = 'folder' THEN o.src_path ELSE regexp_r
 
 // visibleOps is the SQL condition "the caller may perm this operation's source", on tidy_ops o.
 func visibleOps(sc authz.Scope, perm authz.Perm, a *sqlArgs) string {
-	return sc.Cond(perm, a.add, "o.src_source_id", opFolder)
+	cond := sc.Cond(authz.Browse, a.add, "o.src_source_id", opFolder)
+	if perm != authz.Browse {
+		cond += " AND " + sc.Cond(perm, a.add, "o.src_source_id", opFolder)
+	}
+	return cond + " AND (o.kind <> 'delete_copy' OR " + db.DuplicateLocationsVisible(sc, a.add, "o.duplicate_locations") + ")"
 }
 
-// canPlan reports whether the caller may see a plan at all: they made it, they may plan on one of
-// its sources, or they can see one of its operations.
+// A plan is private, including its name, scope, summary and revision metadata.
+// A narrowed credential must cover the plan's declared scope to read it.
 func (s *Store) loadPlan(ctx context.Context, sc authz.Scope, id int64) (*Plan, error) {
-	p, err := scanPlan(s.Pool.QueryRow(ctx, `SELECT `+planColumns+` FROM tidy_plans p JOIN users u ON u.id = p.created_by WHERE p.id = $1`, id))
+	p, err := scanPlan(s.Pool.QueryRow(ctx, `SELECT `+planColumns+` FROM tidy_plans p JOIN users u ON u.id = p.created_by
+		WHERE p.id = $1 AND p.created_by = $2 AND NOT p.quarantined`, id, sc.UserID))
 	if err != nil {
 		return nil, err
 	}
-	if p.CreatedBy == sc.UserID {
-		return p, nil
-	}
-	for _, sid := range p.Scope.SourceIDs {
-		if len(sc.Roots(authz.Plan, sid)) > 0 {
-			return p, nil
-		}
-	}
-	var a sqlArgs
-	var seen bool
-	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tidy_ops o WHERE o.plan_id = `+a.add(id)+` AND `+visibleOps(sc, authz.Browse, &a)+`)`, a.vals...).Scan(&seen); err != nil {
-		return nil, err
-	}
-	if !seen {
+	if !p.readable(sc) {
 		return nil, ErrNotFound
 	}
 	return p, nil
+}
+
+func (p *Plan) readable(sc authz.Scope) bool {
+	for _, id := range p.Scope.SourceIDs {
+		if !sc.Can(authz.Browse, id, p.Scope.PathPrefix) {
+			return false
+		}
+	}
+	return sc.CanSomewhere(authz.Browse)
 }
 
 // CreateRequest creates a plan.
@@ -210,7 +211,7 @@ func (s *Store) insertPlan(ctx context.Context, q db.Queries, sc authz.Scope, us
 		if len(req.Sources) == 0 && len(sc.Roots(authz.Plan, id)) == 0 {
 			continue // "every source": only the ones the caller may plan on
 		}
-		if !sc.Can(authz.Plan, id, prefix) {
+		if !sc.Can(authz.Plan, id, prefix) || !sc.Can(authz.Browse, id, prefix) {
 			return 0, fmt.Errorf("%w: you do not have the plan permission on that part of the source", ErrForbidden)
 		}
 		scope.SourceIDs = append(scope.SourceIDs, id)
@@ -224,7 +225,7 @@ func (s *Store) insertPlan(ctx context.Context, q db.Queries, sc authz.Scope, us
 	}
 	scope.Sources = codes
 	raw, _ := json.Marshal(scope)
-	_, taxVer, err := q.TidyTaxonomy(ctx)
+	_, taxVer, err := q.TidyTaxonomy(ctx, sc.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -369,11 +370,11 @@ func (s *Store) protectedFunc(ctx context.Context, q db.Queries, sourceIDs []int
 }
 
 func (s *Store) loadPlanFacts(ctx context.Context, p *Plan) (Input, error) {
-	nodes, err := s.DB.TidyNodes(ctx, p.Scope.SourceIDs, p.Scope.PathPrefix)
+	nodes, err := s.DB.TidyNodes(ctx, p.CreatedBy, p.Scope.SourceIDs, p.Scope.PathPrefix)
 	if err != nil {
 		return Input{}, err
 	}
-	tax, ver, err := s.DB.TidyTaxonomy(ctx)
+	tax, ver, err := s.DB.TidyTaxonomy(ctx, p.CreatedBy)
 	if err != nil {
 		return Input{}, err
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/authn"
 	"github.com/VincentChalnot/cafi/internal/classify"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/download"
 	"github.com/VincentChalnot/cafi/internal/duplicates"
 	dupapi "github.com/VincentChalnot/cafi/internal/duplicates/api"
 	"github.com/VincentChalnot/cafi/internal/markers"
@@ -34,7 +35,7 @@ var Version = "dev"
 
 // Capabilities advertised by this server. The UI branches on this list, never
 // on the version. It grows as phases land (spec 02 §4.1).
-var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates", "duplicates.decide", "tidy", "triage", "paperless"}
+var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates", "duplicates.decide", "tidy", "triage", "spaces"}
 
 // capabilities are those of this server: the semantic ones need an embedding
 // service.
@@ -45,6 +46,9 @@ func (s *Server) capabilities() []string {
 	}
 	if s.cfg.Previews != nil {
 		caps = append(caps, "previews")
+	}
+	if s.cfg.Downloads != nil {
+		caps = append(caps, "download")
 	}
 	return caps
 }
@@ -82,6 +86,8 @@ type Config struct {
 	Curator *classify.Curator
 	// Previews serves renditions of files (spec 10 §G); nil: the route answers preview_unavailable and the capability is not advertised.
 	Previews *previews.Service
+	// Downloads relays an original from the one source holding it (internal/download); nil: availability is false and downloads answer source_offline.
+	Downloads download.Service
 	// Tidy is the tidy plan store (spec 09); the default layout when nil.
 	Tidy *tidy.Store
 	// LLMConfigured tells the dashboard whether a model endpoint is configured.
@@ -127,10 +133,11 @@ type Server struct {
 	cfg     Config
 	log     *slog.Logger
 	limiter *limiter
-	// previewLimiter is per user: 120 previews a minute.
-	previewLimiter *limiter
-	origins        map[string]bool
-	now            func() time.Time
+	// previewLimiter is per user: 120 previews a minute; downloadLimiter 30 downloads a minute.
+	previewLimiter  *limiter
+	downloadLimiter *limiter
+	origins         map[string]bool
+	now             func() time.Time
 }
 
 // New builds a Server, filling defaults.
@@ -180,6 +187,7 @@ func New(cfg Config) *Server {
 	}
 	s.limiter = newLimiter(cfg.RateLimit, cfg.RateBurst, now)
 	s.previewLimiter = newLimiter(2, 120, now)
+	s.downloadLimiter = newLimiter(0.5, 30, now)
 	return s
 }
 
@@ -240,9 +248,10 @@ func (s *Server) routes() []route {
 	routes = append(routes, s.authRoutes()...)
 	routes = append(routes, s.tidyRoutes()...)
 	routes = append(routes, s.catalogueRoutes()...)
-	routes = append(routes, s.paperlessRoutes()...)
 	routes = append(routes, s.triageRoutes()...)
 	routes = append(routes, s.previewRoute())
+	routes = append(routes, s.spaceRoutes()...)
+	routes = append(routes, s.fileRoutes()...)
 	return append(routes, s.duplicateRoutes()...)
 }
 

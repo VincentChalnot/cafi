@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
 	"github.com/VincentChalnot/cafi/internal/db"
@@ -24,9 +25,24 @@ func duplicatesCmd() *cobra.Command {
 	return cmd
 }
 
+// Operator-provided directories and Immich credentials belong to one owner.
+// Infer it only when the installation has exactly one source owner.
+func duplicateOwner(ctx context.Context, pool *pgxpool.Pool, user string, required bool) (int, error) {
+	if user == "" && !required {
+		return 0, nil
+	}
+	var id int
+	err := pool.QueryRow(ctx, `SELECT min(u.id) FROM users u JOIN sources s ON s.user_id = u.id
+		WHERE s.retired_at IS NULL AND ($1 = '' OR u.username = $1) HAVING count(DISTINCT u.id) = 1`, user).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("select one source owner with --user: %w", err)
+	}
+	return id, nil
+}
+
 func phashCmd() *cobra.Command {
 	var roots []string
-	var immichURL, keyEnv string
+	var immichURL, keyEnv, user string
 	var workers, limit int
 	var retry bool
 	cmd := &cobra.Command{
@@ -48,6 +64,10 @@ Output is aggregate counts only.`,
 				return err
 			}
 			defer pool.Close()
+			owner, err := duplicateOwner(ctx, pool, user, len(roots) != 0 || immichURL != "")
+			if err != nil {
+				return err
+			}
 			local := &duplicates.LocalFiles{Pool: pool, Roots: map[string]string{}}
 			for _, r := range roots {
 				code, dir, ok := strings.Cut(r, "=")
@@ -64,7 +84,7 @@ Output is aggregate counts only.`,
 				}
 				chain = append(chain, &duplicates.ImmichPreviews{Pool: pool, BaseURL: immichURL, APIKey: key})
 			}
-			rep, err := duplicates.ComputePHashes(ctx, pool, chain, duplicates.PHashOptions{Workers: workers, Limit: limit, Retry: retry, Progress: progress})
+			rep, err := duplicates.ComputePHashes(ctx, pool, chain, duplicates.PHashOptions{OwnerID: owner, Workers: workers, Limit: limit, Retry: retry, Progress: progress})
 			if rep != nil {
 				fmt.Printf("\n=== pHash ===\nImages seen:  %d\nHashed:       %d (flat, unusable for grouping: %d)\n", rep.Candidates, rep.Hashed, rep.Flat)
 				for _, k := range sortedKeys(rep.ByOrigin) {
@@ -79,6 +99,7 @@ Output is aggregate counts only.`,
 			return err
 		},
 	}
+	cmd.Flags().StringVar(&user, "user", "", "Source owner (required for --root or --immich-url with multiple owners)")
 	cmd.Flags().StringArrayVar(&roots, "root", nil, "Directory of a source on this machine: CODE=DIR (repeatable)")
 	cmd.Flags().StringVar(&immichURL, "immich-url", "", "Immich base URL: fetch the previews of Immich assets for images with no readable original")
 	cmd.Flags().StringVar(&keyEnv, "api-key-env", "IMMICH_API_KEY", "Environment variable holding the Immich API key")
@@ -89,6 +110,7 @@ Output is aggregate counts only.`,
 }
 
 func buildDuplicatesCmd() *cobra.Command {
+	var user string
 	var threshold int
 	cmd := &cobra.Command{
 		Use:   "build",
@@ -101,11 +123,19 @@ func buildDuplicatesCmd() *cobra.Command {
 				return err
 			}
 			defer pool.Close()
-			rep, err := duplicates.BuildClusters(ctx, pool, duplicates.BuildOptions{NearThreshold: threshold, Progress: progress})
+			owner, err := duplicateOwner(ctx, pool, user, false)
 			if err != nil {
 				return err
 			}
-			fmt.Printf("\n=== Duplicate clusters (build %d, near threshold %d bits) ===\n", rep.BuildID, rep.NearThreshold)
+			rep, err := duplicates.BuildClusters(ctx, pool, duplicates.BuildOptions{OwnerID: owner, NearThreshold: threshold, Progress: progress})
+			if err != nil {
+				return err
+			}
+			build := "all owners"
+			if rep.BuildID != 0 {
+				build = fmt.Sprintf("build %d", rep.BuildID)
+			}
+			fmt.Printf("\n=== Duplicate clusters (%s, near threshold %d bits) ===\n", build, rep.NearThreshold)
 			fmt.Printf("Images compared: %d (flat, left out: %d)\n", rep.HashedImages, rep.FlatImages)
 			for _, k := range []struct {
 				name string
@@ -129,6 +159,7 @@ func buildDuplicatesCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&user, "user", "", "Rebuild only this owner's clusters (default: all owners independently)")
 	cmd.Flags().IntVar(&threshold, "near-threshold", duplicates.DefaultNearThreshold, "Largest pHash distance, in bits, at which images are grouped (1-15)")
 	return cmd
 }

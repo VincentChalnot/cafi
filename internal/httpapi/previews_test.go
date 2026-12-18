@@ -80,7 +80,7 @@ func (pe *previewEnv) write(folder, name string, data []byte, mime string) strin
 	}
 	h := blake3.Sum256(data)
 	b3 := fmt.Sprintf("%x", h[:])
-	id, err := pe.d.UpsertBlob(context.Background(), b3, mime, int64(len(data)))
+	id, err := pe.d.UpsertBlob(context.Background(), pe.home, b3, mime, int64(len(data)))
 	if err != nil {
 		pe.t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestAPreviewOfAFileOfARemoteSourceIsAskedForAndAnswersPending(t *testing.T)
 	data := []byte("\xFF\xD8\xFF\xE0 a picture the server has never seen the bytes of")
 	h := blake3.Sum256(data)
 	b3 := fmt.Sprintf("%x", h[:])
-	id, err := pe.d.UpsertBlob(ctx, b3, "image/jpeg", int64(len(data)))
+	id, err := pe.d.UpsertBlob(ctx, pe.nas, b3, "image/jpeg", int64(len(data)))
 	if err != nil {
 		t.Fatal(err)
 	}

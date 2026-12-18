@@ -67,6 +67,22 @@ func (w *world) reload() {
 	w.sc = sc
 }
 
+// narrowed is a credential of vincent restricted to the given permissions of home, with the denied subtrees
+// hidden: the only way someone sees less than the owner (a source belongs to one user).
+func (w *world) narrowed(perms []authz.Perm, hidden ...string) authz.Scope {
+	w.t.Helper()
+	return w.narrowedBy([]authz.Narrow{{SourceID: w.home, Perms: perms}}, hidden...)
+}
+
+func (w *world) narrowedBy(narrow []authz.Narrow, hidden ...string) authz.Scope {
+	w.t.Helper()
+	var denies []authz.Grant
+	for _, h := range hidden {
+		denies = append(denies, authz.Grant{SourceID: w.home, Prefix: h, Deny: true, Perms: authz.All})
+	}
+	return authz.Compile(w.vincent, []int{w.home}, denies, narrow, false)
+}
+
 func (w *world) scopeOf(user int) authz.Scope {
 	w.t.Helper()
 	sc, err := w.d.LoadScope(context.Background(), user, nil, false)
@@ -97,7 +113,7 @@ func (w *world) fileBlob(f wfile, hash string) {
 	if f.mtime == 0 {
 		f.mtime = wMtime
 	}
-	blob, err := w.d.UpsertBlob(ctx, hash, "application/pdf", f.size)
+	blob, err := w.d.UpsertBlob(ctx, w.home, hash, "application/pdf", f.size)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -124,11 +140,11 @@ func (w *world) exec(q string, args ...any) {
 func (w *world) category(canonical string, labels ...string) {
 	w.t.Helper()
 	var id int
-	if err := w.d.Pool.QueryRow(context.Background(), `INSERT INTO theme_categories (canonical, status, validated_at) VALUES ($1, 'validated', now()) RETURNING id`, canonical).Scan(&id); err != nil {
+	if err := w.d.Pool.QueryRow(context.Background(), `INSERT INTO theme_categories (owner_id, canonical, status, validated_at) VALUES ($1, $2, 'validated', now()) RETURNING id`, w.vincent, canonical).Scan(&id); err != nil {
 		w.t.Fatal(err)
 	}
 	for _, l := range labels {
-		w.exec(`INSERT INTO theme_labels (label, display, category_id) VALUES ($1, $1, $2)`, l, id)
+		w.exec(`INSERT INTO theme_labels (owner_id, label, display, category_id) VALUES ($1, $2, $2, $3)`, w.vincent, l, id)
 	}
 }
 

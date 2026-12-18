@@ -106,7 +106,7 @@ func TestARescanQueuesOnlyWhatChangedAndItsAncestors(t *testing.T) {
 	}
 
 	// A file modified in place (same name, other content) is a change too.
-	id, err := s.d.UpsertBlob(ctx, "new-content-of-a", "text/plain", 99)
+	id, err := s.d.UpsertBlob(ctx, s.src, "new-content-of-a", "text/plain", 99)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,11 @@ func TestAChangedTableCorrectsTheVerdictsWithoutARescan(t *testing.T) {
 		t.Fatalf("before: the folder above was not a project")
 	}
 	uses := func() int64 {
-		out, err := s.d.ThemeUses(ctx)
+		owner, err := s.d.SourceOwner(ctx, s.src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := s.d.ThemeUses(ctx, owner)
 		if err != nil {
 			t.Fatal(err)
 		}

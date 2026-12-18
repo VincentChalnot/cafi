@@ -15,8 +15,8 @@ var (
 	ErrNotUndoable = errors.New("this decision cannot be undone")
 	// ErrNotLatest: someone decided the node since; the undo would not restore what the caller thinks.
 	ErrNotLatest = errors.New("the node was decided again since: undo refused")
-	// ErrNotAuthor: only the author of a decision, or an administrator of its source, can undo it.
-	ErrNotAuthor = errors.New("only the author of a decision or an administrator of the source can undo it")
+	// ErrNotAuthor: only the author may undo a decision.
+	ErrNotAuthor = errors.New("only the author of a decision can undo it")
 )
 
 // NextBatchID returns the id of a new bulk action.
@@ -26,16 +26,9 @@ func (d *DB) NextBatchID(ctx context.Context) (int64, error) {
 	return id, err
 }
 
-func (d *DB) isSourceAdmin(ctx context.Context, sourceID, userID int) (bool, error) {
-	var ok bool
-	err := d.Pool.QueryRow(ctx, `SELECT is_source_admin($1, $2)`, sourceID, userID).Scan(&ok)
-	return ok, err
-}
-
 // UndoDecision appends an undo of a human decision: it stops being the effective
 // decision of its node and the previous verdict is effective again, with nothing
-// copied and no history lost. Allowed to its author and to an administrator of
-// the source, for a decision the scope lets the caller decide on and that is still
+// copied and no history lost. Allowed only to its author, for a decision the scope lets the caller decide on and that is still
 // the node's effective one.
 func (d *DB) UndoDecision(ctx context.Context, sc authz.Scope, decisionID int64, userID int) (*Decision, error) {
 	return d.undo(ctx, sc, decisionID, userID, nil)
@@ -73,14 +66,8 @@ func (d *DB) undo(ctx context.Context, sc authz.Scope, decisionID int64, userID 
 		}
 		return nil, ErrNotLatest
 	}
-	if x.DecidedBy == nil || *x.DecidedBy != userID {
-		ok, err := d.isSourceAdmin(ctx, x.SourceID, userID)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, ErrNotAuthor
-		}
+	if x.DecidedBy == nil || *x.DecidedBy != userID || userID != sc.UserID {
+		return nil, ErrNotAuthor
 	}
 	if _, err := d.Pool.Exec(ctx, `INSERT INTO decision_undos (decision_id, undone_by, batch_id) VALUES ($1, $2, $3)`, x.ID, userID, batch); err != nil {
 		return nil, err
@@ -250,18 +237,6 @@ func (d Queries) HasConflict(ctx context.Context, sourceID int, nodeType, path s
 	var ok bool
 	err := d.Conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM decision_conflicts WHERE source_id = $1 AND node_type = $2 AND path = $3)`, sourceID, nodeType, path).Scan(&ok)
 	return ok, err
-}
-
-// SetDecisionPolicy sets what happens when two people decide the same node.
-func (d *DB) SetDecisionPolicy(ctx context.Context, sourceID int, policy string) error {
-	tag, err := d.Pool.Exec(ctx, `UPDATE sources SET decision_policy = $2 WHERE id = $1`, sourceID, policy)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // SourceOwner returns the owner of a source (system use: attributing what the

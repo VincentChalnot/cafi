@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"github.com/VincentChalnot/cafi/internal/authn"
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"net/http"
 	"strconv"
 
@@ -29,7 +30,8 @@ func (s *Server) folderFromID(r *http.Request, p *authn.Principal) (*db.Folder, 
 //
 // Resolves a path to its folder (the source root when path is empty).
 func (s *Server) sourceFolder(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
-	q := newQuery(r, "path")
+	q := newQuery(r, "path", "source_id")
+	sid := q.integer("source_id", 0, 1, 1<<31-1)
 	if q.err != nil {
 		return q.err
 	}
@@ -41,6 +43,9 @@ func (s *Server) sourceFolder(w http.ResponseWriter, r *http.Request, p *authn.P
 	f, err := s.cfg.DB.GetFolderByPath(r.Context(), p.Access, code, path)
 	switch {
 	case err == nil:
+		if sid != 0 && sid != f.SourceID {
+			return errf(404, CodeFolderNotFound, "no such folder")
+		}
 		writeJSON(w, http.StatusOK, s.toFolderDTO(*f))
 		return nil
 	case !errors.Is(err, db.ErrNotFound):
@@ -119,6 +124,7 @@ func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *authn.Pr
 		return internalErr(err)
 	}
 	type fileDTO struct {
+		FileID   string  `json:"file_id"`
 		Filename string  `json:"filename"`
 		Blake3   string  `json:"blake3"`
 		Size     int64   `json:"size"`
@@ -127,7 +133,7 @@ func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *authn.Pr
 	}
 	out := make([]fileDTO, 0, len(files))
 	for _, ff := range files {
-		out = append(out, fileDTO{Filename: ff.Filename, Blake3: ff.Blake3, Size: ff.Size, MimeType: ff.MimeType, Mtime: rfc3339(ff.Mtime)})
+		out = append(out, fileDTO{FileID: ff.FileID, Filename: ff.Filename, Blake3: ff.Blake3, Size: ff.Size, MimeType: ff.MimeType, Mtime: rfc3339(ff.Mtime)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"total": f.DirectFileCount, "order": "filename", "files": out})
 	return nil
@@ -137,7 +143,8 @@ func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *authn.Pr
 //
 // Folders whose name contains q (case-insensitive), the biggest first.
 func (s *Server) folderSearch(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
-	q := newQuery(r, "q", "source", "limit", "offset")
+	q := newQuery(r, "q", "source", "source_id", "limit", "offset")
+	sid := q.integer("source_id", 0, 1, 1<<31-1)
 	limit := q.integer("limit", 50, 1, 200)
 	offset := q.integer("offset", 0, 0, 10_000)
 	text := q.str("q")
@@ -147,7 +154,18 @@ func (s *Server) folderSearch(w http.ResponseWriter, r *http.Request, p *authn.P
 	if text == "" {
 		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "q is required: list the children of a folder with /folders/{id}/children").with("parameter", "q")
 	}
-	folders, err := s.cfg.DB.SearchFolders(r.Context(), p.Access, q.str("source"), text, limit, offset)
+	code := q.str("source")
+	if sid != 0 {
+		var name string
+		if len(p.Access.Roots(authz.Browse, sid)) == 0 {
+			return errf(404, CodeSourceNotFound, "no such source")
+		}
+		if err := s.cfg.DB.Pool.QueryRow(r.Context(), "SELECT code FROM sources WHERE id=$1 AND retired_at IS NULL", sid).Scan(&name); err != nil || code != "" && code != name {
+			return errf(404, CodeSourceNotFound, "no such source")
+		}
+		code = name
+	}
+	folders, err := s.cfg.DB.SearchFolders(r.Context(), p.Access, code, text, limit, offset)
 	if err != nil {
 		return internalErr(err)
 	}

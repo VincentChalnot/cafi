@@ -326,7 +326,7 @@ func (s *IndexerServer) handleUpsert(ctx context.Context, sourceID int, fe *cafi
 }
 
 func (s *IndexerServer) upsert(ctx context.Context, sourceID int, fe *cafiv1.FileEvent) error {
-	blobID, err := s.DB.UpsertBlob(ctx, fe.GetBlake3(), fe.GetMimeType(), fe.GetSize())
+	blobID, err := s.DB.UpsertBlob(ctx, sourceID, fe.GetBlake3(), fe.GetMimeType(), fe.GetSize())
 	if err != nil {
 		return err
 	}

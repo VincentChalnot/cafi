@@ -105,7 +105,7 @@ func (e *env) record(source int, folder, name, hash, mime string, size, mtime in
 	if folder == "." {
 		folder = ""
 	}
-	id, err := e.d.UpsertBlob(ctx, hash, mime, size)
+	id, err := e.d.UpsertBlob(ctx, source, hash, mime, size)
 	if err != nil {
 		e.t.Fatal(err)
 	}

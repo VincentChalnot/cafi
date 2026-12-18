@@ -36,7 +36,7 @@ func addFiles(t *testing.T, d *DB, sourceID int, files []seedFile) {
 	t.Helper()
 	ctx := context.Background()
 	for _, f := range files {
-		blobID, err := d.UpsertBlob(ctx, f.hash, f.mime, f.size)
+		blobID, err := d.UpsertBlob(ctx, sourceID, f.hash, f.mime, f.size)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -282,10 +282,10 @@ func TestBackfillOfAPopulatedDatabase(t *testing.T) {
 	if err := d.Pool.QueryRow(ctx, `INSERT INTO sources (user_id, code) VALUES ($1, 'home') RETURNING id`, userID).Scan(&sourceID); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range sampleFiles {
+	for _, f := range sampleFiles { // the schema of the time: one global blob per digest
 		var blobID int
-		if err := d.Pool.QueryRow(ctx, `INSERT INTO blobs (blake3, mime_type, size) VALUES ($1, $2, $3)
-			ON CONFLICT (blake3) DO UPDATE SET blake3 = EXCLUDED.blake3 RETURNING id`, f.hash, f.mime, f.size).Scan(&blobID); err != nil {
+		if err := d.Pool.QueryRow(ctx, `INSERT INTO blobs (blake3, size, mime_type) VALUES ($1, $2, $3)
+			ON CONFLICT (blake3) DO UPDATE SET size = EXCLUDED.size RETURNING id`, f.hash, f.size, f.mime).Scan(&blobID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := d.Pool.Exec(ctx, `INSERT INTO file_paths (source_id, folder, filename, blob_id, mtime) VALUES ($1, $2, $3, $4, $5)`,

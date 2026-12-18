@@ -14,6 +14,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/download"
 	"github.com/VincentChalnot/cafi/internal/httpapi"
 	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/VincentChalnot/cafi/internal/webauth"
@@ -61,6 +62,12 @@ func newHTTPServer(cfg *config.Config, database *db.DB, opts ...func(*httpapi.Co
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}, nil
+}
+
+// downloadOptions gives the HTTP API the relay that the gRPC server attaches
+// clients to: GET /api/v1/files/{id}/download and /availability need it.
+func downloadOptions(r download.Service) func(*httpapi.Config) {
+	return func(c *httpapi.Config) { c.Downloads = r }
 }
 
 func secretCmd() *cobra.Command {
@@ -219,7 +226,7 @@ func parseTTL(s string) (time.Duration, error) {
 
 func foldersCmd() *cobra.Command {
 	c := &cobra.Command{Use: "folders", Short: "Maintain the folder statistics"}
-	var source string
+	var source, owner string
 	rebuild := &cobra.Command{
 		Use:   "rebuild",
 		Short: "Recompute folders and their statistics from the indexed paths",
@@ -239,15 +246,8 @@ server is up.`,
 				return err
 			}
 			defer pool.Close()
-			var ids []int
-			if source != "" {
-				if ids, err = database.SourceIDByCode(ctx, source); err != nil {
-					return err
-				}
-				if len(ids) == 0 {
-					return fmt.Errorf("source %q not found", source)
-				}
-			} else if ids, err = database.AllSourceIDs(ctx); err != nil {
+			ids, err := sourceIDs(ctx, database, source, owner)
+			if err != nil {
 				return err
 			}
 			for _, id := range ids {
@@ -262,6 +262,7 @@ server is up.`,
 		},
 	}
 	rebuild.Flags().StringVar(&source, "source", "", "Only the source with this code")
+	rebuild.Flags().StringVar(&owner, "owner", "", "Username of the owner: needed when several users have a source with this code (without --source: only this user's sources)")
 	c.AddCommand(rebuild)
 	return c
 }
@@ -286,9 +287,7 @@ func parseNarrow(ctx context.Context, database *db.DB, user, spec string) (authz
 	}
 	sid, err := database.ResolveSource(ctx, parts[0], user)
 	if err != nil {
-		if sid, err = database.ResolveSource(ctx, parts[0], ""); err != nil {
-			return authz.Narrow{}, fmt.Errorf("--narrow %q: %w", spec, err)
-		}
+		return authz.Narrow{}, fmt.Errorf("--narrow %q: %w", spec, err)
 	}
 	n := authz.Narrow{SourceID: sid, Prefix: authz.Clean(parts[1])}
 	for _, p := range strings.Split(parts[2], ",") {

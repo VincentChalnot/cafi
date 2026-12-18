@@ -415,13 +415,9 @@ func (d *DB) ResetEmbedInFlight(ctx context.Context) (int64, error) {
 
 // EmbedCounts returns the embed queue by status for a model, and the number of
 // vectors, over the blobs the scope shows: counters of other people's files are not a
-// user's to see. With every source entirely visible that is every blob.
+// user's to see.
 func (d *DB) EmbedCounts(ctx context.Context, sc authz.Scope, modelID int) (queue map[string]int64, vectors int64, err error) {
-	global, err := d.allSourcesVisible(ctx, sc)
-	if err != nil {
-		return nil, 0, err
-	}
-	return d.embedCounts(ctx, sc, modelID, global)
+	return d.embedCounts(ctx, sc, modelID, false)
 }
 
 // EmbedCountsAll is EmbedCounts for the operator (the CLI), over everything.
@@ -460,7 +456,7 @@ func (d *DB) embedCounts(ctx context.Context, sc authz.Scope, modelID int, globa
 }
 
 // UpsertLabelEmbeddings stores the vectors of theme labels for a model.
-func (d *DB) UpsertLabelEmbeddings(ctx context.Context, modelID int, labels []string, vecs [][]float32) error {
+func (d *DB) UpsertLabelEmbeddings(ctx context.Context, ownerID, modelID int, labels []string, vecs [][]float32) error {
 	if len(labels) != len(vecs) {
 		return fmt.Errorf("%d labels, %d vectors", len(labels), len(vecs))
 	}
@@ -469,16 +465,16 @@ func (d *DB) UpsertLabelEmbeddings(ctx context.Context, modelID int, labels []st
 		texts[i] = VecText(v)
 	}
 	_, err := d.Pool.Exec(ctx, `
-		INSERT INTO label_embeddings (model_id, label, embedding)
-		SELECT $1, u.l, u.v::public.halfvec FROM unnest($2::text[], $3::text[]) AS u(l, v)
-		ON CONFLICT (model_id, label) DO UPDATE SET embedding = EXCLUDED.embedding`, modelID, labels, texts)
+		INSERT INTO label_embeddings (owner_id, model_id, label, embedding)
+		SELECT $4, $1, u.l, u.v::public.halfvec FROM unnest($2::text[], $3::text[]) AS u(l, v)
+		ON CONFLICT (owner_id, model_id, label) DO UPDATE SET embedding = EXCLUDED.embedding`, modelID, labels, texts, ownerID)
 	return err
 }
 
 // LabelEmbeddings returns the stored vectors of the labels (missing ones are
 // absent from the map).
-func (d *DB) LabelEmbeddings(ctx context.Context, modelID int, labels []string) (map[string][]float32, error) {
-	rows, err := d.Pool.Query(ctx, `SELECT label, embedding::real[] FROM label_embeddings WHERE model_id = $1 AND label = ANY($2)`, modelID, labels)
+func (d *DB) LabelEmbeddings(ctx context.Context, ownerID, modelID int, labels []string) (map[string][]float32, error) {
+	rows, err := d.Pool.Query(ctx, `SELECT label, embedding::real[] FROM label_embeddings WHERE owner_id = $3 AND model_id = $1 AND label = ANY($2)`, modelID, labels, ownerID)
 	if err != nil {
 		return nil, err
 	}

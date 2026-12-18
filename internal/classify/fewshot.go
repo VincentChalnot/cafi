@@ -201,7 +201,11 @@ func (s *Service) Preview(ctx context.Context, sourceID int, folder string) (str
 	if err != nil {
 		return "", err
 	}
-	if sum.Vocabulary, err = s.vocabulary(ctx); err != nil {
+	ownerID, err := s.DB.SourceOwner(ctx, sourceID)
+	if err != nil {
+		return "", err
+	}
+	if sum.Vocabulary, err = s.vocabulary(ctx, ownerID); err != nil {
 		return "", err
 	}
 	if sum.Examples, err = s.examples(ctx, f, sum); err != nil {

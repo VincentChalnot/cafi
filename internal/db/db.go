@@ -247,10 +247,10 @@ func (d *DB) CreateSource(ctx context.Context, userID int, code string, strategy
 	return id, err
 }
 
-// DeleteSource removes a source by user_id and code.
+// DeleteSource retires a source, retaining its immutable history.
 func (d *DB) DeleteSource(ctx context.Context, userID int, code string) error {
 	ct, err := d.Pool.Exec(ctx,
-		`DELETE FROM sources WHERE user_id = $1 AND code = $2`, userID, code)
+		`UPDATE sources SET retired_at=now(), strategy=0, path=NULL WHERE user_id = $1 AND code = $2 AND retired_at IS NULL`, userID, code)
 	if err != nil {
 		return err
 	}
@@ -263,7 +263,7 @@ func (d *DB) DeleteSource(ctx context.Context, userID int, code string) error {
 // UpdateSource updates strategy and/or path on a source.
 func (d *DB) UpdateSource(ctx context.Context, userID int, code string, strategy int, path *string) error {
 	ct, err := d.Pool.Exec(ctx,
-		`UPDATE sources SET strategy = $1, path = $2 WHERE user_id = $3 AND code = $4`,
+		`UPDATE sources SET strategy = $1, path = $2 WHERE user_id = $3 AND code = $4 AND retired_at IS NULL`,
 		strategy, path, userID, code)
 	if err != nil {
 		return err
@@ -278,7 +278,7 @@ func (d *DB) UpdateSource(ctx context.Context, userID int, code string, strategy
 func (d *DB) GetSourceID(ctx context.Context, userID int, code string) (int, error) {
 	var id int
 	err := d.Pool.QueryRow(ctx,
-		`SELECT id FROM sources WHERE user_id = $1 AND code = $2`, userID, code).Scan(&id)
+		`SELECT id FROM sources WHERE user_id = $1 AND code = $2 AND retired_at IS NULL`, userID, code).Scan(&id)
 	return id, err
 }
 
@@ -297,7 +297,7 @@ func (d *DB) ListSources(ctx context.Context) ([]SourceInfo, error) {
 	rows, err := d.Pool.Query(ctx,
 		`SELECT s.id, s.user_id, u.username, s.code, s.strategy, s.path
 		 FROM sources s
-		 JOIN users u ON s.user_id = u.id
+		 JOIN users u ON s.user_id = u.id WHERE s.retired_at IS NULL
 		 ORDER BY s.id`)
 	if err != nil {
 		return nil, err
@@ -494,7 +494,7 @@ func (d *DB) GetSourceCodeToID(ctx context.Context, sourceIDs []int) (map[string
 	result := make(map[string]int)
 	for _, sid := range sourceIDs {
 		var code string
-		err := d.Pool.QueryRow(ctx, `SELECT code FROM sources WHERE id = $1`, sid).Scan(&code)
+		err := d.Pool.QueryRow(ctx, `SELECT code FROM sources WHERE id = $1 AND retired_at IS NULL`, sid).Scan(&code)
 		if err != nil {
 			return nil, err
 		}
@@ -506,14 +506,14 @@ func (d *DB) GetSourceCodeToID(ctx context.Context, sourceIDs []int) (map[string
 // --- Blobs ---
 
 // UpsertBlob inserts a blob row if it does not exist and returns its ID.
-func (d *DB) UpsertBlob(ctx context.Context, blake3, mimeType string, size int64) (int, error) {
+func (d *DB) UpsertBlob(ctx context.Context, sourceID int, blake3, mimeType string, size int64) (int, error) {
 	var id int
 	err := d.Pool.QueryRow(ctx,
-		`INSERT INTO blobs (blake3, mime_type, size)
-		 VALUES ($1, $2, $3)
-		 ON CONFLICT (blake3) DO UPDATE SET blake3 = EXCLUDED.blake3
+		`INSERT INTO blobs (owner_id, blake3, mime_type, size)
+		 SELECT user_id, $1, $2, $3 FROM sources WHERE id=$4 AND retired_at IS NULL
+		 ON CONFLICT (owner_id, blake3) DO UPDATE SET blake3 = EXCLUDED.blake3
 		 RETURNING id`,
-		blake3, mimeType, size).Scan(&id)
+		blake3, mimeType, size, sourceID).Scan(&id)
 	return id, err
 }
 
@@ -603,6 +603,6 @@ func (d *DB) DeleteFilePathsBySource(ctx context.Context, sourceID int) error {
 
 // DeleteSourceByID removes a source by its integer ID.
 func (d *DB) DeleteSourceByID(ctx context.Context, sourceID int) error {
-	_, err := d.Pool.Exec(ctx, `DELETE FROM sources WHERE id = $1`, sourceID)
+	_, err := d.Pool.Exec(ctx, `UPDATE sources SET retired_at=now(), strategy=0, path=NULL WHERE id = $1 AND retired_at IS NULL`, sourceID)
 	return err
 }

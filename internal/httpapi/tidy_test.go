@@ -18,10 +18,10 @@ func tidyEnv(t *testing.T) *env {
 	ctx := context.Background()
 	for _, c := range []struct{ canonical, label string }{{"Impôts", "impots"}, {"Factures", "factures edf"}} {
 		var id int
-		if err := e.d.Pool.QueryRow(ctx, `INSERT INTO theme_categories (canonical, status, validated_at) VALUES ($1, 'validated', now()) RETURNING id`, c.canonical).Scan(&id); err != nil {
+		if err := e.d.Pool.QueryRow(ctx, `INSERT INTO theme_categories (owner_id, canonical, status, validated_at) VALUES ($1, $2, 'validated', now()) RETURNING id`, e.userID, c.canonical).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO theme_labels (label, display, category_id) VALUES ($1, $1, $2)`, c.label, id); err != nil {
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO theme_labels (owner_id, label, display, category_id) VALUES ($1, $2, $2, $3)`, e.userID, c.label, id); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -97,18 +97,9 @@ func (d *DB) GetIndexStats(ctx context.Context, sc authz.Scope) (*IndexStats, er
 		}
 		st.Paths, st.TotalBytes = st.Paths+files, st.TotalBytes+size
 	}
-	global, err := d.allSourcesVisible(ctx, sc)
-	if err != nil {
-		return nil, err
-	}
-	// A blob is visible when one of its paths is. With every source entirely
-	// visible that is every blob, and the counters stay one cheap scan.
 	var a sqlArgs
-	visible := "TRUE"
-	if !global {
-		visible = `EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND ` +
-			sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder") + `)`
-	}
+	visible := `EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND ` +
+		sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder") + `)`
 	if err := d.Pool.QueryRow(ctx,
 		`SELECT count(*), coalesce(sum(b.size), 0)::bigint FROM blobs b WHERE `+visible, a.vals...).Scan(&st.Blobs, &st.DedupBytes); err != nil {
 		return nil, err
@@ -148,10 +139,12 @@ func (d *DB) GetIndexStats(ctx context.Context, sc authz.Scope) (*IndexStats, er
 
 // BlobPath is one path of a blob.
 type BlobPath struct {
-	Source   string
-	Folder   string
-	Filename string
-	Mtime    int64
+	FileID, SpaceID, Owner, Access string
+	SourceID                       int
+	Source                         string
+	Folder                         string
+	Filename                       string
+	Mtime                          int64
 }
 
 // BlobDetail is everything known about one blob, as visible to a user.
@@ -207,7 +200,7 @@ func (d *DB) GetBlobDetail(ctx context.Context, sc authz.Scope, blake3 string) (
 
 	var pa sqlArgs
 	rows, err := d.Pool.Query(ctx,
-		`SELECT s.code, s.strategy, fp.folder, fp.filename, fp.mtime
+		`SELECT s.code, s.strategy, fp.folder, fp.filename, fp.mtime, fp.version_id::text,s.id,(SELECT username FROM users WHERE id=s.user_id)
 		   FROM file_paths fp JOIN sources s ON s.id = fp.source_id
 		  WHERE fp.blob_id = `+pa.add(blobID)+` AND fp.deleted_at IS NULL AND `+sc.Cond(authz.Browse, pa.add, "fp.source_id", "fp.folder")+`
 		  ORDER BY s.code, fp.folder COLLATE "C", fp.filename COLLATE "C"`, pa.vals...)
@@ -218,10 +211,11 @@ func (d *DB) GetBlobDetail(ctx context.Context, sc authz.Scope, blake3 string) (
 	for rows.Next() {
 		var p BlobPath
 		var strategy int
-		if err := rows.Scan(&p.Source, &strategy, &p.Folder, &p.Filename, &p.Mtime); err != nil {
+		if err := rows.Scan(&p.Source, &strategy, &p.Folder, &p.Filename, &p.Mtime, &p.FileID, &p.SourceID, &p.Owner); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		p.Access = "owner"
 		b.Paths = append(b.Paths, p)
 		if !holding[p.Source] {
 			holding[p.Source] = true

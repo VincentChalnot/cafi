@@ -146,7 +146,7 @@ func prefixed(alias, cols string) string {
 
 // FolderOf returns a folder by source and path.
 func (d *DB) FolderOf(ctx context.Context, sourceID int, path string) (*Folder, error) {
-	f, err := scanFolder(d.Pool.QueryRow(ctx, `SELECT `+folderColumns+` `+folderFrom+` WHERE f.source_id = $1 AND f.path = $2`, sourceID, path))
+	f, err := scanFolder(d.Pool.QueryRow(ctx, `SELECT `+folderColumns+` `+folderFrom+` WHERE f.source_id = $1 AND f.path = $2 AND s.retired_at IS NULL`, sourceID, path))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -166,45 +166,74 @@ type DependencyUse struct {
 // DependencyUses returns, by name, the outermost dependency directories
 // (vendor, node_modules…) strictly below a folder, with the number and the
 // size of the files in them. A summary mentions them by name and count only.
+// It reads the whole owner's inventory: for the model, never for a caller.
 func (d *DB) DependencyUses(ctx context.Context, f *Folder) ([]DependencyUse, error) {
+	return d.dependencyUses(ctx, nil, f)
+}
+
+// VisibleDependencyUses is DependencyUses as the scope sees it: a dependency
+// directory the scope hides is absent, and the hidden subtrees inside a visible
+// one are taken off its figures, so the result subtracts cleanly from the folder
+// figures the scope already sees.
+func (d *DB) VisibleDependencyUses(ctx context.Context, sc authz.Scope, f *Folder) ([]DependencyUse, error) {
+	return d.dependencyUses(ctx, &sc, f)
+}
+
+func (d *DB) dependencyUses(ctx context.Context, sc *authz.Scope, f *Folder) ([]DependencyUse, error) {
+	a := sqlArgs{}
+	where := ""
+	if sc != nil {
+		where = " AND " + sc.Cond(authz.Browse, a.add, "ch.source_id", "ch.path")
+	}
 	rows, err := d.Pool.Query(ctx, `
-		SELECT ch.dependency_dir, ch.file_count, ch.total_size, ch.mime_counts
+		SELECT ch.id, ch.source_id, ch.path, ch.dependency_dir, ch.file_count, ch.total_size, ch.mime_counts
 		  FROM folders ch
-		 WHERE ch.source_id = $1 AND ch.dependency_dir IS NOT NULL
-		   AND ($2 = '' OR left(ch.path, length($2) + 1) = $2 || '/')
-		   AND NOT EXISTS (SELECT 1 FROM folders p WHERE p.id = ch.parent_id AND p.dependency_dir IS NOT NULL)`, f.SourceID, f.Path)
+		 WHERE ch.source_id = `+a.add(f.SourceID)+` AND ch.dependency_dir IS NOT NULL
+		   AND (`+a.add(f.Path)+` = '' OR left(ch.path, length(`+a.add(f.Path)+`) + 1) = `+a.add(f.Path)+` || '/')
+		   AND NOT EXISTS (SELECT 1 FROM folders p WHERE p.id = ch.parent_id AND p.dependency_dir IS NOT NULL)`+where, a.vals...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	by := map[string]*DependencyUse{}
+	var deps []Folder
 	var names []string
 	for rows.Next() {
+		var dep Folder
 		var name string
-		var files, size int64
-		var mimes map[string]int64
-		if err := rows.Scan(&name, &files, &size, &mimes); err != nil {
+		if err := rows.Scan(&dep.ID, &dep.SourceID, &dep.Path, &name, &dep.FileCount, &dep.TotalSize, &dep.MimeCounts); err != nil {
 			return nil, err
 		}
-		u := by[name]
-		if u == nil {
-			u = &DependencyUse{Name: name, Mimes: map[string]int64{}}
-			by[name] = u
-			names = append(names, name)
-		}
-		u.Dirs++
-		u.Files += files
-		u.Size += size
-		for m, n := range mimes {
-			u.Mimes[m] += n
-		}
+		deps = append(deps, dep)
+		names = append(names, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	sort.Strings(names)
-	out := make([]DependencyUse, 0, len(names))
-	for _, n := range names {
+	rows.Close()
+	if sc != nil {
+		if err := d.adjustFolders(ctx, *sc, deps); err != nil {
+			return nil, err
+		}
+	}
+	by := map[string]*DependencyUse{}
+	var order []string
+	for i, dep := range deps {
+		u := by[names[i]]
+		if u == nil {
+			u = &DependencyUse{Name: names[i], Mimes: map[string]int64{}}
+			by[names[i]] = u
+			order = append(order, names[i])
+		}
+		u.Dirs++
+		u.Files += dep.FileCount
+		u.Size += dep.TotalSize
+		for m, n := range dep.MimeCounts {
+			u.Mimes[m] += n
+		}
+	}
+	sort.Strings(order)
+	out := make([]DependencyUse, 0, len(order))
+	for _, n := range order {
 		out = append(out, *by[n])
 	}
 	return out, nil
@@ -345,6 +374,7 @@ func (d *DB) enqueueClassification(ctx context.Context, sourceID int, prefix str
 
 // ClassifyClaim is a folder leased for classification.
 type ClassifyClaim struct {
+	OwnerID  int
 	SourceID int
 	Path     string
 	Depth    int
@@ -357,16 +387,17 @@ type ClassifyClaim struct {
 func (d *DB) ClaimClassification(ctx context.Context, instance string) (*ClassifyClaim, error) {
 	var c ClassifyClaim
 	err := d.Pool.QueryRow(ctx, `
-		UPDATE classify_queue SET status = 'processing', locked_by = $1, locked_at = now(), updated_at = now()
-		 WHERE (source_id, path) = (
-		   SELECT q.source_id, q.path FROM classify_queue q
-		    WHERE q.status = 'pending' AND q.available_after <= now()
+		UPDATE classify_queue AS job SET status = 'processing', locked_by = $1, locked_at = now(), updated_at = now()
+		  FROM (
+		   SELECT q.source_id, q.path, s.user_id FROM classify_queue q JOIN sources s ON s.id = q.source_id
+		    WHERE s.retired_at IS NULL AND q.status = 'pending' AND q.available_after <= now()
 		      AND NOT EXISTS (SELECT 1 FROM classify_queue c
 		                       WHERE c.source_id = q.source_id AND c.depth = q.depth + 1 AND c.status IN ('pending', 'processing')
 		                         AND (q.path = '' OR left(c.path, length(q.path) + 1) = q.path || '/'))
 		    ORDER BY q.priority, q.depth DESC, q.path COLLATE "C"
-		      FOR UPDATE SKIP LOCKED LIMIT 1)
-		RETURNING source_id, path, depth, attempts`, instance).Scan(&c.SourceID, &c.Path, &c.Depth, &c.Attempts)
+		      FOR UPDATE OF q SKIP LOCKED LIMIT 1) AS chosen
+		 WHERE job.source_id = chosen.source_id AND job.path = chosen.path
+		RETURNING chosen.user_id, job.source_id, job.path, job.depth, job.attempts`, instance).Scan(&c.OwnerID, &c.SourceID, &c.Path, &c.Depth, &c.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -520,8 +551,10 @@ func (d *DB) NearestHumanDecisions(ctx context.Context, m *EmbedModel, vec []flo
 	rows, err := d.Pool.Query(ctx, `
 		SELECT `+prefixed("c", decisionColumns)+`, s.signature
 		  FROM current_decisions c JOIN decision_signatures s ON s.decision_id = c.id
-		 WHERE c.source = 'human' AND s.model_id = $1 AND c.node_type = 'folder' AND NOT (c.source_id = $3 AND c.path = $4)
-		 ORDER BY s.embedding::`+cast+` OPERATOR(public.<=>) $2::text::`+cast+` LIMIT $5`, m.ID, VecText(vec), exceptSource, exceptPath, limit)
+		  JOIN sources src ON src.id = c.source_id
+		 WHERE src.user_id = (SELECT user_id FROM sources WHERE id = $3 AND retired_at IS NULL) AND src.retired_at IS NULL
+		   AND c.source = 'human' AND s.model_id = $1 AND c.node_type = 'folder' AND NOT (c.source_id = $3 AND c.path = $4)
+		 ORDER BY s.embedding::`+cast+` OPERATOR(public.<=>) $2::text::`+cast+`, c.id DESC LIMIT $5`, m.ID, VecText(vec), exceptSource, exceptPath, limit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -546,8 +579,10 @@ func (d *DB) NearestHumanDecisions(ctx context.Context, m *EmbedModel, vec []flo
 // HumanDecisions returns the effective human decisions of folders, most recent
 // first: the few-shot fallback when there are no signatures to compare.
 func (d *DB) HumanDecisions(ctx context.Context, exceptSource int, exceptPath string, limit int) ([]Decision, error) {
-	rows, err := d.Pool.Query(ctx, `SELECT `+decisionColumns+` FROM current_decisions
-		 WHERE source = 'human' AND node_type = 'folder' AND NOT (source_id = $1 AND path = $2) ORDER BY id DESC LIMIT $3`, exceptSource, exceptPath, limit)
+	rows, err := d.Pool.Query(ctx, `SELECT `+prefixed("c", decisionColumns)+` FROM current_decisions c JOIN sources src ON src.id = c.source_id
+		 WHERE src.user_id = (SELECT user_id FROM sources WHERE id = $1 AND retired_at IS NULL) AND src.retired_at IS NULL
+		   AND c.source = 'human' AND c.node_type = 'folder' AND NOT (c.source_id = $1 AND c.path = $2)
+		 ORDER BY c.id DESC LIMIT $3`, exceptSource, exceptPath, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -627,38 +662,27 @@ type ThemeUse struct {
 // carry each, by label as written. Folders that are no longer worth a verdict
 // (they are now inside a project or a dependency directory, after a change of
 // the marker table) do not count: their old decisions are history.
-func (d *DB) ThemeUses(ctx context.Context) ([]ThemeUse, error) {
-	rows, err := d.Pool.Query(ctx, `
-		SELECT cd.theme, count(*) FROM current_decisions cd
-		  JOIN folders f ON f.source_id = cd.source_id AND f.path = cd.path
-		 WHERE cd.node_type = 'folder' AND cd.theme <> '' AND cd.kind IN ('project', 'thematic_block', 'mixed')
-		   AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL
-		 GROUP BY cd.theme ORDER BY count(*) DESC, cd.theme`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ThemeUse
-	for rows.Next() {
-		var t ThemeUse
-		if err := rows.Scan(&t.Display, &t.Uses); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+func (d *DB) ThemeUses(ctx context.Context, ownerID int) ([]ThemeUse, error) {
+	return d.themeUses(ctx, ownerID, "TRUE", nil)
 }
 
 // VisibleThemeUses is ThemeUses over the folders a scope shows: the counts a user
 // is told about count what they can see.
 func (d *DB) VisibleThemeUses(ctx context.Context, sc authz.Scope) ([]ThemeUse, error) {
 	var a sqlArgs
+	cond := sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")
+	return d.themeUses(ctx, sc.UserID, cond, a.vals)
+}
+
+func (d *DB) themeUses(ctx context.Context, ownerID int, cond string, args []any) ([]ThemeUse, error) {
+	a := sqlArgs{vals: args}
 	rows, err := d.Pool.Query(ctx, `
 		SELECT cd.theme, count(*) FROM current_decisions cd
 		  JOIN folders f ON f.source_id = cd.source_id AND f.path = cd.path
+		  JOIN sources s ON s.id = f.source_id
 		 WHERE cd.node_type = 'folder' AND cd.theme <> '' AND cd.kind IN ('project', 'thematic_block', 'mixed')
 		   AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL
-		   AND `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+`
+		   AND s.user_id = `+a.add(ownerID)+` AND s.retired_at IS NULL AND `+cond+`
 		 GROUP BY cd.theme ORDER BY count(*) DESC, cd.theme`, a.vals...)
 	if err != nil {
 		return nil, err
@@ -677,8 +701,8 @@ func (d *DB) VisibleThemeUses(ctx context.Context, sc authz.Scope) ([]ThemeUse, 
 
 // Vocabulary returns the canonical names of the validated categories: the
 // themes the model is told to prefer.
-func (d *DB) Vocabulary(ctx context.Context) ([]string, error) {
-	rows, err := d.Pool.Query(ctx, `SELECT canonical FROM theme_categories WHERE status = 'validated' ORDER BY canonical`)
+func (d *DB) Vocabulary(ctx context.Context, ownerID int) ([]string, error) {
+	rows, err := d.Pool.Query(ctx, `SELECT canonical FROM theme_categories WHERE owner_id = $1 AND status = 'validated' ORDER BY canonical`, ownerID)
 	if err != nil {
 		return nil, err
 	}

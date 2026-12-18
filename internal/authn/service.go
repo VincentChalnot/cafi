@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -308,9 +307,6 @@ func (s *Service) CompleteLogin(ctx context.Context, q url.Values, flowCookie, i
 	if err != nil {
 		return nil, err
 	}
-	if err := s.syncGroups(ctx, u.ID, claims); err != nil {
-		return nil, err
-	}
 	value, err := randomToken(32)
 	if err != nil {
 		return nil, err
@@ -338,7 +334,7 @@ func (s *Service) CompleteLogin(ctx context.Context, q url.Values, flowCookie, i
 // userinfo endpoint, which must speak of the same subject.
 func (s *Service) completeClaims(ctx context.Context, p *Provider, c Claims, accessToken string) (Claims, error) {
 	o := s.St.OIDC
-	need := c.String(o.UsernameClaim) == "" || (len(o.LoginGroups) > 0 || len(s.St.GroupMap) > 0) && c[o.GroupsClaim] == nil || c.String(o.EmailClaim) == ""
+	need := c.String(o.UsernameClaim) == "" || (len(o.LoginGroups) > 0) && c[o.GroupsClaim] == nil || c.String(o.EmailClaim) == ""
 	if !need || accessToken == "" || p.Meta.UserinfoEndpoint == "" {
 		return c, nil
 	}
@@ -617,7 +613,7 @@ func (s *Service) revalidate(ctx context.Context, hash []byte) error {
 		}
 	}
 	unavailable := func() error {
-		_, err := db.CommitSessionRefresh(ctx, tx, sess, time.Time{}, nil)
+		err := db.CommitSessionRefresh(ctx, tx, sess, time.Time{})
 		if err == nil {
 			s.markRevalFailed(key)
 		}
@@ -638,7 +634,7 @@ func (s *Service) revalidate(ctx context.Context, hash []byte) error {
 		}
 	}
 	o := s.St.OIDC
-	if (len(o.LoginGroups) > 0 || len(s.St.GroupMap) > 0) && c[o.GroupsClaim] == nil {
+	if len(o.LoginGroups) > 0 && c[o.GroupsClaim] == nil {
 		c, err = p.UserInfo(ctx, tok.AccessToken)
 		if err != nil {
 			return unavailable()
@@ -650,42 +646,7 @@ func (s *Service) revalidate(ctx context.Context, hash []byte) error {
 	if len(o.LoginGroups) > 0 && !intersects(c.Strings(o.GroupsClaim), o.LoginGroups) {
 		return end("no longer in an allowed group")
 	}
-	changes, err := db.CommitSessionRefresh(ctx, tx, sess, s.now(), s.mappedGroups(c))
-	if err != nil {
-		return err
-	}
-	s.auditGroupChanges(ctx, sess.UserID, changes)
-	return nil
-}
-
-func (s *Service) mappedGroups(c Claims) map[string]bool {
-	if len(s.St.GroupMap) == 0 {
-		return nil
-	}
-	have := c.Strings(s.St.OIDC.GroupsClaim)
-	want := map[string]bool{}
-	for _, m := range s.St.GroupMap {
-		want[m.Group] = want[m.Group] || slices.Contains(have, m.ClaimGroup)
-	}
-	return want
-}
-
-func (s *Service) syncGroups(ctx context.Context, userID int, c Claims) error {
-	want := s.mappedGroups(c)
-	if len(want) == 0 {
-		return nil
-	}
-	changes, err := s.DB.SyncProviderGroups(ctx, userID, want)
-	if err == nil {
-		s.auditGroupChanges(ctx, userID, changes)
-	}
-	return err
-}
-
-func (s *Service) auditGroupChanges(ctx context.Context, userID int, changes []string) {
-	if len(changes) > 0 {
-		s.audit(ctx, db.AuditEntry{ActorUserID: &userID, Via: "system", Action: "group_synced", Subject: map[string]any{"changes": changes}})
-	}
+	return db.CommitSessionRefresh(ctx, tx, sess, s.now())
 }
 
 func (s *Service) markRevalFailed(key string) {

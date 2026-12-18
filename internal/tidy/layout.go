@@ -30,7 +30,6 @@ const (
 	KindMergeFolders   = "merge_folders"
 	KindArchiveProject = "archive_project"
 	KindDeleteCopy     = "delete_copy"
-	KindCopyPaperless  = "copy_to_paperless"
 )
 
 // Collision policies.

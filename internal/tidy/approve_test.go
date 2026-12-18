@@ -126,21 +126,14 @@ func TestOnlyAnApproverApproves(t *testing.T) {
 	p, _ := w.plan(CreateRequest{})
 	ctx := context.Background()
 	acceptAll(t, w, p)
-	grant := func(perms ...authz.Perm) {
-		w.t.Helper()
-		if _, err := w.d.AddGrant(ctx, db.NewGrant{UserID: &w.partner, SourceID: w.home, Perms: perms}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	grant(authz.Browse, authz.Decide, authz.Plan)
-	partner := w.scopeOf(w.partner)
-	if _, err := w.store.Approve(ctx, partner, w.partner, p.ID, ApproveRequest{}); !errors.Is(err, ErrForbidden) {
+	// A narrowed credential of the owner: only what it lists is allowed, whoever holds it.
+	planner := w.narrowed([]authz.Perm{authz.Browse, authz.Decide, authz.Plan})
+	if _, err := w.store.Approve(ctx, planner, w.vincent, p.ID, ApproveRequest{}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("a planner without approve: %v", err)
 	}
-	grant(authz.Approve)
-	partner = w.scopeOf(w.partner)
-	res, err := w.store.Approve(ctx, partner, w.partner, p.ID, ApproveRequest{})
-	if err != nil || res.Revision.ApprovedBy != "partner" || len(res.Revision.Ops) != 5 {
+	approver := w.narrowed([]authz.Perm{authz.Browse, authz.Decide, authz.Plan, authz.Approve})
+	res, err := w.store.Approve(ctx, approver, w.vincent, p.ID, ApproveRequest{})
+	if err != nil || res.Revision.ApprovedBy != "vincent" || len(res.Revision.Ops) != 5 {
 		t.Fatalf("%+v %v", res, err)
 	}
 }

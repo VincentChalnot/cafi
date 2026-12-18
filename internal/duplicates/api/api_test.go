@@ -17,7 +17,7 @@ import (
 
 // world: user "u" (id from the helper) owns source home with 3 copies of one
 // file and two near-duplicate pictures; a second user owns another source that
-// holds one of the same blobs.
+// holds the same content.
 func setup(t *testing.T) (*httptest.Server, *importertest.World, map[string]int) {
 	t.Helper()
 	w := importertest.New(t)
@@ -37,7 +37,7 @@ func setup(t *testing.T) (*httptest.Server, *importertest.World, map[string]int)
 	insert(blobs["big"], 0x0123456789abcdef, 4000, 3000)
 	insert(blobs["small"], 0x0123456789abcdef^0b101, 800, 600) // 2 bits away
 	insert(blobs["other"], -0x0123456789abcdef-1, 800, 600)    // far
-	// A second user with a source that holds the "doc" blob only.
+	// A second user with a source that holds the same content once.
 	uid2, err := w.DB.CreateUser(ctx, "intruder")
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +46,12 @@ func setup(t *testing.T) (*httptest.Server, *importertest.World, map[string]int)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.DB.UpsertFilePath(ctx, sid2, "x", "mine.txt", blobs["doc"], 99); err != nil {
+	// The same content in another owner's space is that owner's own blob.
+	blob2, err := w.DB.UpsertBlob(ctx, sid2, strings64('d'), "text/plain", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.DB.UpsertFilePath(ctx, sid2, "x", "mine.txt", blob2, 99); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := duplicates.BuildClusters(ctx, w.Pool, duplicates.BuildOptions{}); err != nil {

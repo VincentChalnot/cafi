@@ -26,8 +26,6 @@ type Config struct {
 
 		OIDC    *OIDC       `toml:"oidc"`
 		Session SessionConf `toml:"session"`
-		// GroupMap maps provider groups to Cafi groups (applied by I2).
-		GroupMap []GroupMapping `toml:"group_map"`
 	} `toml:"auth"`
 }
 
@@ -65,13 +63,6 @@ type SessionConf struct {
 	RevalidateAfter string `toml:"revalidate_after"`
 }
 
-// GroupMapping maps a provider group to a Cafi group and the role it carries.
-type GroupMapping struct {
-	ClaimGroup string `toml:"claim_group"`
-	Group      string `toml:"group"`
-	Role       string `toml:"role"`
-}
-
 // Settings are the validated, defaulted settings the service runs with.
 type Settings struct {
 	PublicURL string
@@ -83,7 +74,6 @@ type Settings struct {
 	AbsoluteTTL, IdleTTL, RevalidateAfter time.Duration
 	ClientSecret                          string
 	SessionKey                            []byte
-	GroupMap                              []GroupMapping
 }
 
 // LoadConfig reads and validates a configuration file. An empty path yields
@@ -119,7 +109,7 @@ func ParseConfig(data []byte, name string, getenv func(string) string) (*Setting
 		return nil, fmt.Errorf("auth file %s: %w", name, err)
 	}
 	a := c.Auth
-	s := &Settings{GroupMap: a.GroupMap}
+	s := &Settings{}
 	if a.OIDC == nil {
 		return s, nil
 	}
@@ -202,11 +192,6 @@ func ParseConfig(data []byte, name string, getenv func(string) string) (*Setting
 	}
 	if s.RevalidateAfter, err = dur("revalidate_after", a.Session.RevalidateAfter, "15m"); err != nil {
 		return nil, err
-	}
-	for _, m := range a.GroupMap {
-		if m.ClaimGroup == "" || m.Group == "" {
-			return nil, fmt.Errorf("auth file %s: a group_map entry needs claim_group and group", name)
-		}
 	}
 	s.OIDC, s.Enabled = o, true
 	return s, nil

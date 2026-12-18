@@ -218,32 +218,24 @@ func TestACoveredFolderLeavesTheQueueAndIsCounted(t *testing.T) {
 func TestDecidingNeedsThePermissionOnTheFolder(t *testing.T) {
 	w := household(t)
 	ctx := context.Background()
-	for _, g := range []db.NewGrant{
-		{UserID: &w.partner, SourceID: w.home, Perms: []authz.Perm{authz.Browse}},
-		{UserID: &w.partner, SourceID: w.home, Prefix: "Documents", Perms: []authz.Perm{authz.Decide}},
-	} {
-		if _, err := w.d.AddGrant(ctx, g); err != nil {
-			t.Fatal(err)
-		}
-	}
-	partner := w.scopeOf(w.partner)
+	// A credential that browses everything but decides only in Documents.
+	partner := w.narrowedBy([]authz.Narrow{{SourceID: w.home, Perms: []authz.Perm{authz.Browse}}, {SourceID: w.home, Prefix: "Documents", Perms: []authz.Perm{authz.Decide}}})
 	div, fac := w.folder("Downloads/Divers 2021"), w.folder("Documents/Factures")
-	if _, err := w.store.Decide(ctx, partner, w.partner, DecideRequest{Actions: []Action{{FolderID: div.ID, Action: "accept", ExpectedDecisionID: div.Class.DecisionID}}}); !errors.Is(err, ErrForbidden) {
+	if _, err := w.store.Decide(ctx, partner, w.vincent, DecideRequest{Actions: []Action{{FolderID: div.ID, Action: "accept", ExpectedDecisionID: div.Class.DecisionID}}}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("browse without decide: %v", err)
 	}
-	if _, err := w.store.Decide(ctx, partner, w.partner, DecideRequest{Actions: []Action{{FolderID: fac.ID, Action: "accept", ExpectedDecisionID: fac.Class.DecisionID}}}); err != nil {
+	if _, err := w.store.Decide(ctx, partner, w.vincent, DecideRequest{Actions: []Action{{FolderID: fac.ID, Action: "accept", ExpectedDecisionID: fac.Class.DecisionID}}}); err != nil {
 		t.Fatal(err)
 	}
-	if d := w.current("Documents/Factures"); d.DecidedBy == nil || *d.DecidedBy != w.partner {
+	if d := w.current("Documents/Factures"); d.DecidedBy == nil || *d.DecidedBy != w.vincent {
 		t.Fatalf("%+v", d)
 	}
-	// The partner may not skip or decide what she cannot see at all.
-	w.exec(`INSERT INTO grants (user_id, source_id, path_prefix, effect, permissions) VALUES ($1, $2, 'Misc', 'deny', ARRAY['browse', 'decide'])`, w.partner, w.home)
-	partner = w.scopeOf(w.partner)
-	if _, err := w.store.Decide(ctx, partner, w.partner, DecideRequest{Actions: []Action{{FolderID: w.folder("Misc/petit").ID, Action: "correct", Kind: db.KindMixed}}}); !errors.Is(err, ErrNotFound) {
+	// A credential may not skip or decide what it cannot see at all.
+	partner = w.narrowed([]authz.Perm{authz.Browse, authz.Decide}, "Misc")
+	if _, err := w.store.Decide(ctx, partner, w.vincent, DecideRequest{Actions: []Action{{FolderID: w.folder("Misc/petit").ID, Action: "correct", Kind: db.KindMixed}}}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a hidden folder: %v", err)
 	}
-	if err := w.store.Skip(ctx, partner, w.partner, w.folder("Misc/petit").ID, true); !errors.Is(err, ErrNotFound) {
+	if err := w.store.Skip(ctx, partner, w.vincent, w.folder("Misc/petit").ID, true); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("%v", err)
 	}
 }

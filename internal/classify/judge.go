@@ -48,7 +48,11 @@ func (s *Service) JudgeDocument(ctx context.Context, folder *db.Folder, doc Docu
 	if err != nil {
 		return Verdict{}, err
 	}
-	if sum.Vocabulary, err = s.vocabulary(ctx); err != nil {
+	ownerID, err := s.DB.SourceOwner(ctx, folder.SourceID)
+	if err != nil {
+		return Verdict{}, err
+	}
+	if sum.Vocabulary, err = s.vocabulary(ctx, ownerID); err != nil {
 		return Verdict{}, err
 	}
 	lite := *sum

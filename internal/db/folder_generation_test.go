@@ -41,7 +41,7 @@ func TestPathChangeInvalidatesFoldersBeforeAnyClaim(t *testing.T) {
 	d := generationDB(t)
 	src := remoteSource(t, d)
 	add := func(folder, name, hash string) int {
-		id, err := d.UpsertBlob(ctx, hash, "text/plain", 10)
+		id, err := d.UpsertBlob(ctx, src, hash, "text/plain", 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func TestStaleSourcesAreRecoveredAfterACrash(t *testing.T) {
 	ctx := context.Background()
 	d := generationDB(t)
 	src := remoteSource(t, d)
-	id, _ := d.UpsertBlob(ctx, "only", "text/plain", 1)
+	id, _ := d.UpsertBlob(ctx, src, "only", "text/plain", 1)
 	if err := d.UpsertFilePath(ctx, src, "a", "only.txt", id, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestRebuildAmidstIngestionNeverFailsToSerialize(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := range 150 {
-			id, err := d.UpsertBlob(ctx, fmt.Sprintf("h%d", i), "text/plain", 1)
+			id, err := d.UpsertBlob(ctx, src, fmt.Sprintf("h%d", i), "text/plain", 1)
 			if err == nil {
 				err = d.UpsertFilePath(ctx, src, fmt.Sprintf("d%d", i%7), fmt.Sprintf("f%d", i), id, int64(i))
 			}

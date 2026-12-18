@@ -200,7 +200,7 @@ func (w *world) index(folder, name string, data []byte, mime string) string {
 	w.t.Helper()
 	h := blake3.Sum256(data)
 	b3 := fmt.Sprintf("%x", h[:])
-	id, err := w.d.UpsertBlob(context.Background(), b3, mime, int64(len(data)))
+	id, err := w.d.UpsertBlob(context.Background(), w.src, b3, mime, int64(len(data)))
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -397,14 +397,11 @@ func TestAMissingToolIsUnsupportedNotAFailure(t *testing.T) {
 
 // ---- access ------------------------------------------------------------------------------
 
-func TestOnlyContentOnALivePathAllowsAPreview(t *testing.T) {
+func TestOnlyTheOwnerOfALivePathGetsAPreviewByDigest(t *testing.T) {
 	w := newWorld(t, opts{})
 	ctx := context.Background()
 	b3 := w.file("Perso/Docs", "a.jpg", jpegBytes(t, 300, 300), "image/jpeg")
 	w.file("Public", "copy.jpg", jpegBytes(t, 300, 300), "image/jpeg") // the same blob at a second path
-	if _, err := w.d.AddGrant(ctx, db.NewGrant{UserID: &w.other, SourceID: w.src, Perms: []authz.Perm{authz.Browse}}); err != nil {
-		t.Fatal(err)
-	}
 	partner := func() authz.Scope {
 		sc, err := w.d.LoadScope(ctx, w.other, nil, false)
 		if err != nil {
@@ -412,21 +409,24 @@ func TestOnlyContentOnALivePathAllowsAPreview(t *testing.T) {
 		}
 		return sc
 	}
+	// The digest alone grants nothing: somebody who owns no such blob is forbidden, as for one that does not exist.
 	if _, err := w.svc.Serve(ctx, partner(), w.other, b3, Thumb); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a digest is not a capability: %v", err)
+	}
+	// An owner narrowed to browse only cannot read previews either.
+	browse, err := w.d.LoadScope(ctx, w.user, []authz.Narrow{{SourceID: w.src, Prefix: "", Perms: []authz.Perm{authz.Browse}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.svc.Serve(ctx, browse, w.user, b3, Thumb); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("browse is not content: %v", err)
 	}
-	// Content on the public copy is enough: the answer never says which path allowed it.
-	if _, err := w.d.AddGrant(ctx, db.NewGrant{UserID: &w.other, SourceID: w.src, Prefix: "Public", Perms: []authz.Perm{authz.Content}}); err != nil {
+	// A narrowing that leaves the public copy with content is enough: the answer never says which path allowed it.
+	pub, err := w.d.LoadScope(ctx, w.user, []authz.Narrow{{SourceID: w.src, Prefix: "Public", Perms: []authz.Perm{authz.Content}}}, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.svc.Serve(ctx, partner(), w.other, b3, Thumb); err != nil {
-		t.Fatalf("%v", err)
-	}
-	// A deny on it, and the blob is forbidden again, as is one that does not exist.
-	if _, err := w.d.AddGrant(ctx, db.NewGrant{UserID: &w.other, SourceID: w.src, Prefix: "Public", Deny: true, Perms: authz.All}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.svc.Serve(ctx, partner(), w.other, b3, Thumb); !errors.Is(err, ErrForbidden) {
+	if _, err := w.svc.Serve(ctx, pub, w.user, b3, Thumb); err != nil {
 		t.Fatalf("%v", err)
 	}
 	for _, id := range []string{strings.Repeat("0", 64), "nothex", strings.Repeat("A", 64)} {
@@ -469,7 +469,7 @@ func TestTheCacheIsContentAddressedAndBounded(t *testing.T) {
 	if total > 20<<10 {
 		t.Fatalf("the cache holds %d bytes, its bound is 20 KB", total)
 	}
-	if _, ok := small.svc.cache.get(hashes[len(hashes)-1] + ".thumb." + generatorVersion + ".jpg"); !ok {
+	if _, ok := small.svc.cache.get(cacheKey(small.user, hashes[len(hashes)-1], Thumb)); !ok {
 		t.Fatal("the most recent file was evicted")
 	}
 }
