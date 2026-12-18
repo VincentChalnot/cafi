@@ -1,7 +1,8 @@
 # Cafi — Target Architecture
 
 Status: design document. Nothing in this file is implemented yet unless the
-"Current state" section says so.
+"Current state" section says so. The state of the project and what comes next:
+[§7 Roadmap after v1](#7-roadmap-after-v1).
 
 ## 1. Current state (as of commit `1680bc7`)
 
@@ -202,3 +203,100 @@ more than one phase. Each is flagged at its point of use.
    See `specs/03-web-ui.md` §1.
 5. **Orphan retention** — how long a blob's derived data survives after its last
    path is deleted. See `specs/01-foundations.md` §6.
+
+## 7. Roadmap after v1
+
+Product direction (decisions D134–D146): **users** are a household first (two people), a company later; the
+**priority** is *tidying* (triage, deduplication, a proposed tidy plan), then *search* (finding a lost document in the
+archives); Cafi **never moves or deletes a file by itself**: it proposes, people validate, and execution is a later,
+explicitly approved, separate step run by the client. The specs: `specs/09-tidy-plan.md`, `specs/10-triage-workflows.md`,
+`specs/11-identity-and-multi-user.md`.
+
+### P1 — Tidy: plan, triage, previews, identity
+
+| order | milestone | spec | note |
+|---|---|---|---|
+| 1 | **I1** identity layer: OIDC (Authentik reference), BFF session, validators, fake provider in CI | 11 | unblocks everything that has a second user; web tokens and gRPC machine tokens unchanged |
+| 1 | **V1** safe previews route (PDF page, video poster, non-Photos thumbnails, Immich proxy) | 10 §G | independent of the rest; the triage cards need it |
+| 1 | **T1** tidy layout + proposer + read-only plan | 09 | pure function of the index and the verdicts; needs no identity |
+| 2 | **I2** users, groups, grants, `authz.Scope` in every query | 11 | before a partner gets access |
+| 2 | **I3** attribution, conflicts, undo, audit | 11 | prerequisite of triage with two people |
+| 2 | **V2** triage queue (impact order, cards, keyboard, bulk on similar siblings) | 10 §A | the main working surface |
+| 2 | **T2, T3** conflicts, state machine, staleness | 09 | |
+| 3 | **V3, V4, T4** dedup decisions, project catalogue, approval + revision + dry-run rendering | 10 §B–C, 09 | v1 ends here: *everything proposed and approved, nothing executed* |
+| 3 | **V6** plan review UI | 10 §E | |
+| 3 | **V5** admin documents → Paperless (candidates and decisions) | 10 §D | execution is T7 |
+| 4 (v2) | **T5** executor in the client (dry-run, journal, undo, quarantine, signed revisions), **T6** carry-over/files/cross-source, **T7** Paperless copy | 09 §8 | a separate module with its own approval; only after the review has been used on real plans |
+| 4 (v2) | **I4–I5** CLI device grant, bearer validation, MCP resource server; **I6** multi-org | 11 | I4/I5 are v1 deliverables of the identity track but land after the UI needs |
+
+Measured by decisions/minute and volume freed (spec 10 §F), not by features shipped.
+
+### P2 — Search: find a lost document in the archives
+
+1. **Unified search UI**: one box, filename / path / content / semantic modes and their hybrid (C6), facets (type, source, theme,
+   year, project), results grouped by blob with the paths, previews (V1), ACL-filtered.
+2. **MCP, read-only** (spec 11 §8): `search`, `get_folder`, `find_duplicates`… with scopes `metadata`/`paths`/`content`,
+   subtree allow-lists and audit.
+3. **KRunner runner** (Linux desktop): a D-Bus runner querying the API (device-flow login) and opening the file through a
+   **path mapping** (`home:/Documents/x.pdf` → `/mnt/media/homes/vincent/Documents/x.pdf`, configured per source and machine;
+   a result with no local mapping opens the Cafi page instead).
+
+**No external search engine.** Typesense, Meilisearch and Elasticsearch are **out**: search stays in ParadeDB —
+`pg_search` BM25 for file names, paths and content chunks, `pgvector` for embeddings, one SQL statement for the hybrid
+fusion — **in the same transaction as the index**, with the ACL filters (spec 11's `authz.Scope`) written in SQL beside the
+ranking. That means no sync or reindex pipeline, no second copy of the corpus, no second ACL implementation to keep
+correct, and a freshness of "visible when committed". (Operational cost of the alternative: three more moving parts and a
+class of bugs — stale or leaking results — that the single-database design cannot have.)
+
+It is **revisited only if a measured criterion fails**, which makes the benchmark part of P2, not an afterthought:
+
+**P2 acceptance: the full-text benchmark (a deliverable with its own report in `docs/`).**
+
+- **Corpus**: ~1.5 M documents / ~5 G characters of extracted text — the size and shape of the Sist2 corpus (restored from the
+  dump, or a generator reproducing its length distribution, languages (French and English), mime mix and path depth), loaded the
+  way the indexer loads it (`blob_content` blocks), not a synthetic table. Hardware: the homelab target (Ryzen, 32 GB, NVMe),
+  ParadeDB with the production settings, 4 concurrent clients, **cold and warm cache** both reported.
+- **Queries**: a fixed set of ≥ 300 (kept in the repository): single terms, multi-term AND/OR, phrases, prefixes, accented and
+  unaccented French, filename and path queries, typo queries (edit distance 1 and 2 on distinctive terms), each with the
+  production **filters** (ACL scope with allow and deny holes, source, mime, date range, theme/kind) and the **facet**
+  aggregations the UI shows (mime, source, theme, year).
+- **Thresholds (all must hold)**:
+
+| criterion | threshold |
+|---|---|
+| content query, top 20, with ACL + one filter | **p95 ≤ 300 ms**, p50 ≤ 80 ms (warm); p95 ≤ 1 s (cold) |
+| filename/path query | p95 ≤ 100 ms |
+| facets (mime, source, theme, year) on a filtered query | p95 ≤ 500 ms; **equal to the exact SQL aggregates** on the same filter |
+| hybrid (BM25 + vector, fused) top 20 | p95 ≤ 600 ms |
+| typo tolerance (`pg_search` fuzzy matching) | known-item recovered in the top 10 for ≥ 90 % of the edit-distance-1 queries, ≥ 75 % at distance 2 |
+| relevance, known-item (query = a distinctive phrase of a known document) | in the top 5 for ≥ 95 % |
+| relevance, judged set (≥ 100 queries with graded judgements, built from the fixtures and hand-labelled real data) | nDCG@10 ≥ 0.80, and not below the Postgres `tsvector` + `ts_rank_cd` baseline on any query class |
+| ACL correctness | **zero** hidden results over the property test (allow/deny/hole matrices of spec 11) |
+| freshness | a document extracted and committed is findable in ≤ 10 s, with no job in between |
+| resources | index build for the corpus in ≤ 12 h on the target; steady RAM ≤ 8 GB; on-disk index ≤ 2× the text size |
+
+- **What a failure means**: first *tune* (chunk size, index parameters and tokenizer/analyzer, partitioning by source,
+  pre-filtering the ACL, `work_mem`, a materialised facets table); a re-measure is part of the same milestone. Only if a
+  threshold still fails after tuning is an external engine evaluated — **behind the same `Search` interface**, with its sync
+  pipeline and its ACL filtering designed and tested first, and the decision recorded with both sets of numbers (a new D-entry
+  that supersedes D145).
+
+### P3 — A new front end, and mail
+
+- **A standalone front-end repository**: React Aria Components (accessible primitives; the keyboard maps of spec 10 are the point)
+  with Tailwind, consuming the OpenAPI document through a generated client (the contract stays `api/openapi.yaml`). It is
+  built in CI and **served by the deployment itself** (the Cafi server or the reverse proxy in front of it, same origin as the
+  API, because the session is a cookie, spec 11 §3.3). **Not hosted on Cloudflare (Pages/Workers)** or any third-party
+  edge: the bundle is the code that handles the user's session and sees the whole archive's metadata, so a supply-chain or
+  account compromise there is out of proportion; dependency pinning, lockfile review and a build with no postinstall
+  scripts are the front-end's own supply-chain rules. The Svelte `web/` stays until the new front reaches parity.
+- **Email / mbox processor**: `mbox`, `eml`, Maildir as a source type: messages become blobs (headers + text parts, attachments
+  as their own blobs linked to the message), thread grouping, extracted by the same sandboxed processor mechanism as C4;
+  addresses are PII, so the processor goes behind a content-policy switch and the audit log counts reads.
+
+### Not planned
+
+- A Nextcloud-like product: file **sharing, synchronisation**, public links, WebDAV, calendars.
+- Immich-like **photo features** (albums, faces, maps, sharing): `Photos/` stays Immich's; Cafi indexes, proposes and previews,
+  never manages photos.
+- Cafi **executing** anything outside the client's approved, journaled tidy module (spec 09 §8): no server-side file writes.

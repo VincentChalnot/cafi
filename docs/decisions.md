@@ -1755,3 +1755,163 @@ configuration: where a mount lives is a fact of one machine and one session.
   queued (and nothing else), it gets its verdict, the packages' decisions stay on record and no longer
   count. And before/after on the fixtures (`TestDependencyDirsOnTheFixtures`): 29 roots / 11 subprojects
   before (2 and 6 of them wrong, the orphan's candidate missed); 28 / 5 after, all in the manifest.
+
+## Next phase: tidy, triage, identity, search (specs 09–11)
+
+Product direction decided by Vincent: **users** are a household first (two people), a company later; the
+**priority** is tidying (triage, deduplication, a proposed tidy plan), then search; Cafi **never moves or deletes
+files by itself**: it proposes, people validate, execution is a later, separately approved step. These entries
+record the design of the three specs; nothing is implemented by them.
+
+### D134. The tidy plan is data: operations, states, invariants
+
+- **Choices.** A plan is a set of **operations** proposed by a deterministic function of the index, the verdicts
+  (kind/theme/confidence, projects, taxonomy, duplicate clusters) and a declarative **layout** (`config/tidy.yaml`:
+  rules mapping a verdict to a target template, conservative: a tidy tree gives an empty plan). Kinds: `move_folder`
+  (a folder moves whole), `move_file` (v2), `merge_folders`, `archive_project`, `delete_copy` (a move to a quarantine,
+  never a deletion; the likely original or a chosen member stays), `copy_to_paperless` (a copy; execution v2).
+  States: `proposed`, `accepted`, `edited` (target changed by a person), `rejected`, `applied`, `failed`, `undone`;
+  *stale* is a flag, not a state, so a person's acceptance survives until the index disagrees.
+- **Invariants** (each with a test): the server never writes under a source; nothing is deleted; `Photos/` and every
+  Immich-managed subtree is never source nor target of an operation; a project is never split and nothing moves *into*
+  a project (dependency directories travel inside their project); a human decision is never overridden by the proposer;
+  below `min_confidence` or with a pending theme nothing is proposed (the node is a triage card).
+- **Conflicts** are coded facts on an operation (name/case/NFC collisions, two operations to one target, target inside source
+  or in a project, protected paths, path length, disputed decision, last live copy…), blocking or warning, each with its
+  ways out. Only validated taxonomy categories name folders: consolidating themes is what unlocks proposals.
+- **Why.** A reviewable plan needs identity (an operation keyed by kind and source path survives regeneration with
+  its state), blocks (moving folders whole keeps the review at the scale of decisions, not of files) and a place for the
+  user to say no that is remembered. Files moved singly out of mixed folders are v2.
+
+### D135. Review per subtree; approval makes an immutable, signed revision; staleness follows the index
+
+- **Choices.** Review is by **subtree** with bulk actions over a filter, each bulk a batch that can be undone. Each operation
+  stores its **basis** (folder signature, counts, decision id, layout and taxonomy fingerprints); a rescan, a new decision, a
+  changed marker table (D133), layout or taxonomy marks the dependent operations stale; stale operations cannot be approved;
+  *refresh* revalidates unchanged ones silently and returns the others to `proposed`. Rejections stay rejected for the same
+  basis. **Approval** is per scope and per revision (permission `approve`, never implied): it freezes the exact operations in an
+  immutable `tidy_revisions` row with a hash (and, v2, an Ed25519 signature). v1 stops at the approved revision and its
+  Markdown/JSON dry-run rendering.
+- **Why.** The index moves under a plan (C9 rescans every night); without a basis and staleness, an accepted operation is a
+  statement about a tree that no longer exists.
+
+### D136. Execution is a separate v2 module run by the client, with journal, undo and quarantine
+
+- **Choices.** `cafi-client tidy plan|apply|undo|quarantine`: dry-run by default and on its own; `apply --execute` needs the
+  server's signature on the revision (pinned public key), `--revision <sha256>` typed by a person, an interactive count
+  confirmation, and a recent dry-run on this machine. Per operation, journaled first (`intent`, then `done`, fsynced): verify
+  BLAKE3 or the folder signature, refuse an existing target, rename on one filesystem or copy-verify-rename across, move
+  originals to a **same-volume quarantine** (`.cafi-quarantine/<plan>-r<rev>/…`, excluded from scans), verify after.
+  Stop on first failure, resumable, **undo** reverses the journal in reverse order (also as a readable `undo.sh`).
+  The only deletion in the system is `tidy quarantine purge --older-than`, explicit. After execution the client posts results
+  and the server re-keys what moved (decisions carried over, no reclassification, no re-extraction). The reconciling scan
+  never uses `--allow-empty` implicitly (D127).
+- **Why the client.** It has the files, already hashes with BLAKE3, and keeping writes out of the server keeps "the server
+  never modifies a file" true by construction.
+
+### D137. Triage is a queue ordered by impact, keyboard-first, with batches
+
+- **Choices.** The queue orders eligible, not-covered folders by `bytes × uncertainty` (uncertainty = 1 − confidence, raised for
+  needs-review and disagreement; dependency-directory bytes excluded; a folder under a human-decided block or project is
+  covered and not asked). A card carries the evidence to decide in place (verdict and reasons, MIME bars, samples, previews,
+  siblings, proposed destination). One key per action (`a` accept, `c` correct, `A` apply to similar siblings, `z` undo…); the
+  *similar siblings* are computed server-side and shown for trimming before a bulk. Decisions are attributed, grouped in
+  **batches** and undoable. Dedup (`K` keep the likely original), project catalogue (active/archived/abandoned), admin
+  documents → Paperless (copy) and the plan review use the same card/keyboard language and feed the tidy plan.
+- **Measured**: decisions/minute, coverage of bytes by a human or confident verdict, volume freed (planned/approved/applied);
+  the first target numbers are hypotheses to be replaced by real ones.
+
+### D138. A safe preview route (supersedes the "no thumbnails" of D129)
+
+- **Choices.** `GET /api/v1/blobs/{blake3}/preview?kind=thumb|page|poster|preview`: generated server-side **in the C4 processor
+  sandbox** from bytes verified against the BLAKE3 (PDF first page, video poster, non-`Photos/` image thumbnails; EXIF and GPS
+  stripped; allow-listed formats; never SVG/HTML), with size, pixel, CPU and concurrency bounds, a content-addressed cache,
+  forced content type and `nosniff`. **Per-blob ACL**: a `content` grant on a live path of the blob. Photos are **proxied from
+  Immich**, never read from the NAS. Browsers get **short-lived signed URLs** bound to the user (no token in a query string);
+  there is **no route that returns original bytes**. Nothing about content, names or paths is logged.
+- **Why.** Triage and dedup cards are much faster to decide with something to look at; the bounds are what makes serving
+  derived images from untrusted files acceptable.
+
+### D139. OIDC is the identity mechanism; Authentik is the reference; Tailscale headers are dropped
+
+- **Choices.** People authenticate through a **standard OIDC provider**, configured by issuer discovery (client id/secret,
+  scopes, claims mapping for username/email/groups); **Authentik** (Vincent's homelab) is the reference and the one tested,
+  without vendor-specific code. Identity is `(issuer, sub)`, never the e-mail; users are provisioned just in time or
+  pre-provisioned; an existing local user (Vincent's) is **adopted** by an explicit link. Cafi stores no passwords. The server
+  boots with the IdP down (web tokens remain: break-glass). **Tailscale identity headers are dropped**, not kept as a second
+  mechanism: a header trusted from a proxy is weaker, has no company equivalent and would need its own tests; Tailscale remains
+  usable as a *network* layer in front of an OIDC login. No "no-IdP" mode in v1 beyond the break-glass token.
+- **Why.** One mechanism that works for the household and the company and that the user already runs.
+
+### D140. Browser sessions are server-side (BFF), cookie only, same origin
+
+- **Choices.** The Cafi server is the confidential OAuth client: code flow with **PKCE** (S256), state and nonce, strict ID-token
+  validation; IdP tokens never reach the browser. The browser holds an opaque `__Host-` session cookie (`HttpOnly`, `Secure`,
+  `SameSite=Lax`, rotated at login). **CSRF**: an `X-Cafi-CSRF` header plus an `Origin` check on state-changing requests;
+  bearer credentials are exempt. Sessions have an absolute and an idle lifetime and are **revalidated** against the IdP
+  (refresh token, encrypted at rest) every 15 minutes so a disabled user or a changed group bites quickly; **RP-initiated logout**
+  is supported, back-channel logout is v2. Cookie sessions are same-origin only; cross-origin SPAs keep bearer credentials.
+- **Why.** No credential usable outside the page lives in JavaScript reach (the web-token design this replaces for people).
+
+### D141. Non-browser access: device grant, IdP bearer tokens, web tokens for automation, machine tokens unchanged
+
+- **Choices.** CLI: **device authorization grant**, then the IdP access token as a bearer. The API and the MCP endpoint act as an
+  **OAuth resource server**: signature through a rotating JWKS cache (unknown `kid` refetches once, rate-limited), exact `iss`,
+  `aud` from configuration, `exp`/`nbf` with skew, an algorithm allow-list (never `none`, never `HS*`), required scopes, no token
+  passthrough. Cafi **web tokens stay** for automation: bound to a user, revocable, and now **narrowable** (a token can only
+  reduce its user's rights). **The gRPC scan clients keep the per-source client token: machines, not users**, with no OIDC,
+  no user permissions, events attributed to the source.
+- **Why.** Each actor gets the credential that fits it; the validator is one piece of code behind all of them.
+
+### D142. Authorization: permissions, grants on source and subtree, deny holes, a `Scope` in every query
+
+- **Choices.** Permissions `browse`, `content`, `decide`, `plan`, `approve` (never implied), `admin`; roles are presets
+  (`viewer`, `reader`, `curator`, `approver`, `admin`). **Grants** are rows on a user or a group, a source and a path prefix
+  (whole elements), `allow` or `deny`; deny always wins. A request's grants compile into one `authz.Scope` that every
+  data-layer function takes and expresses **in SQL** (no fetch-then-filter, a forgotten check does not compile). Aggregates
+  above a deny hole are adjusted by subtracting the hole's statistics. A single-user deployment behaves exactly as today;
+  `sources.user_id` becomes the owner, with an implicit `admin` grant.
+- **Why.** "The partner cannot see `Perso/`" is the first household requirement and it must hold for counts, search,
+  clusters and previews alike.
+
+### D143. Attribution, conflicts, undo, audit, and the org model
+
+- **Choices.** Human actions record **who** (`decided_by`, batch ids, event authors); the *via* is in the audit log. Two people
+  correcting a node: the latest human decision stays effective (`last_writer`, per-source `owner_priority`, `quorum` is v2) and
+  the **disagreement is shown** (`decision_conflicts`, a triage card) and **blocks the tidy operations built on it**. Undo is an
+  append-only `decision_undos` table that `current_decisions` honours, so history is never rewritten. An append-only `audit_log`
+  records auth events, grants, decisions in batches, plan states and approvals, previews and every MCP call (no content, no
+  tokens). **Org model**: one org per deployment in v1 with `org_id` already on the tables and in `Scope`; a **company starts as a
+  separate deployment** (isolation, per-deployment heavy work); multi-org in one deployment with row-level security is v2.
+
+### D144. MCP: a resource server with three scopes, allow-lists and bounds
+
+- **Choices.** OAuth 2.1 as in the MCP authorization spec (protected-resource metadata, PKCE, resource indicators, audience =
+  the MCP resource URI) with the IdP as authorization server; a local stdio wrapper uses a web token. Scopes `metadata`
+  (aggregates, no names), `paths` (names and paths), `content` (bounded excerpts), each **intersected with the user's grants**;
+  file names are their own step because they are sensitive. **No tool returns original bytes**; v1 has no write tool (v2: `propose`
+  creates `proposed` operations only). Default deny: a new MCP client has no subtree until set. Result, excerpt and
+  character-budget bounds, rate limits, configurable redaction, excerpts marked `untrusted`, static tool descriptions, and an
+  audit row per call.
+- **Why.** The caller is a model: the output goes to a context that may follow instructions found in the archive.
+
+### D145. Search stays in ParadeDB; an external engine only if a measured criterion fails
+
+- **Choices.** No Typesense, Meilisearch or Elasticsearch. File names, paths and content chunks use `pg_search` BM25 (with its fuzzy
+  matching), meaning by `pgvector`, fused in SQL, **in the same transaction as the index**, with the ACL filters (D142) in the same
+  statement: no synchronisation or reindex pipeline, no second copy of the corpus, no second ACL implementation. **Milestone P2
+  includes a benchmark** at the real scale (~1.5 M documents, ~5 G characters, the Sist2 corpus) with stated thresholds
+  (content query p95 ≤ 300 ms with ACL, facets p95 ≤ 500 ms and exact, hybrid p95 ≤ 600 ms, typo and known-item recovery rates,
+  nDCG@10 ≥ 0.80, zero ACL leaks, ≤ 10 s freshness, bounded RAM and disk: `docs/architecture.md` §7). A failure is first tuned; only a
+  failure that survives tuning opens an evaluation of an external engine behind the same `Search` interface, recorded with the
+  numbers.
+- **Why.** The failure modes of a synchronised second store (stale results, results the ACL should hide) are exactly the ones
+  that matter in a multi-user archive; a measurement should decide, not a preference.
+
+### D146. Roadmap and what is not planned
+
+- **Choices.** P1 tidy (plan, triage, previews, identity/household), P2 search (unified UI, read-only MCP, a KRunner runner with a
+  path mapping), P3 a **new standalone front-end repository** (React Aria Components + Tailwind, built in CI and **served by the
+  deployment itself, not by Cloudflare or another third-party edge**: the bundle handles the session and sees the archive; the
+  supply-chain and account-compromise risk is disproportionate) and an **email/mbox processor**. **Not planned**: Nextcloud-like
+  sharing and synchronisation, Immich-like photo features (`Photos/` stays Immich's), any server-side file execution.
