@@ -14,3 +14,6 @@ func killGroup(cmd *exec.Cmd) {
 
 // RunSandboxChild does nothing off Linux: processors run without rlimits.
 func RunSandboxChild() {}
+
+// procRSS is not available off Linux.
+func procRSS(int) int64 { return 0 }

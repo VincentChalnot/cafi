@@ -67,6 +67,23 @@ A processor:
 | `skip_if_imported` | Skip when text of these kinds (`text`, `ocr`) was imported by another tool (C3). |
 | `skip_if_metadata` | Skip when metadata with one of these key prefixes exists (a client probe, an importer). |
 | `skip_exit_codes` | Exit statuses meaning "nothing to extract" (ffprobe's 1 on a non-media file): skipped, not failed. |
+| `service`, `service_workers`, `service_threads`, `service_recycle`, `service_max_rss` | A long-lived helper instead of one process per blob (below). |
+
+**A helper for a tool that is slow to start.** `magika` loads a neural network before it looks at the first
+and last kilobyte of a file: as a command it cost 190 ms of CPU per blob (D252). `service = "magika"` gives the
+processor a long-lived helper (`python3` and the `magika` package, which `pip install magika` brings with the
+command) that answers with the document the command prints, so `json_pointer`, `metadata_prefix` and the stored
+metadata are the same, the score included (a test compares them on the fixture tree). The command stays: it
+defines the output, and it runs when no helper can (no Python, no package, a helper that does not start: logged
+once, tried again after five minutes). The helper runs under the sandbox of the other processors (own process
+group, `max_memory` as RLIMIT_AS, `max_file_size`, no more than 1024 files, a private directory and minimal
+environment, killed with the server) and is given the path of a link to the one file to read, inside its own
+directory. It serves one request at a time; `service_workers` (default 1) helpers at most, each with the threads of
+its libraries capped to `service_threads` (default 1) so that workers do not oversubscribe the CPU. A helper is
+killed at the processor's `timeout`, replaced when it dies (the blob is asked again once), after
+`service_recycle` requests (default 20000) and when it holds more than `service_max_rss` (default 1GiB) after a
+request; `Close` (server shutdown) ends its input and kills it after two seconds. The service settings are not
+part of the processor's hash: turning the helper on does not make the stored results stale.
 
 **OCR only when needed** is nothing more than these conditions on `ocrmypdf` and
 `tesseract` (see the reference file): text from `pdftext`/`pdf2md`, or imported

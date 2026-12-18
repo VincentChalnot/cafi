@@ -66,3 +66,20 @@ func RunSandboxChild() {
 	fmt.Fprintf(os.Stderr, "sandbox: exec %s: %v\n", path, err)
 	os.Exit(126)
 }
+
+// procRSS is the resident memory of a process, 0 when it cannot be read.
+func procRSS(pid int) int64 {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/statm")
+	if err != nil {
+		return 0
+	}
+	f := strings.Fields(string(b))
+	if len(f) < 2 {
+		return 0
+	}
+	pages, err := strconv.ParseInt(f[1], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return pages * int64(os.Getpagesize())
+}
