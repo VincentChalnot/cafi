@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/duplicates"
 )
 
@@ -33,16 +34,16 @@ const (
 // Server is the duplicates API.
 type Server struct {
 	Store *duplicates.Store
-	// UserID returns the authenticated user of a request.
-	UserID func(*http.Request) (int, bool)
+	// Scope returns what the authenticated caller of a request may see.
+	Scope func(*http.Request) (authz.Scope, bool)
 }
 
 // Route is one endpoint, in the "METHOD /path" form of net/http.ServeMux
 // (paths use the OpenAPI {name} syntax).
 type Route struct {
 	Pattern string
-	// Handle serves the request for the user.
-	Handle func(w http.ResponseWriter, r *http.Request, userID int)
+	// Handle serves the request for the caller's scope.
+	Handle func(w http.ResponseWriter, r *http.Request, sc authz.Scope)
 }
 
 // Routes lists the endpoints.
@@ -56,28 +57,28 @@ func (s *Server) Routes() []Route {
 }
 
 // ServeRoute serves one route (by its pattern) for an already authenticated
-// user. It is how a host server with its own authentication mounts the routes.
-func (s *Server) ServeRoute(pattern string, w http.ResponseWriter, r *http.Request, userID int) {
+// caller. It is how a host server with its own authentication mounts the routes.
+func (s *Server) ServeRoute(pattern string, w http.ResponseWriter, r *http.Request, sc authz.Scope) {
 	for _, rt := range s.Routes() {
 		if rt.Pattern == pattern {
-			rt.Handle(w, r, userID)
+			rt.Handle(w, r, sc)
 			return
 		}
 	}
 	writeErr(w, http.StatusNotFound, "not_found", "no such route")
 }
 
-// Handler serves the routes with UserID as the authentication.
+// Handler serves the routes with Scope as the authentication.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.Routes() {
 		mux.HandleFunc(rt.Pattern, func(w http.ResponseWriter, r *http.Request) {
-			uid, ok := s.UserID(r)
+			sc, ok := s.Scope(r)
 			if !ok {
 				writeErr(w, http.StatusUnauthorized, CodeUnauthorized, "authentication required")
 				return
 			}
-			rt.Handle(w, r, uid)
+			rt.Handle(w, r, sc)
 		})
 	}
 	return mux
@@ -173,12 +174,12 @@ func internal(w http.ResponseWriter, err error) {
 }
 
 // GET /api/v1/duplicates?source=
-func (s *Server) summary(w http.ResponseWriter, r *http.Request, uid int) {
+func (s *Server) summary(w http.ResponseWriter, r *http.Request, sc authz.Scope) {
 	p := newParams(w, r, "source")
 	if p.failed {
 		return
 	}
-	sum, err := s.Store.Summary(r.Context(), uid, p.str("source"))
+	sum, err := s.Store.Summary(r.Context(), sc, p.str("source"))
 	if err != nil {
 		internal(w, err)
 		return
@@ -187,10 +188,10 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request, uid int) {
 }
 
 // GET /api/v1/duplicates/clusters?kind=&source=&order=&limit=&offset=
-func (s *Server) clusters(w http.ResponseWriter, r *http.Request, uid int) {
+func (s *Server) clusters(w http.ResponseWriter, r *http.Request, sc authz.Scope) {
 	p := newParams(w, r, "kind", "source", "order", "limit", "offset")
 	f := duplicates.ClusterFilter{
-		UserID: uid,
+		Scope:  sc,
 		Source: p.str("source"),
 		Kind:   p.enum("kind", "", "exact", "near", "visual"),
 		Order:  p.enum("order", "reclaimable", "reclaimable", "members"),
@@ -209,7 +210,7 @@ func (s *Server) clusters(w http.ResponseWriter, r *http.Request, uid int) {
 }
 
 // GET /api/v1/duplicates/clusters/{id}
-func (s *Server) cluster(w http.ResponseWriter, r *http.Request, uid int) {
+func (s *Server) cluster(w http.ResponseWriter, r *http.Request, sc authz.Scope) {
 	if p := newParams(w, r); p.failed {
 		return
 	}
@@ -218,7 +219,7 @@ func (s *Server) cluster(w http.ResponseWriter, r *http.Request, uid int) {
 		writeErr(w, http.StatusBadRequest, CodeBadRequest, "cluster id must be a positive integer")
 		return
 	}
-	d, err := s.Store.Cluster(r.Context(), uid, id)
+	d, err := s.Store.Cluster(r.Context(), sc, id)
 	switch {
 	case errors.Is(err, duplicates.ErrNotFound):
 		writeErr(w, http.StatusNotFound, CodeClusterMissing, "no such cluster")
@@ -230,7 +231,7 @@ func (s *Server) cluster(w http.ResponseWriter, r *http.Request, uid int) {
 }
 
 // GET /api/v1/blobs/{blake3}/duplicates?threshold=&limit=
-func (s *Server) blob(w http.ResponseWriter, r *http.Request, uid int) {
+func (s *Server) blob(w http.ResponseWriter, r *http.Request, sc authz.Scope) {
 	p := newParams(w, r, "threshold", "limit")
 	threshold := p.integer("threshold", duplicates.DefaultNearThreshold, 0, 15)
 	limit := p.integer("limit", 50, 1, 200)
@@ -242,7 +243,7 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request, uid int) {
 		writeErr(w, http.StatusBadRequest, CodeBadRequest, "blake3 must be 64 hexadecimal characters")
 		return
 	}
-	d, err := s.Store.ForBlob(r.Context(), uid, sum, threshold, limit)
+	d, err := s.Store.ForBlob(r.Context(), sc, sum, threshold, limit)
 	switch {
 	case errors.Is(err, duplicates.ErrNotFound):
 		writeErr(w, http.StatusNotFound, CodeBlobMissing, "no such blob")

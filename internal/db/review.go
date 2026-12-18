@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -22,7 +24,7 @@ const (
 
 // ReviewFilter selects folders to review.
 type ReviewFilter struct {
-	Source        string // source code, "" for every source of the user
+	Source        string // source code, "" for every source the scope shows
 	Path          string // this folder and below
 	Filter        string
 	MaxConfidence float64 // for low_confidence
@@ -30,21 +32,20 @@ type ReviewFilter struct {
 }
 
 // conditions builds the WHERE clause of a filter: folders worth a verdict in the
-// user's sources, and whatever the filter adds. The human-decided are out of
-// every list but "all" and "unclassified" (which cannot hold them).
-func (f ReviewFilter) conditions(userID int) (string, []any, error) {
-	args := []any{userID}
-	add := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-	w := `s.user_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL`
+// sources the scope shows (a folder whose only files are in a hidden subtree has
+// none), and whatever the filter adds. The human-decided are out of every list
+// but "all" and "unclassified" (which cannot hold them).
+func (f ReviewFilter) conditions(sc authz.Scope, a *sqlArgs) (string, error) {
+	w := sc.Cond(authz.Browse, a.add, "f.source_id", "f.path") + ` AND ` + visCol(sc, a, "f", "file_count") + ` > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL`
 	if f.Source != "" {
-		w += ` AND s.code = ` + add(f.Source)
+		w += ` AND s.code = ` + a.add(f.Source)
 	}
 	if f.Path != "" {
-		p := add(f.Path)
+		p := a.add(f.Path)
 		w += ` AND (f.path = ` + p + ` OR left(f.path, length(` + p + `) + 1) = ` + p + ` || '/')`
 	}
 	if f.Kind != "" {
-		w += ` AND cd.kind = ` + add(f.Kind)
+		w += ` AND cd.kind = ` + a.add(f.Kind)
 	}
 	switch f.Filter {
 	case ReviewAll, "":
@@ -55,7 +56,7 @@ func (f ReviewFilter) conditions(userID int) (string, []any, error) {
 		if max <= 0 {
 			max = 0.6
 		}
-		w += ` AND cd.source <> 'human' AND cd.confidence < ` + add(max)
+		w += ` AND cd.source <> 'human' AND cd.confidence < ` + a.add(max)
 	case ReviewDisagreement:
 		w += ` AND cd.source <> 'human' AND co.disagreement IS NOT NULL`
 	case ReviewNeedsReview:
@@ -63,68 +64,62 @@ func (f ReviewFilter) conditions(userID int) (string, []any, error) {
 	case ReviewCandidates:
 		w += ` AND cd.source <> 'human' AND co.candidate AND (cd.id IS NULL OR cd.kind <> 'thematic_block')`
 	default:
-		return "", nil, fmt.Errorf("unknown review filter %q", f.Filter)
+		return "", fmt.Errorf("unknown review filter %q", f.Filter)
 	}
-	return w, args, nil
+	return w, nil
 }
 
 // ListReview returns a page of the folders matching the filter (the least
 // confident first for low_confidence, otherwise the biggest first) and the total.
-func (d *DB) ListReview(ctx context.Context, userID int, f ReviewFilter, limit, offset int) ([]Folder, int64, error) {
-	w, args, err := f.conditions(userID)
+func (d *DB) ListReview(ctx context.Context, sc authz.Scope, f ReviewFilter, limit, offset int) ([]Folder, int64, error) {
+	var a sqlArgs
+	w, err := f.conditions(sc, &a)
 	if err != nil {
 		return nil, 0, err
 	}
 	var total int64
-	if err := d.Pool.QueryRow(ctx, `SELECT count(*) `+folderFrom+` WHERE `+w, args...).Scan(&total); err != nil {
+	if err := d.Pool.QueryRow(ctx, `SELECT count(*) `+folderFrom+` WHERE `+w, a.vals...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	order := `f.file_count DESC, f.path COLLATE "C", f.id`
+	order := visCol(sc, &a, "f", "file_count") + ` DESC, f.path COLLATE "C", f.id`
 	if f.Filter == ReviewLowConfidence {
-		order = `cd.confidence, f.file_count DESC, f.path COLLATE "C", f.id`
+		order = `cd.confidence, ` + order
 	}
-	n := len(args)
 	rows, err := d.Pool.Query(ctx, `SELECT `+folderColumns+` `+folderFrom+` WHERE `+w+
-		fmt.Sprintf(` ORDER BY %s LIMIT $%d OFFSET $%d`, order, n+1, n+2), append(args, limit, offset)...)
+		` ORDER BY `+order+` LIMIT `+a.add(limit)+` OFFSET `+a.add(offset), a.vals...)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
-	var out []Folder
-	for rows.Next() {
-		fo, err := scanFolder(rows)
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, *fo)
-	}
-	return out, total, rows.Err()
+	out, err := d.collectFolders(ctx, sc, rows)
+	return out, total, err
 }
 
 // ReviewCounts counts the folders of each review filter under the scope of f
 // (its Filter and Kind are ignored).
-func (d *DB) ReviewCounts(ctx context.Context, userID int, f ReviewFilter, maxConfidence float64) (map[string]int64, error) {
+func (d *DB) ReviewCounts(ctx context.Context, sc authz.Scope, f ReviewFilter, maxConfidence float64) (map[string]int64, error) {
 	f.Filter, f.Kind = "", ""
-	w, args, err := f.conditions(userID)
+	var a sqlArgs
+	w, err := f.conditions(sc, &a)
 	if err != nil {
 		return nil, err
 	}
-	args = append(args, maxConfidence)
-	m := len(args)
 	var all, un, low, dis, rev, cand int64
-	err = d.Pool.QueryRow(ctx, fmt.Sprintf(`
+	err = d.Pool.QueryRow(ctx, `
 		SELECT count(*),
 		       count(*) FILTER (WHERE cd.id IS NULL),
-		       count(*) FILTER (WHERE cd.source <> 'human' AND cd.confidence < $%d),
+		       count(*) FILTER (WHERE cd.source <> 'human' AND cd.confidence < `+a.add(maxConfidence)+`),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.disagreement IS NOT NULL),
 		       count(*) FILTER (WHERE cd.needs_review),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.candidate AND (cd.id IS NULL OR cd.kind <> 'thematic_block'))
-		  `+folderFrom+` WHERE `+w, m), args...).Scan(&all, &un, &low, &dis, &rev, &cand)
+		  `+folderFrom+` WHERE `+w, a.vals...).Scan(&all, &un, &low, &dis, &rev, &cand)
 	return map[string]int64{ReviewAll: all, ReviewUnclassified: un, ReviewLowConfidence: low, ReviewDisagreement: dis, ReviewNeedsReview: rev, ReviewCandidates: cand}, err
 }
 
 // Decisions returns the decisions on a node, newest first.
-func (d *DB) Decisions(ctx context.Context, sourceID int, nodeType, path string, limit int) ([]Decision, error) {
+func (d *DB) Decisions(ctx context.Context, sc authz.Scope, sourceID int, nodeType, path string, limit int) ([]Decision, error) {
+	if !sc.Can(authz.Browse, sourceID, nodeFolderPath(nodeType, path)) {
+		return nil, nil
+	}
 	rows, err := d.Pool.Query(ctx, `SELECT `+decisionColumns+` FROM decisions WHERE source_id = $1 AND node_type = $2 AND path = $3 ORDER BY id DESC LIMIT $4`,
 		sourceID, nodeType, path, limit)
 	if err != nil {
@@ -144,7 +139,10 @@ func (d *DB) Decisions(ctx context.Context, sourceID int, nodeType, path string,
 
 // FileDecisions returns the effective decisions of the files directly in a
 // folder (a mixed folder's files), by name.
-func (d *DB) FileDecisions(ctx context.Context, sourceID int, folder string, limit int) ([]Decision, error) {
+func (d *DB) FileDecisions(ctx context.Context, sc authz.Scope, sourceID int, folder string, limit int) ([]Decision, error) {
+	if !sc.Can(authz.Browse, sourceID, folder) {
+		return nil, nil
+	}
 	prefix := folder
 	if prefix != "" {
 		prefix += "/"
@@ -177,7 +175,10 @@ type ClassifyQueueRow struct {
 }
 
 // ClassifyQueueFor returns the queue row of a folder (nil if it is not queued).
-func (d *DB) ClassifyQueueFor(ctx context.Context, sourceID int, path string) (*ClassifyQueueRow, error) {
+func (d *DB) ClassifyQueueFor(ctx context.Context, sc authz.Scope, sourceID int, path string) (*ClassifyQueueRow, error) {
+	if !sc.Can(authz.Browse, sourceID, path) {
+		return nil, nil
+	}
 	var q ClassifyQueueRow
 	err := d.Pool.QueryRow(ctx, `SELECT status, attempts, priority, available_after, last_error FROM classify_queue WHERE source_id = $1 AND path = $2`, sourceID, path).
 		Scan(&q.Status, &q.Attempts, &q.Priority, &q.AvailableAfter, &q.LastError)
@@ -190,23 +191,16 @@ func (d *DB) ClassifyQueueFor(ctx context.Context, sourceID int, path string) (*
 // DescendantsForExport lists the folders at or under root down to maxDepth
 // levels below it, by path (parents before children), at most limit+1 of them
 // so the caller can tell the list was cut.
-func (d *DB) DescendantsForExport(ctx context.Context, root *Folder, maxDepth, limit int) ([]Folder, error) {
+func (d *DB) DescendantsForExport(ctx context.Context, sc authz.Scope, root *Folder, maxDepth, limit int) ([]Folder, error) {
+	var a sqlArgs
 	rows, err := d.Pool.Query(ctx, `SELECT `+folderColumns+` `+folderFrom+`
-		 WHERE f.source_id = $1 AND f.depth <= $3 AND ($2 = '' OR f.path = $2 OR left(f.path, length($2) + 1) = $2 || '/')
-		 ORDER BY f.path COLLATE "C" LIMIT $4`, root.SourceID, root.Path, root.Depth+maxDepth, limit+1)
+		 WHERE f.source_id = `+a.add(root.SourceID)+` AND f.depth <= `+a.add(root.Depth+maxDepth)+` AND (`+a.add(root.Path)+` = '' OR f.path = `+a.add(root.Path)+` OR left(f.path, length(`+a.add(root.Path)+`) + 1) = `+a.add(root.Path)+` || '/')
+		   AND `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+`
+		 ORDER BY f.path COLLATE "C" LIMIT `+a.add(limit+1), a.vals...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []Folder
-	for rows.Next() {
-		f, err := scanFolder(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *f)
-	}
-	return out, rows.Err()
+	return d.collectFolders(ctx, sc, rows)
 }
 
 // LLMState is what the model endpoint was last seen doing.
@@ -252,7 +246,7 @@ func (d *DB) GetLLMState(ctx context.Context) (*LLMState, error) {
 	return &s, err
 }
 
-// ClassificationProgress is the state of the classification of a user's sources.
+// ClassificationProgress is the state of the classification of the sources a scope shows.
 type ClassificationProgress struct {
 	// Eligible folders are those worth a verdict (files, not inside a project).
 	Eligible     int64
@@ -267,23 +261,25 @@ type ClassificationProgress struct {
 	Queue        map[string]int64
 }
 
-// ClassificationProgress computes the classification dashboard of a user's
-// sources (source "" for all).
-func (d *DB) ClassificationProgress(ctx context.Context, userID int, source string) (*ClassificationProgress, error) {
+// ClassificationProgress computes the classification dashboard of the sources a
+// scope shows (source "" for all). Every figure counts visible folders only.
+func (d *DB) ClassificationProgress(ctx context.Context, sc authz.Scope, source string) (*ClassificationProgress, error) {
 	p := &ClassificationProgress{ByKind: map[string]int64{}, BySource: map[string]int64{}, Prompts: map[string]int64{}, Queue: map[string]int64{}}
+	var a sqlArgs
 	err := d.Pool.QueryRow(ctx, `
 		SELECT count(*), count(cd.id),
 		       count(*) FILTER (WHERE cd.needs_review),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.candidate AND (cd.id IS NULL OR cd.kind <> 'thematic_block')),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.disagreement IS NOT NULL)
-		  `+folderFrom+` WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL`,
-		userID, source).Scan(&p.Eligible, &p.Decided, &p.NeedsReview, &p.Candidates, &p.Disagreement)
+		  `+folderFrom+` WHERE `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+` AND (`+a.add(source)+` = '' OR s.code = `+a.add(source)+`) AND `+visCol(sc, &a, "f", "file_count")+` > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL`,
+		a.vals...).Scan(&p.Eligible, &p.Decided, &p.NeedsReview, &p.Candidates, &p.Disagreement)
 	if err != nil {
 		return nil, err
 	}
+	var b sqlArgs
 	rows, err := d.Pool.Query(ctx, `
 		SELECT cd.kind, cd.source, count(*) `+folderFrom+`
-		 WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) AND cd.id IS NOT NULL GROUP BY 1, 2`, userID, source)
+		 WHERE `+sc.Cond(authz.Browse, b.add, "f.source_id", "f.path")+` AND (`+b.add(source)+` = '' OR s.code = `+b.add(source)+`) AND cd.id IS NOT NULL GROUP BY 1, 2`, b.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -301,12 +297,14 @@ func (d *DB) ClassificationProgress(ctx context.Context, userID int, source stri
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	var c sqlArgs
 	if err := d.Pool.QueryRow(ctx, `SELECT count(*) FROM current_decisions c JOIN sources s ON s.id = c.source_id
-		 WHERE c.node_type = 'file' AND s.user_id = $1 AND ($2 = '' OR s.code = $2)`, userID, source).Scan(&p.Files); err != nil {
+		 WHERE c.node_type = 'file' AND `+sc.Cond(authz.Browse, c.add, "c.source_id", nodeFolder("c.path", "c.node_type"))+` AND (`+c.add(source)+` = '' OR s.code = `+c.add(source)+`)`, c.vals...).Scan(&p.Files); err != nil {
 		return nil, err
 	}
+	var e sqlArgs
 	pr, err := d.Pool.Query(ctx, `SELECT dd.prompt_version, count(*) FROM decisions dd JOIN sources s ON s.id = dd.source_id
-		 WHERE dd.source = 'llm' AND dd.node_type = 'folder' AND dd.kind <> 'unknown' AND s.user_id = $1 AND ($2 = '' OR s.code = $2) GROUP BY 1 ORDER BY 2 DESC`, userID, source)
+		 WHERE dd.source = 'llm' AND dd.node_type = 'folder' AND dd.kind <> 'unknown' AND `+sc.Cond(authz.Browse, e.add, "dd.source_id", "dd.path")+` AND (`+e.add(source)+` = '' OR s.code = `+e.add(source)+`) GROUP BY 1 ORDER BY 2 DESC`, e.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -323,8 +321,9 @@ func (d *DB) ClassificationProgress(ctx context.Context, userID int, source stri
 	if err := pr.Err(); err != nil {
 		return nil, err
 	}
+	var g sqlArgs
 	qr, err := d.Pool.Query(ctx, `SELECT q.status, count(*) FROM classify_queue q JOIN sources s ON s.id = q.source_id
-		 WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) GROUP BY 1`, userID, source)
+		 WHERE `+sc.Cond(authz.Browse, g.add, "q.source_id", "q.path")+` AND (`+g.add(source)+` = '' OR s.code = `+g.add(source)+`) GROUP BY 1`, g.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -342,12 +341,14 @@ func (d *DB) ClassificationProgress(ctx context.Context, userID int, source stri
 
 // DecisionReasons returns the reasons (and the note of a human decision) of the
 // given decisions.
-func (d *DB) DecisionReasons(ctx context.Context, ids []int64) (map[int64][]string, error) {
+func (d *DB) DecisionReasons(ctx context.Context, sc authz.Scope, ids []int64) (map[int64][]string, error) {
 	out := map[int64][]string{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := d.Pool.Query(ctx, `SELECT id, reasons, note FROM decisions WHERE id = ANY($1)`, ids)
+	var a sqlArgs
+	rows, err := d.Pool.Query(ctx, `SELECT id, reasons, note FROM decisions WHERE id = ANY(`+a.add(ids)+`) AND `+
+		sc.Cond(authz.Browse, a.add, "source_id", nodeFolder("path", "node_type")), a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -369,10 +370,22 @@ func (d *DB) DecisionReasons(ctx context.Context, ids []int64) (map[int64][]stri
 	return out, rows.Err()
 }
 
-// CountFolders counts the folders of a user's sources (source "" for all).
-func (d *DB) CountFolders(ctx context.Context, userID int, source string) (int64, error) {
+// CountFolders counts the folders the scope shows (source "" for all sources).
+func (d *DB) CountFolders(ctx context.Context, sc authz.Scope, source string) (int64, error) {
 	var n int64
+	var a sqlArgs
 	err := d.Pool.QueryRow(ctx, `SELECT count(*) FROM folders f JOIN sources s ON s.id = f.source_id
-		 WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2)`, userID, source).Scan(&n)
+		 WHERE `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+` AND (`+a.add(source)+` = '' OR s.code = `+a.add(source)+`)`, a.vals...).Scan(&n)
 	return n, err
+}
+
+// nodeFolderPath is the folder of a decision node: a folder itself, a file's folder.
+func nodeFolderPath(nodeType, path string) string {
+	if nodeType == NodeFolder {
+		return path
+	}
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		return path[:i]
+	}
+	return ""
 }

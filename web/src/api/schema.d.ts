@@ -1574,6 +1574,10 @@ export interface components {
             /** Format: date-time */
             folders_built_at: string | null;
             folders_stale: boolean;
+            /** @description The user the source belongs to */
+            owner: string;
+            /** @description Folders the visible tree starts at when the caller sees only part of the source (prefix grants, hidden subtrees); null when all of it. `path` is shown to administrators of the source only. */
+            roots: string[] | null;
         };
         Marker: {
             /** @description File name */

@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/duplicates"
 )
 
@@ -149,7 +150,11 @@ func duplicatesReportCmd() *cobra.Command {
 			if err := h.pool.QueryRow(ctx, `SELECT id FROM users WHERE username = $1`, f.user).Scan(&uid); err != nil {
 				return err
 			}
-			sum, err := (&duplicates.Store{Pool: h.pool}).Summary(ctx, uid, f.source)
+			sc, err := db.New(h.pool).LoadScope(ctx, uid, nil, false)
+			if err != nil {
+				return err
+			}
+			sum, err := (&duplicates.Store{Pool: h.pool}).Summary(ctx, sc, f.source)
 			if err != nil {
 				return err
 			}

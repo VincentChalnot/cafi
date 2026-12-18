@@ -2,6 +2,7 @@ package folders
 
 import (
 	"context"
+	"github.com/VincentChalnot/cafi/internal/authz/authztest"
 	"testing"
 	"time"
 
@@ -39,11 +40,11 @@ func TestMaintainerRebuildsScheduledSourcesAndBackfills(t *testing.T) {
 	if err := m.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	st, err := d.GetSourceFolderState(ctx, uid, "a")
+	st, err := d.GetSourceFolderState(ctx, authztest.Scope(t, d, uid), "a")
 	if err != nil || st.FoldersBuiltAt == nil {
 		t.Fatalf("source a not built: %+v %v", st, err)
 	}
-	if st, _ := d.GetSourceFolderState(ctx, uid, "b"); st.FoldersBuiltAt != nil {
+	if st, _ := d.GetSourceFolderState(ctx, authztest.Scope(t, d, uid), "b"); st.FoldersBuiltAt != nil {
 		t.Error("source b was rebuilt although nobody asked")
 	}
 
@@ -54,10 +55,10 @@ func TestMaintainerRebuildsScheduledSourcesAndBackfills(t *testing.T) {
 	if err := m.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := d.GetSourceFolderState(ctx, uid, "b"); st.FoldersBuiltAt == nil {
+	if st, _ := d.GetSourceFolderState(ctx, authztest.Scope(t, d, uid), "b"); st.FoldersBuiltAt == nil {
 		t.Error("backfill did not build source b")
 	}
-	f, err := d.GetFolderByPath(ctx, uid, "b", "dir/sub")
+	f, err := d.GetFolderByPath(ctx, authztest.Scope(t, d, uid), "b", "dir/sub")
 	if err != nil || f.FileCount != 1 || f.TotalSize != 10 {
 		t.Errorf("backfilled folder: %+v %v", f, err)
 	}
@@ -82,7 +83,7 @@ func TestMaintainerTellsWhenASourceWasRebuilt(t *testing.T) {
 	got := make(chan int, 4)
 	m.OnRebuilt(func(_ context.Context, sourceID int) {
 		// What the callback sees is the rebuilt state.
-		if f, err := d.GetFolderByPath(ctx, uid, "a", "dir"); err != nil || f.FileCount != 1 {
+		if f, err := d.GetFolderByPath(ctx, authztest.Scope(t, d, uid), "a", "dir"); err != nil || f.FileCount != 1 {
 			t.Errorf("not rebuilt yet: %v", err)
 		}
 		got <- sourceID

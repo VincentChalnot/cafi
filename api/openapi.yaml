@@ -491,7 +491,7 @@ components:
             status: { type: string, enum: [ok, unavailable], description: "`unavailable` while the identity provider cannot be discovered; web tokens keep working" }
     Source:
       type: object
-      required: [code, strategy, path, file_count, total_size, last_seen_at, online, folders_built_at, folders_stale]
+      required: [code, strategy, path, file_count, total_size, last_seen_at, online, folders_built_at, folders_stale, owner, roots]
       properties:
         code: { type: string }
         strategy: { type: string, enum: [none, local, remote] }
@@ -502,6 +502,8 @@ components:
         online: { type: boolean }
         folders_built_at: { type: string, format: date-time, nullable: true }
         folders_stale: { type: boolean }
+        owner: { type: string, description: The user the source belongs to }
+        roots: { type: array, nullable: true, items: { type: string }, description: "Folders the visible tree starts at when the caller sees only part of the source (prefix grants, hidden subtrees); null when all of it. `path` is shown to administrators of the source only." }
     Marker:
       type: object
       required: [name, type, category, weak]

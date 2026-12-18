@@ -39,6 +39,8 @@ func main() {
 	rootCmd.AddCommand(secretCmd())
 	rootCmd.AddCommand(webtokenCmd())
 	rootCmd.AddCommand(authCmd())
+	rootCmd.AddCommand(grantCmd())
+	rootCmd.AddCommand(groupCmd())
 	rootCmd.AddCommand(foldersCmd())
 	rootCmd.AddCommand(processorsCmd())
 	rootCmd.AddCommand(indexCmd())

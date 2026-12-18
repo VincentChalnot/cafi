@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/authn"
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/httpapi"
@@ -81,6 +82,7 @@ func webtokenCmd() *cobra.Command {
 	c := &cobra.Command{Use: "webtoken", Short: "Manage web (JWT) tokens for the HTTP API"}
 
 	var name, ttlStr, scope string
+	var narrow []string
 	create := &cobra.Command{
 		Use:   "create <username>",
 		Short: "Issue a web token (printed once, not recoverable)",
@@ -110,6 +112,19 @@ func webtokenCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("issuing token: %w", err)
 			}
+			if len(narrow) > 0 {
+				var ns []authz.Narrow
+				for _, spec := range narrow {
+					n, err := parseNarrow(ctx, database, args[0], spec)
+					if err != nil {
+						return err
+					}
+					ns = append(ns, n)
+				}
+				if err := database.SetWebTokenNarrow(ctx, t.ID, ns); err != nil {
+					return fmt.Errorf("narrowing the token: %w", err)
+				}
+			}
 			fmt.Fprintf(os.Stderr, "Web token %q created for %s (expires %s). It is shown once:\n", t.Name, args[0], t.ExpiresAt.UTC().Format(time.RFC3339))
 			fmt.Println(jwt)
 			return nil
@@ -117,6 +132,7 @@ func webtokenCmd() *cobra.Command {
 	}
 	create.Flags().StringVar(&name, "name", "browser", "Name of the token")
 	create.Flags().StringVar(&ttlStr, "ttl", "90d", "Lifetime (e.g. 90d, 12h)")
+	create.Flags().StringArrayVar(&narrow, "narrow", nil, "Restrict the token to SOURCE[:PATH]:PERM,PERM… (repeatable): a token can only reduce what its user has")
 	create.Flags().StringVar(&scope, "scope", "admin", "admin (reads and actions: corrections, priorities, taxonomy) or read (reads only)")
 
 	list := &cobra.Command{
@@ -252,4 +268,30 @@ func markerSet(database *db.DB) *markers.Set {
 		return markers.Default()
 	}
 	return database.Markers
+}
+
+// parseNarrow reads "source:path:perm,perm" (the path may be empty: "home::browse").
+func parseNarrow(ctx context.Context, database *db.DB, user, spec string) (authz.Narrow, error) {
+	parts := strings.SplitN(spec, ":", 3)
+	if len(parts) == 2 {
+		parts = []string{parts[0], "", parts[1]}
+	}
+	if len(parts) != 3 {
+		return authz.Narrow{}, fmt.Errorf("--narrow %q: want SOURCE[:PATH]:PERM,PERM", spec)
+	}
+	sid, err := database.ResolveSource(ctx, parts[0], user)
+	if err != nil {
+		if sid, err = database.ResolveSource(ctx, parts[0], ""); err != nil {
+			return authz.Narrow{}, fmt.Errorf("--narrow %q: %w", spec, err)
+		}
+	}
+	n := authz.Narrow{SourceID: sid, Prefix: authz.Clean(parts[1])}
+	for _, p := range strings.Split(parts[2], ",") {
+		perm, err := authz.ParsePerm(p)
+		if err != nil {
+			return authz.Narrow{}, fmt.Errorf("--narrow %q: %w", spec, err)
+		}
+		n.Perms = append(n.Perms, perm)
+	}
+	return n, nil
 }

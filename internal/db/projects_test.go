@@ -86,7 +86,7 @@ func TestProjectDetectionIsPersisted(t *testing.T) {
 	}
 
 	// The project list: roots by default, filters, facets.
-	roots, total, facets, err := d.ListProjects(ctx, ProjectFilter{UserID: uid, Order: "path", Limit: 50, WithFacets: true})
+	roots, total, facets, err := d.ListProjects(ctx, ProjectFilter{Scope: ownerScope(t, d, uid), Order: "path", Limit: 50, WithFacets: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,17 +96,17 @@ func TestProjectDetectionIsPersisted(t *testing.T) {
 	if facets.NeedsReview != 1 || len(facets.Type) != 3 {
 		t.Errorf("facets: %+v", facets)
 	}
-	subs, total, _, _ := d.ListProjects(ctx, ProjectFilter{UserID: uid, Role: "subproject", RootID: got["mono"].ID, Order: "path", Limit: 50})
+	subs, total, _, _ := d.ListProjects(ctx, ProjectFilter{Scope: ownerScope(t, d, uid), Role: "subproject", RootID: got["mono"].ID, Order: "path", Limit: 50})
 	if total != 2 || len(subs) != 2 {
 		t.Errorf("subprojects of mono: %d", total)
 	}
-	if _, total, _, _ := d.ListProjects(ctx, ProjectFilter{UserID: uid, Role: "any", Order: "-size", Limit: 50}); total != 5 {
+	if _, total, _, _ := d.ListProjects(ctx, ProjectFilter{Scope: ownerScope(t, d, uid), Role: "any", Order: "-size", Limit: 50}); total != 5 {
 		t.Errorf("any role: %d", total)
 	}
-	if _, total, _, _ := d.ListProjects(ctx, ProjectFilter{UserID: uid + 1, Order: "path", Limit: 50}); total != 0 {
+	if _, total, _, _ := d.ListProjects(ctx, ProjectFilter{Scope: ownerScope(t, d, uid+1), Order: "path", Limit: 50}); total != 0 {
 		t.Errorf("another user sees %d projects", total)
 	}
-	if _, total, _, _ := d.ListProjects(ctx, ProjectFilter{UserID: uid, Type: "git", Category: "code", Confidence: "high", Text: "MON", Order: "type", Limit: 5}); total != 1 {
+	if _, total, _, _ := d.ListProjects(ctx, ProjectFilter{Scope: ownerScope(t, d, uid), Type: "git", Category: "code", Confidence: "high", Text: "MON", Order: "type", Limit: 5}); total != 1 {
 		t.Errorf("combined filters: %d", total)
 	}
 }
@@ -151,7 +151,7 @@ func TestChangedMarkerTableTriggersARebuild(t *testing.T) {
 	if ids, _ := d.SourcesNeedingFolders(ctx); len(ids) != 0 {
 		t.Fatalf("fresh folders reported stale: %v", ids)
 	}
-	if f, _ := d.GetFolderByPath(ctx, uid, "home", "song"); f.Project != nil {
+	if f, _ := d.GetFolderByPath(ctx, ownerScope(t, d, uid), "home", "song"); f.Project != nil {
 		t.Fatalf("unknown extension detected: %+v", f.Project)
 	}
 
@@ -166,8 +166,8 @@ func TestChangedMarkerTableTriggersARebuild(t *testing.T) {
 	if _, err := d.RebuildFolders(ctx, sourceID); err != nil {
 		t.Fatal(err)
 	}
-	song, _ := d.GetFolderByPath(ctx, uid, "home", "song")
-	code, _ := d.GetFolderByPath(ctx, uid, "home", "code")
+	song, _ := d.GetFolderByPath(ctx, ownerScope(t, d, uid), "home", "song")
+	code, _ := d.GetFolderByPath(ctx, ownerScope(t, d, uid), "home", "code")
 	if song.Project == nil || *song.Project.Type != "mytool" || code.Project != nil {
 		t.Errorf("custom table not applied: song %+v code %+v", song.Project, code.Project)
 	}
@@ -257,14 +257,14 @@ func TestDependencyDirsArePersisted(t *testing.T) {
 	}
 
 	// The project list: the application and the flagged orphan, nothing from the vendor trees.
-	roots, total, facets, err := d.ListProjects(ctx, ProjectFilter{UserID: uid, Order: "path", Limit: 50, WithFacets: true})
+	roots, total, facets, err := d.ListProjects(ctx, ProjectFilter{Scope: ownerScope(t, d, uid), Order: "path", Limit: 50, WithFacets: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if total != 2 || roots[0].Path != "app" || roots[1].Path != "old" || facets.NeedsReview != 1 {
 		t.Errorf("roots: total %d %v facets %+v", total, paths(roots), facets)
 	}
-	if _, total, _, _ := d.ListProjects(ctx, ProjectFilter{UserID: uid, Role: "subproject", Order: "path", Limit: 50}); total != 0 {
+	if _, total, _, _ := d.ListProjects(ctx, ProjectFilter{Scope: ownerScope(t, d, uid), Role: "subproject", Order: "path", Limit: 50}); total != 0 {
 		t.Errorf("%d subprojects, vendor packages are not", total)
 	}
 

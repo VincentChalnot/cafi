@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/markers"
 	"github.com/jackc/pgx/v5"
 )
@@ -450,12 +452,15 @@ type SourceFolderState struct {
 	IndexChangedAt *time.Time
 }
 
-// GetSourceFolderState returns the folder bookkeeping of a user's source.
-func (d *DB) GetSourceFolderState(ctx context.Context, userID int, code string) (*SourceFolderState, error) {
+// GetSourceFolderState returns the folder bookkeeping of a source the scope
+// shows. When two visible sources share a code the caller's own comes first.
+func (d *DB) GetSourceFolderState(ctx context.Context, sc authz.Scope, code string) (*SourceFolderState, error) {
 	var s SourceFolderState
+	var a sqlArgs
 	err := d.Pool.QueryRow(ctx,
 		`SELECT s.id, s.code, s.folders_built_at, s.index_changed_at
-		   FROM sources s WHERE s.user_id = $1 AND s.code = $2`, userID, code).
+		   FROM sources s WHERE `+sc.SourceCond(authz.Browse, a.add, "s.id")+` AND s.code = `+a.add(code)+`
+		  ORDER BY (s.user_id = `+a.add(sc.UserID)+`) DESC, s.id LIMIT 1`, a.vals...).
 		Scan(&s.SourceID, &s.Code, &s.FoldersBuiltAt, &s.IndexChangedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -526,19 +531,36 @@ func (d *DB) AllSourceIDs(ctx context.Context) ([]int, error) {
 	return ids, rows.Err()
 }
 
-// GetFolderByID returns a folder of one of the user's sources.
-func (d *DB) GetFolderByID(ctx context.Context, userID int, id int64) (*Folder, error) {
-	return scanFolder(d.Pool.QueryRow(ctx,
+// scanOneFolder scans one visible folder and takes the hidden subtrees out of its totals.
+func (d *DB) scanOneFolder(ctx context.Context, sc authz.Scope, row pgx.Row) (*Folder, error) {
+	f, err := scanFolder(row)
+	if err != nil {
+		return nil, err
+	}
+	one := []Folder{*f}
+	if err := d.adjustFolders(ctx, sc, one); err != nil {
+		return nil, err
+	}
+	return &one[0], nil
+}
+
+// GetFolderByID returns a folder the scope shows.
+func (d *DB) GetFolderByID(ctx context.Context, sc authz.Scope, id int64) (*Folder, error) {
+	var a sqlArgs
+	return d.scanOneFolder(ctx, sc, d.Pool.QueryRow(ctx,
 		`SELECT `+folderColumns+` `+folderFrom+`
-		  WHERE f.id = $1 AND s.user_id = $2`, id, userID))
+		  WHERE f.id = `+a.add(id)+` AND `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path"), a.vals...))
 }
 
 // GetFolderByPath returns the folder at path (relative, "" for the root) in a
-// source of the user.
-func (d *DB) GetFolderByPath(ctx context.Context, userID int, sourceCode, path string) (*Folder, error) {
-	return scanFolder(d.Pool.QueryRow(ctx,
+// source the scope shows. When two visible sources share a code the caller's own
+// comes first.
+func (d *DB) GetFolderByPath(ctx context.Context, sc authz.Scope, sourceCode, path string) (*Folder, error) {
+	var a sqlArgs
+	return d.scanOneFolder(ctx, sc, d.Pool.QueryRow(ctx,
 		`SELECT `+folderColumns+` `+folderFrom+`
-		  WHERE s.user_id = $1 AND s.code = $2 AND f.path = $3`, userID, sourceCode, path))
+		  WHERE s.code = `+a.add(sourceCode)+` AND f.path = `+a.add(path)+` AND `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+`
+		  ORDER BY (s.user_id = `+a.add(sc.UserID)+`) DESC, s.id LIMIT 1`, a.vals...))
 }
 
 // FolderOrders maps the documented order values to SQL.
@@ -549,9 +571,77 @@ var FolderOrders = map[string]string{
 	"-mtime":      `f.max_mtime DESC NULLS LAST, f.name COLLATE "C", f.id`,
 }
 
-// ListChildFolders returns the direct sub-folders of a folder in the given
-// order (a key of FolderOrders).
-func (d *DB) ListChildFolders(ctx context.Context, parentID int64, order string, limit, offset int) ([]Folder, error) {
+// ListChildFolders returns the direct sub-folders of a folder the scope shows, in
+// the given order (a key of FolderOrders), without the hidden ones. When hidden
+// subtrees lie below the folder, the figures the order uses are those adjusted
+// for them, so the children are fetched, adjusted, sorted and paged here.
+func (d *DB) ListChildFolders(ctx context.Context, sc authz.Scope, parent *Folder, order string, limit, offset int) ([]Folder, error) {
+	orderSQL, ok := FolderOrders[order]
+	if !ok {
+		return nil, fmt.Errorf("unknown folder order %q", order)
+	}
+	holey := false
+	for _, h := range sc.Holes(authz.Browse, parent.SourceID) {
+		if below(parent.Path, h) {
+			holey = true
+		}
+	}
+	var a sqlArgs
+	q := `SELECT ` + folderColumns + ` ` + folderFrom + `
+		  WHERE f.parent_id = ` + a.add(parent.ID) + ` AND ` + sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")
+	if !holey {
+		rows, err := d.Pool.Query(ctx, q+` ORDER BY `+orderSQL+` LIMIT `+a.add(limit)+` OFFSET `+a.add(offset), a.vals...)
+		if err != nil {
+			return nil, err
+		}
+		return d.collectFolders(ctx, sc, rows)
+	}
+	rows, err := d.Pool.Query(ctx, q, a.vals...)
+	if err != nil {
+		return nil, err
+	}
+	all, err := d.collectFolders(ctx, sc, rows)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(all, func(i, j int) bool { return folderLess(order, &all[i], &all[j]) })
+	lo := min(offset, len(all))
+	return all[lo:min(lo+limit, len(all))], nil
+}
+
+// folderLess mirrors FolderOrders on adjusted folders.
+func folderLess(order string, x, y *Folder) bool {
+	byName := func() bool {
+		if x.Name != y.Name {
+			return x.Name < y.Name
+		}
+		return x.ID < y.ID
+	}
+	switch order {
+	case "-size":
+		if x.TotalSize != y.TotalSize {
+			return x.TotalSize > y.TotalSize
+		}
+	case "-file_count":
+		if x.FileCount != y.FileCount {
+			return x.FileCount > y.FileCount
+		}
+	case "-mtime":
+		switch {
+		case x.MaxMtime == nil && y.MaxMtime != nil:
+			return false
+		case x.MaxMtime != nil && y.MaxMtime == nil:
+			return true
+		case x.MaxMtime != nil && *x.MaxMtime != *y.MaxMtime:
+			return *x.MaxMtime > *y.MaxMtime
+		}
+	}
+	return byName()
+}
+
+// ListChildFoldersUnscoped is ListChildFolders for the system itself (the
+// classification pipeline reads every folder): never call it for a user.
+func (d *DB) ListChildFoldersUnscoped(ctx context.Context, parentID int64, order string, limit, offset int) ([]Folder, error) {
 	orderSQL, ok := FolderOrders[order]
 	if !ok {
 		return nil, fmt.Errorf("unknown folder order %q", order)
@@ -574,18 +664,8 @@ func (d *DB) ListChildFolders(ctx context.Context, parentID int64, order string,
 	return out, rows.Err()
 }
 
-// SearchFolders finds folders of the user's sources whose name contains q
-// (case-insensitive), biggest first. sourceCode may be empty.
-func (d *DB) SearchFolders(ctx context.Context, userID int, sourceCode, q string, limit, offset int) ([]Folder, error) {
-	rows, err := d.Pool.Query(ctx,
-		`SELECT `+folderColumns+` `+folderFrom+`
-		  WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) AND f.depth > 0
-		    AND strpos(lower(f.name), lower($3)) > 0
-		  ORDER BY f.file_count DESC, f.path COLLATE "C", f.id LIMIT $4 OFFSET $5`,
-		userID, sourceCode, q, limit, offset)
-	if err != nil {
-		return nil, err
-	}
+// collectFolders reads the rows of a folder query and adjusts their totals.
+func (d *DB) collectFolders(ctx context.Context, sc authz.Scope, rows pgx.Rows) ([]Folder, error) {
 	defer rows.Close()
 	var out []Folder
 	for rows.Next() {
@@ -595,7 +675,26 @@ func (d *DB) SearchFolders(ctx context.Context, userID int, sourceCode, q string
 		}
 		out = append(out, *f)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, d.adjustFolders(ctx, sc, out)
+}
+
+// SearchFolders finds folders of the user's sources whose name contains q
+// (case-insensitive), biggest first. sourceCode may be empty.
+func (d *DB) SearchFolders(ctx context.Context, sc authz.Scope, sourceCode, q string, limit, offset int) ([]Folder, error) {
+	var a sqlArgs
+	rows, err := d.Pool.Query(ctx,
+		`SELECT `+folderColumns+` `+folderFrom+`
+		  WHERE `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+` AND (`+a.add(sourceCode)+` = '' OR s.code = `+a.add(sourceCode)+`) AND f.depth > 0
+		    AND strpos(lower(f.name), lower(`+a.add(q)+`)) > 0
+		  ORDER BY `+visCol(sc, &a, "f", "file_count")+` DESC, f.path COLLATE "C", f.id LIMIT `+a.add(limit)+` OFFSET `+a.add(offset), a.vals...)
+	if err != nil {
+		return nil, err
+	}
+	return d.collectFolders(ctx, sc, rows)
 }
 
 // FolderFile is a file directly inside a folder.
@@ -609,12 +708,14 @@ type FolderFile struct {
 
 // ListFolderFiles returns the files directly inside a folder, ordered by
 // filename (byte order).
-func (d *DB) ListFolderFiles(ctx context.Context, f *Folder, limit, offset int) ([]FolderFile, error) {
+func (d *DB) ListFolderFiles(ctx context.Context, sc authz.Scope, f *Folder, limit, offset int) ([]FolderFile, error) {
+	var a sqlArgs
 	rows, err := d.Pool.Query(ctx,
 		`SELECT fp.filename, b.blake3, b.size, b.mime_type, fp.mtime
 		   FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
-		  WHERE fp.source_id = $1 AND fp.folder = $2 AND fp.deleted_at IS NULL
-		  ORDER BY fp.filename COLLATE "C", fp.id LIMIT $3 OFFSET $4`, f.SourceID, f.Path, limit, offset)
+		  WHERE fp.source_id = `+a.add(f.SourceID)+` AND fp.folder = `+a.add(f.Path)+` AND fp.deleted_at IS NULL
+		    AND `+sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder")+`
+		  ORDER BY fp.filename COLLATE "C", fp.id LIMIT `+a.add(limit)+` OFFSET `+a.add(offset), a.vals...)
 	if err != nil {
 		return nil, err
 	}

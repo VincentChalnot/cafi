@@ -109,6 +109,7 @@ internal/embed    embedding client, chunker, service  internal/aiconfig  CAFI_AI
 internal/llm      OpenAI-compatible chat client      internal/classify  summaries, prompts, decisions, coherence
 internal/indexer  content queue, workers, pull       internal/processors  processor config, sandbox runner
 internal/authn    OIDC login, sessions (go-oidc)     internal/oidctest  in-process fake OIDC provider (tests)
+internal/authz    Scope: grants compiled into SQL    internal/authz/authztest  scopes for tests
 internal/staging  transient staging store            config/processors.toml  reference processors
 web/              Svelte + Vite UI (static bundle) internal/folders  folder maintenance worker
 proto/            gRPC definitions                 docs/             architecture, specs, decisions

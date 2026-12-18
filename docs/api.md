@@ -51,6 +51,14 @@ returns in `auth.csrf_token`) and an `Origin` equal to the public URL, otherwise
 Bearer credentials need neither. Without `[auth.oidc]` a cookie is ignored and everything works
 as described above.
 
+**What a caller may see** is decided by grants (`cafi-server grant`, [docs/identity.md](identity.md)),
+for every credential: the sources they own, plus what they and their groups are granted, less
+the subtrees denied, intersected with the narrowing of a web token. Everything outside is
+**not found**, never "forbidden": folders, blobs, clusters, categories. Lists, counts, totals, facets
+and the dashboard are computed over what is visible. Acting needs the permission on the folder
+(`decide` for decisions, priorities and taxonomy edits; `admin` for theme consolidation; `content` for
+the content and semantic search modes): otherwise `403 forbidden` with `details.permission`.
+
 Browser login (all outside the bearer scheme, never cached): `GET /auth/login[?return=/path]`
 starts the authorization-code flow with PKCE, `GET /auth/callback` finishes it and sets the
 session, `POST /auth/logout` ends it and returns the provider's logout URL,
@@ -77,7 +85,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | 400 | `bad_request` | Malformed request: unknown parameter or field, invalid JSON, non-numeric id |
 | 401 | `missing_token` | No `Authorization: Bearer` header |
 | 401 | `invalid_token` | Bad signature, expired, unknown, revoked, or a machine token; for a browser session: the session ended (expired, or the user is no longer allowed) |
-| 403 | `forbidden` | Valid token without the scope: actions need `admin`; or a session request without a valid CSRF token / `Origin` |
+| 403 | `forbidden` | Valid token without the scope (actions need `admin`), or the user lacks the permission on the folder (`details.permission`); or a session request without a valid CSRF token / `Origin` |
 | 403 | `login_denied` | The provider authenticated the user and Cafi refuses the login (not in `login_groups`, disabled, not pre-provisioned); `message` says which |
 | 404 | `not_found` | No such endpoint |
 | 404 | `source_not_found`, `folder_not_found`, `blob_not_found` | The resource does not exist (or belongs to another user) |

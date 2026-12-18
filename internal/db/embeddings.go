@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"strconv"
 	"strings"
 	"time"
@@ -336,9 +337,29 @@ func (d *DB) ResetEmbedInFlight(ctx context.Context) (int64, error) {
 }
 
 // EmbedCounts returns the embed queue by status for a model, and the number of
-// stored vectors.
-func (d *DB) EmbedCounts(ctx context.Context, modelID int) (queue map[string]int64, vectors int64, err error) {
-	rows, err := d.Pool.Query(ctx, `SELECT status, count(*) FROM embed_queue WHERE model_id = $1 GROUP BY 1`, modelID)
+// vectors, over the blobs the scope shows: counters of other people's files are not a
+// user's to see. With every source entirely visible that is every blob.
+func (d *DB) EmbedCounts(ctx context.Context, sc authz.Scope, modelID int) (queue map[string]int64, vectors int64, err error) {
+	global, err := d.allSourcesVisible(ctx, sc)
+	if err != nil {
+		return nil, 0, err
+	}
+	return d.embedCounts(ctx, sc, modelID, global)
+}
+
+// EmbedCountsAll is EmbedCounts for the operator (the CLI), over everything.
+func (d *DB) EmbedCountsAll(ctx context.Context, modelID int) (queue map[string]int64, vectors int64, err error) {
+	return d.embedCounts(ctx, authz.Scope{}, modelID, true)
+}
+
+func (d *DB) embedCounts(ctx context.Context, sc authz.Scope, modelID int, global bool) (queue map[string]int64, vectors int64, err error) {
+	var a sqlArgs
+	model := a.add(modelID)
+	visible := "TRUE"
+	if !global {
+		visible = `EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND ` + sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder") + `)`
+	}
+	rows, err := d.Pool.Query(ctx, `SELECT q.status, count(*) FROM embed_queue q JOIN blobs b ON b.id = q.blob_id WHERE q.model_id = `+model+` AND `+visible+` GROUP BY 1`, a.vals...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -355,7 +376,9 @@ func (d *DB) EmbedCounts(ctx context.Context, modelID int) (queue map[string]int
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	err = d.Pool.QueryRow(ctx, `SELECT count(*) FROM blob_embeddings WHERE model_id = $1`, modelID).Scan(&vectors)
+	rows.Close()
+	err = d.Pool.QueryRow(ctx, `SELECT count(*) FROM blob_embeddings e JOIN blob_content c ON c.id = e.content_id JOIN blobs b ON b.id = c.blob_id
+		WHERE e.model_id = `+model+` AND `+visible, a.vals...).Scan(&vectors)
 	return queue, vectors, err
 }
 

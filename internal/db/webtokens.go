@@ -2,10 +2,12 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -21,17 +23,30 @@ type WebToken struct {
 	ExpiresAt  time.Time
 	RevokedAt  *time.Time
 	LastUsedAt *time.Time
+	// Narrow restricts the token to part of what its user has (nil: not narrowed).
+	Narrow []authz.Narrow
+	// UserDisabled: the account is disabled, the token no longer works.
+	UserDisabled bool
 }
 
 // ErrWebTokenNotFound is returned when no web token matches.
 var ErrWebTokenNotFound = errors.New("web token not found")
 
-const webTokenColumns = `t.id, t.user_id, u.username, t.jti::text, t.name, t.scope, t.issued_at, t.expires_at, t.revoked_at, t.last_used_at`
+const webTokenColumns = `t.id, t.user_id, u.username, t.jti::text, t.name, t.scope, t.issued_at, t.expires_at, t.revoked_at, t.last_used_at, t.narrow, u.disabled_at IS NOT NULL`
 
 func scanWebToken(row pgx.Row) (*WebToken, error) {
 	var t WebToken
-	if err := row.Scan(&t.ID, &t.UserID, &t.Username, &t.JTI, &t.Name, &t.Scope, &t.IssuedAt, &t.ExpiresAt, &t.RevokedAt, &t.LastUsedAt); err != nil {
+	var narrow []byte
+	if err := row.Scan(&t.ID, &t.UserID, &t.Username, &t.JTI, &t.Name, &t.Scope, &t.IssuedAt, &t.ExpiresAt, &t.RevokedAt, &t.LastUsedAt, &narrow, &t.UserDisabled); err != nil {
 		return nil, err
+	}
+	if narrow != nil {
+		if err := json.Unmarshal(narrow, &t.Narrow); err != nil {
+			return nil, fmt.Errorf("web token %d: unreadable narrowing: %w", t.ID, err)
+		}
+		if t.Narrow == nil {
+			t.Narrow = []authz.Narrow{}
+		}
 	}
 	return &t, nil
 }

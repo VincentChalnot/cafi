@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -73,8 +74,8 @@ type armRow struct {
 
 // eligibleCond restricts rows of blobs b (and, through EXISTS, their paths) to
 // what the filters allow.
-func (p SearchParams) eligibleCond(sourceIDs []int, a *sqlArgs) string {
-	conds := []string{"EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND fp.source_id = ANY(" + a.add(sourceIDs) + ")"}
+func (p SearchParams) eligibleCond(ss searchScope, perm authz.Perm, a *sqlArgs) string {
+	conds := []string{"EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND " + ss.cond(perm, a, "fp.source_id", "fp.folder")}
 	if p.PathPrefix != "" {
 		eq := a.add(p.PathPrefix)
 		like := a.add(likeEscape(p.PathPrefix) + "/%")
@@ -115,14 +116,15 @@ var ExactScanBelow = 20000
 
 // SearchFused runs the requested arms with the same filters, fuses them with
 // reciprocal rank fusion and aggregates to blobs.
-func (d *DB) SearchFused(ctx context.Context, userID int, p FusedParams) (*FusedResult, error) {
-	sourceIDs, missing, err := d.SourceIDsByCode(ctx, userID, p.Sources)
+func (d *DB) SearchFused(ctx context.Context, sc authz.Scope, p FusedParams) (*FusedResult, error) {
+	sourceIDs, missing, err := d.SourceIDsByCode(ctx, sc, p.Sources)
 	if err != nil {
 		return nil, err
 	}
 	if len(missing) > 0 {
 		return nil, &UnknownSourcesError{Codes: missing}
 	}
+	ss := searchScope{ids: sourceIDs, sc: sc}
 	tx, err := d.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -151,7 +153,7 @@ func (d *DB) SearchFused(ctx context.Context, userID int, p FusedParams) (*Fused
 		switch arm {
 		case ArmFilename:
 			var a sqlArgs
-			cte := buildCTE(p.SearchParams, sourceIDs, terms, false, &a)
+			cte := buildCTE(p.SearchParams, ss, terms, false, &a)
 			rs, err := tx.Query(ctx, cte+fmt.Sprintf(` SELECT blob_id FROM best ORDER BY score DESC, blob_id LIMIT %d`, p.K), a.vals...)
 			if err != nil {
 				return nil, err
@@ -169,11 +171,11 @@ func (d *DB) SearchFused(ctx context.Context, userID int, p FusedParams) (*Fused
 				return nil, err
 			}
 		case ArmContent:
-			if rows, err = d.contentArm(ctx, tx, p, sourceIDs, terms); err != nil {
+			if rows, err = d.contentArm(ctx, tx, p, ss, terms); err != nil {
 				return nil, err
 			}
 		case ArmSemantic:
-			if rows, err = d.semanticArm(ctx, tx, p, sourceIDs); err != nil {
+			if rows, err = d.semanticArm(ctx, tx, p, ss); err != nil {
 				return nil, err
 			}
 		}
@@ -243,7 +245,7 @@ func (d *DB) SearchFused(ctx context.Context, userID int, p FusedParams) (*Fused
 	for _, id := range page {
 		scores[id] = score[id]
 	}
-	hits, err := hydrateHits(ctx, tx, page, nil, scores, sourceIDs, p.MaxPaths)
+	hits, err := hydrateHits(ctx, tx, page, nil, scores, ss, p.MaxPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +276,7 @@ func (d *DB) SearchFused(ctx context.Context, userID int, p FusedParams) (*Fused
 		return nil, err
 	}
 	if len(p.Facets) > 0 {
-		if err := fusedFacets(ctx, tx, order, p.Facets, sourceIDs, res); err != nil {
+		if err := fusedFacets(ctx, tx, order, p.Facets, ss, res); err != nil {
 			return nil, err
 		}
 	}
@@ -283,7 +285,7 @@ func (d *DB) SearchFused(ctx context.Context, userID int, p FusedParams) (*Fused
 
 // contentArm is BM25 over blob_content: blocks matching any term (the ranking
 // decides what a natural-language query keeps), best blocks first.
-func (d *DB) contentArm(ctx context.Context, tx pgx.Tx, p FusedParams, sourceIDs []int, terms []string) ([]armRow, error) {
+func (d *DB) contentArm(ctx context.Context, tx pgx.Tx, p FusedParams, ss searchScope, terms []string) ([]armRow, error) {
 	if len(terms) == 0 {
 		return nil, nil
 	}
@@ -296,7 +298,7 @@ func (d *DB) contentArm(ctx context.Context, tx pgx.Tx, p FusedParams, sourceIDs
 		SELECT bc.id, bc.blob_id, bc.processor_code, bc.block_kind, bc.block_index
 		  FROM blob_content bc JOIN blobs b ON b.id = bc.blob_id
 		 WHERE (%s) AND %s
-		 ORDER BY pdb.score(bc.id) DESC, bc.id LIMIT %d`, strings.Join(match, " OR "), p.eligibleCond(sourceIDs, &a), p.K*3), a.vals...)
+		 ORDER BY pdb.score(bc.id) DESC, bc.id LIMIT %d`, strings.Join(match, " OR "), p.eligibleCond(ss, authz.Content, &a), p.K*3), a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +320,7 @@ func (d *DB) contentArm(ctx context.Context, tx pgx.Tx, p FusedParams, sourceIDs
 // active model. A filtered query would lose rows to the filter applied after
 // an HNSW scan: iterative scans keep scanning until K rows pass, and when the
 // filter leaves few candidates they are scanned exactly instead.
-func (d *DB) semanticArm(ctx context.Context, tx pgx.Tx, p FusedParams, sourceIDs []int) ([]armRow, error) {
+func (d *DB) semanticArm(ctx context.Context, tx pgx.Tx, p FusedParams, ss searchScope) ([]armRow, error) {
 	if p.Model == nil || len(p.QueryVec) != p.Model.Dimension {
 		return nil, fmt.Errorf("semantic search needs a query vector of the model's %d dimensions", func() int {
 			if p.Model == nil {
@@ -339,7 +341,7 @@ func (d *DB) semanticArm(ctx context.Context, tx pgx.Tx, p FusedParams, sourceID
 	}
 	var a sqlArgs
 	model := a.add(p.Model.ID)
-	where := "be.model_id = " + model + " AND " + p.eligibleCond(sourceIDs, &a)
+	where := "be.model_id = " + model + " AND " + p.eligibleCond(ss, authz.Content, &a)
 	if p.filtered() {
 		var n int
 		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM (SELECT 1 FROM blob_embeddings be JOIN blob_content bc ON bc.id = be.content_id JOIN blobs b ON b.id = bc.blob_id
@@ -461,7 +463,7 @@ func markTerms(text string, terms []string) string {
 }
 
 // fusedFacets counts the facets over the fused candidate window.
-func fusedFacets(ctx context.Context, tx pgx.Tx, window []int64, facets []string, sourceIDs []int, res *FusedResult) error {
+func fusedFacets(ctx context.Context, tx pgx.Tx, window []int64, facets []string, ss searchScope, res *FusedResult) error {
 	for _, f := range facets {
 		var q string
 		switch f {
@@ -469,10 +471,10 @@ func fusedFacets(ctx context.Context, tx pgx.Tx, window []int64, facets []string
 			q = `SELECT coalesce(b.mime_type, ''), count(*) FROM blobs b WHERE b.id = ANY($1) GROUP BY 1 ORDER BY 2 DESC, 1`
 		case "source":
 			q = `SELECT s.code, count(DISTINCT fp.blob_id) FROM file_paths fp JOIN sources s ON s.id = fp.source_id
-			      WHERE fp.blob_id = ANY($1) AND fp.deleted_at IS NULL AND fp.source_id = ANY($2) GROUP BY 1 ORDER BY 2 DESC, 1`
+			      WHERE fp.blob_id = ANY($1) AND fp.deleted_at IS NULL AND %s GROUP BY 1 ORDER BY 2 DESC, 1`
 		case "mtime_year":
 			q = `SELECT extract(year FROM to_timestamp(m.mtime) AT TIME ZONE 'UTC')::int::text, count(*)
-			       FROM (SELECT max(mtime) AS mtime FROM file_paths WHERE blob_id = ANY($1) AND deleted_at IS NULL AND source_id = ANY($2) GROUP BY blob_id) m
+			       FROM (SELECT max(fp.mtime) AS mtime FROM file_paths fp WHERE fp.blob_id = ANY($1) AND fp.deleted_at IS NULL AND %s GROUP BY fp.blob_id) m
 			      GROUP BY 1 ORDER BY 2 DESC, 1`
 		default:
 			continue
@@ -482,7 +484,8 @@ func fusedFacets(ctx context.Context, tx pgx.Tx, window []int64, facets []string
 		if f == "mime_type" {
 			rows, err = tx.Query(ctx, q, window)
 		} else {
-			rows, err = tx.Query(ctx, q, window, sourceIDs)
+			a := sqlArgs{vals: []any{window}}
+			rows, err = tx.Query(ctx, fmt.Sprintf(q, ss.cond(authz.Browse, &a, "fp.source_id", "fp.folder")), a.vals...)
 		}
 		if err != nil {
 			return err

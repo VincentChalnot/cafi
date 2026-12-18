@@ -12,10 +12,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/db"
 )
 
@@ -38,6 +40,11 @@ type Principal struct {
 	JTI       string
 	TokenID   int
 	ExpiresAt time.Time
+	// Narrow restricts a web token to part of what its user has (nil: not narrowed).
+	Narrow []authz.Narrow
+	// Access is what the caller may reach, compiled for this request from the
+	// owner's implicit rights, the grants of the user and their groups, and Narrow.
+	Access authz.Scope
 	// CSRF is the token a session must echo on state-changing requests.
 	CSRF string
 	// Session reports whether the credential is an ambient one (a cookie).
@@ -299,6 +306,9 @@ func (s *Service) CompleteLogin(ctx context.Context, q url.Values, flowCookie, i
 	if err != nil {
 		return nil, err
 	}
+	if err := s.syncGroups(ctx, u.ID, claims); err != nil {
+		return nil, err
+	}
 	value, err := randomToken(32)
 	if err != nil {
 		return nil, err
@@ -556,8 +566,26 @@ func (s *Service) revalidate(ctx context.Context, sess *db.Session, u *db.User) 
 		if len(s.St.OIDC.LoginGroups) > 0 && !intersects(c.Strings(s.St.OIDC.GroupsClaim), s.St.OIDC.LoginGroups) {
 			return end()
 		}
+		if err := s.syncGroups(ctx, u.ID, c); err != nil {
+			s.Log.Warn("synchronising the groups of a session", "err", err)
+		}
 	}
 	return s.DB.SessionRevalidated(ctx, sess.IDHash, s.now(), refreshEnc, idEnc)
+}
+
+// syncGroups makes the user's membership in the groups of [[auth.group_map]] what the
+// provider's groups claim says (spec 11 §2.4): members of mapped groups come and go
+// with the claim; groups an admin made by hand, and members added by hand, are left alone.
+func (s *Service) syncGroups(ctx context.Context, userID int, c Claims) error {
+	if len(s.St.GroupMap) == 0 {
+		return nil
+	}
+	have := c.Strings(s.St.OIDC.GroupsClaim)
+	want := map[string]bool{}
+	for _, m := range s.St.GroupMap {
+		want[m.Group] = want[m.Group] || slices.Contains(have, m.ClaimGroup)
+	}
+	return s.DB.SyncProviderGroups(ctx, userID, want)
 }
 
 func (s *Service) markRevalFailed(key string) {

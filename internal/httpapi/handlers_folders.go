@@ -14,7 +14,7 @@ func (s *Server) folderFromID(r *http.Request, p *authn.Principal) (*db.Folder, 
 	if err != nil || id < 1 {
 		return nil, errf(http.StatusBadRequest, CodeBadRequest, "folder id must be a positive integer")
 	}
-	f, err := s.cfg.DB.GetFolderByID(r.Context(), p.UserID, id)
+	f, err := s.cfg.DB.GetFolderByID(r.Context(), p.Access, id)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		return nil, errf(http.StatusNotFound, CodeFolderNotFound, "no such folder").with("id", id)
@@ -37,7 +37,7 @@ func (s *Server) sourceFolder(w http.ResponseWriter, r *http.Request, p *authn.P
 		return perr
 	}
 	code := r.PathValue("code")
-	f, err := s.cfg.DB.GetFolderByPath(r.Context(), p.UserID, code, path)
+	f, err := s.cfg.DB.GetFolderByPath(r.Context(), p.Access, code, path)
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, s.toFolderDTO(*f))
@@ -46,7 +46,7 @@ func (s *Server) sourceFolder(w http.ResponseWriter, r *http.Request, p *authn.P
 		return internalErr(err)
 	}
 	// Distinguish "unknown source", "folders not computed yet" and "no such folder".
-	st, err := s.cfg.DB.GetSourceFolderState(r.Context(), p.UserID, code)
+	st, err := s.cfg.DB.GetSourceFolderState(r.Context(), p.Access, code)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		return errf(http.StatusNotFound, CodeSourceNotFound, "no such source").with("source", code)
@@ -87,7 +87,7 @@ func (s *Server) folderChildren(w http.ResponseWriter, r *http.Request, p *authn
 	if e != nil {
 		return e
 	}
-	kids, err := s.cfg.DB.ListChildFolders(r.Context(), f.ID, order, limit, offset)
+	kids, err := s.cfg.DB.ListChildFolders(r.Context(), p.Access, f, order, limit, offset)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -113,7 +113,7 @@ func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *authn.Pr
 	if e != nil {
 		return e
 	}
-	files, err := s.cfg.DB.ListFolderFiles(r.Context(), f, limit, offset)
+	files, err := s.cfg.DB.ListFolderFiles(r.Context(), p.Access, f, limit, offset)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -146,7 +146,7 @@ func (s *Server) folderSearch(w http.ResponseWriter, r *http.Request, p *authn.P
 	if text == "" {
 		return errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "q is required: list the children of a folder with /folders/{id}/children").with("parameter", "q")
 	}
-	folders, err := s.cfg.DB.SearchFolders(r.Context(), p.UserID, q.str("source"), text, limit, offset)
+	folders, err := s.cfg.DB.SearchFolders(r.Context(), p.Access, q.str("source"), text, limit, offset)
 	if err != nil {
 		return internalErr(err)
 	}
@@ -178,7 +178,7 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request, p *authn.Princ
 		return q.err
 	}
 	list, total, facets, err := s.cfg.DB.ListProjects(r.Context(), db.ProjectFilter{
-		UserID: p.UserID, Source: q.str("source"), Text: q.str("q"), Type: q.str("type"), Category: category,
+		Scope: p.Access, Source: q.str("source"), Text: q.str("q"), Type: q.str("type"), Category: category,
 		Confidence: confidence, Role: role, RootID: rootID, ReviewOnly: review == "true", Order: order,
 		Limit: limit, Offset: offset, WithFacets: true,
 	})

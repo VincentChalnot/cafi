@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/VincentChalnot/cafi/internal/authz"
 )
 
 // ProjectFilter selects detected projects.
 type ProjectFilter struct {
-	UserID     int
-	Source     string // code; empty = all of the user's sources
+	Scope      authz.Scope
+	Source     string // code; empty = all the sources the scope shows
 	Text       string // substring of the folder path (case-insensitive)
 	Type       string
 	Category   string
@@ -45,7 +47,7 @@ type ProjectFacets struct {
 }
 
 func (f ProjectFilter) where(a *sqlArgs, withFilters bool) string {
-	conds := []string{"s.user_id = " + a.add(f.UserID)}
+	conds := []string{f.Scope.Cond(authz.Browse, a.add, "f.source_id", "f.path")}
 	if f.Source != "" {
 		conds = append(conds, "s.code = "+a.add(f.Source))
 	}
@@ -113,6 +115,10 @@ func (d *DB) ListProjects(ctx context.Context, f ProjectFilter) (projects []Fold
 		projects = append(projects, *fo)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, 0, nil, err
+	}
+	rows.Close()
+	if err := d.adjustFolders(ctx, f.Scope, projects); err != nil {
 		return nil, 0, nil, err
 	}
 	if f.WithFacets {

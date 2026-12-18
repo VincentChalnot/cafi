@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -231,12 +232,13 @@ type RescanEntry struct {
 	Changed, Requeued, Flagged, Baseline int
 }
 
-// LastRescan returns the latest rescan of a user's sources (nil if none).
-func (d *DB) LastRescan(ctx context.Context, userID int, source string) (*RescanEntry, error) {
+// LastRescan returns the latest rescan of the sources the scope shows (nil if none).
+func (d *DB) LastRescan(ctx context.Context, sc authz.Scope, source string) (*RescanEntry, error) {
 	var e RescanEntry
+	var a sqlArgs
 	err := d.Pool.QueryRow(ctx, `
 		SELECT l.at, l.changed, l.requeued, l.flagged, l.baselined FROM rescan_log l JOIN sources s ON s.id = l.source_id
-		 WHERE s.user_id = $1 AND ($2 = '' OR s.code = $2) ORDER BY l.id DESC LIMIT 1`, userID, source).
+		 WHERE `+sc.SourceCond(authz.Browse, a.add, "s.id")+` AND (`+a.add(source)+` = '' OR s.code = `+a.add(source)+`) ORDER BY l.id DESC LIMIT 1`, a.vals...).
 		Scan(&e.At, &e.Changed, &e.Requeued, &e.Flagged, &e.Baseline)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

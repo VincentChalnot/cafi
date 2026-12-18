@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/authn"
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/oidctest"
 	"github.com/VincentChalnot/cafi/internal/testdb"
@@ -45,6 +46,7 @@ type oidcEnv struct {
 
 type oidcOpts struct {
 	extra         string // lines added under [auth.oidc]
+	tail          string // TOML appended at the end (array tables)
 	session       string // lines under [auth.session]
 	discoveryDown bool
 	noOIDC        bool
@@ -95,7 +97,7 @@ audiences = ["cafi-web"]
 login_groups = ["cafi-users"]
 ` + o.extra + `
 [auth.session]
-` + o.session + "\n"
+` + o.session + "\n" + o.tail
 		env := map[string]string{"TEST_OIDC_SECRET": idp.ClientSecret, "CAFI_SESSION_KEY": testSessionKey}
 		st, err := authn.ParseConfig([]byte(cfgText), "test", func(k string) string { return env[k] })
 		if err != nil {
@@ -358,19 +360,19 @@ func TestCSRFAndOrigin(t *testing.T) {
 		"no origin":    {csrf, ""},
 		"other origin": {csrf, "https://evil.example"},
 	} {
-		if res, _ := b.post("/api/v1/taxonomy/consolidate", "{}", c.csrf, c.origin); res.StatusCode != http.StatusForbidden {
-			t.Errorf("%s: %d, want 403", name, res.StatusCode)
+		if res, body := b.post("/api/v1/taxonomy/consolidate", "{}", c.csrf, c.origin); res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "request refused") {
+			t.Errorf("%s: %d %s, want the request refused by the CSRF check", name, res.StatusCode, body)
 		}
 	}
 	// The token of another session is no use either.
 	b2 := e.browser()
 	b2.login("")
-	if res, _ := b.post("/api/v1/taxonomy/consolidate", "{}", b2.csrf(), e.url); res.StatusCode != http.StatusForbidden {
-		t.Errorf("another session's token: %d", res.StatusCode)
+	if res, body := b.post("/api/v1/taxonomy/consolidate", "{}", b2.csrf(), e.url); res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "request refused") {
+		t.Errorf("another session's token: %d %s", res.StatusCode, body)
 	}
 	// With both, the request goes through the check (whatever the endpoint then says).
-	if res, _ := b.post("/api/v1/taxonomy/consolidate", "{}", csrf, e.url); res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnauthorized {
-		t.Errorf("a valid CSRF token was refused: %d", res.StatusCode)
+	if res, body := b.post("/api/v1/taxonomy/consolidate", "{}", csrf, e.url); res.StatusCode == http.StatusUnauthorized || strings.Contains(string(body), "request refused") {
+		t.Errorf("a valid CSRF token was refused: %d %s", res.StatusCode, body)
 	}
 	// A bearer credential has no ambient authority: no CSRF header needed.
 	req, _ := http.NewRequest("POST", e.url+"/api/v1/taxonomy/consolidate", strings.NewReader("{}"))
@@ -818,5 +820,72 @@ func TestKeyRotationAndUnknownKeys(t *testing.T) {
 	unknown := idp.Sign(idp.Active(), map[string]any{"kid": "another"}, map[string]any{"iss": idp.Issuer, "sub": "x", "aud": "cafi-web", "scope": "cafi:api", "exp": e.clock.Now().Add(time.Minute).Unix()})
 	if code := bearer(e, unknown, "GET", "/api/v1/session"); code != http.StatusServiceUnavailable {
 		t.Errorf("JWKS unreachable: %d", code)
+	}
+}
+
+func TestGroupsFollowTheProviderAndGrantsFollowGroups(t *testing.T) {
+	ctx := context.Background()
+	e := newOIDCEnv(t, oidcOpts{tail: "[[auth.group_map]]\nclaim_group = \"cafi-family\"\ngroup = \"household\"\n"})
+	alice := oidctest.User{Sub: "sub-alice", Username: "alice", Email: "alice@example.net", Name: "Alice", Groups: []string{"cafi-users", "cafi-family"}}
+	e.idp.SetUser(alice)
+	gid, err := e.d.EnsureGroup(ctx, "household", "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, _ := e.d.CreateUser(ctx, "bob")
+	if err := e.d.SetMember(ctx, gid, bob, true); err != nil {
+		t.Fatal(err)
+	}
+	home, err := e.d.ResolveSource(ctx, "home", "vincent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.d.AddGrant(ctx, db.NewGrant{GroupID: &gid, SourceID: home, Perms: authz.Roles["reader"]}); err != nil {
+		t.Fatal(err)
+	}
+	members := func() string {
+		ms, _ := e.d.GroupMembers(ctx, gid)
+		return strings.Join(ms, ",")
+	}
+	sources := func(b *browser) int {
+		_, body := b.get("/api/v1/sources")
+		var m map[string]any
+		_ = json.Unmarshal(body, &m)
+		return len(list(m["sources"]))
+	}
+
+	b := e.browser()
+	b.login("")
+	if got := members(); got != "alice,bob" {
+		t.Fatalf("members after login: %s", got)
+	}
+	if sources(b) != 1 {
+		t.Fatal("a member of the household does not see the home source")
+	}
+	// Leaving the provider's group ends the membership at the next revalidation; bob, put there by hand, stays.
+	alice.Groups = []string{"cafi-users"}
+	e.idp.SetUser(alice)
+	e.clock.Advance(16 * time.Minute)
+	if sources(b) != 0 {
+		t.Error("the grant outlived the membership")
+	}
+	if got := members(); got != "bob" {
+		t.Errorf("members after the change: %s", got)
+	}
+	// And back: a new login restores it.
+	alice.Groups = []string{"cafi-users", "cafi-family"}
+	e.idp.SetUser(alice)
+	b = e.browser()
+	b.login("")
+	if members() != "alice,bob" || sources(b) != 1 {
+		t.Errorf("after coming back: %s", members())
+	}
+	// A group the provider does not map is never touched.
+	other, _ := e.d.EnsureGroup(ctx, "accounting", "local")
+	_ = e.d.SetMember(ctx, other, bob, true)
+	b2 := e.browser()
+	b2.login("")
+	if ms, _ := e.d.GroupMembers(ctx, other); strings.Join(ms, ",") != "bob" {
+		t.Errorf("an unmapped group changed: %v", ms)
 	}
 }

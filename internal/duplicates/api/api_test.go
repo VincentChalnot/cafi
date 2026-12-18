@@ -3,6 +3,8 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/VincentChalnot/cafi/internal/authz"
+	"github.com/VincentChalnot/cafi/internal/authz/authztest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,14 +56,14 @@ func setup(t *testing.T) (*httptest.Server, *importertest.World, map[string]int)
 	if err := w.Pool.QueryRow(ctx, `SELECT user_id FROM sources WHERE id = $1`, w.SourceID).Scan(&u1); err != nil {
 		t.Fatal(err)
 	}
-	srv := &api.Server{Store: &duplicates.Store{Pool: w.Pool}, UserID: func(r *http.Request) (int, bool) {
+	srv := &api.Server{Store: &duplicates.Store{Pool: w.Pool}, Scope: func(r *http.Request) (authz.Scope, bool) {
 		switch r.Header.Get("Authorization") {
 		case "u1":
-			return u1, true
+			return authztest.Scope(t, w.DB, u1), true
 		case "u2":
-			return uid2, true
+			return authztest.Scope(t, w.DB, uid2), true
 		}
-		return 0, false
+		return authz.Scope{}, false
 	}}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -93,7 +95,7 @@ func TestSummaryAndList(t *testing.T) {
 	if code := get(t, ts, "u1", "/api/v1/duplicates", &sum); code != 200 {
 		t.Fatalf("status %d", code)
 	}
-	if sum.Kinds["exact"].Clusters != 1 || sum.Kinds["exact"].Members != 4 || sum.Kinds["exact"].ReclaimableBytes != 3000 ||
+	if sum.Kinds["exact"].Clusters != 1 || sum.Kinds["exact"].Members != 3 || sum.Kinds["exact"].ReclaimableBytes != 2000 || // the other user's copy is not counted
 		sum.Kinds["near"].Clusters != 1 || sum.Kinds["near"].ReclaimableBytes != 40_000 || sum.Kinds["visual"].Clusters != 0 {
 		t.Errorf("summary: %+v", sum)
 	}
@@ -106,7 +108,7 @@ func TestSummaryAndList(t *testing.T) {
 		t.Errorf("list: %+v", list)
 	}
 	get(t, ts, "u1", "/api/v1/duplicates/clusters?kind=exact&source=home", &list)
-	if list.Total != 1 || list.Clusters[0].Kind != "exact" || list.Clusters[0].MemberCount != 4 {
+	if list.Total != 1 || list.Clusters[0].Kind != "exact" || list.Clusters[0].MemberCount != 3 {
 		t.Errorf("filtered list: %+v", list)
 	}
 	get(t, ts, "u1", "/api/v1/duplicates/clusters?source=nowhere", &list)
@@ -140,7 +142,7 @@ func TestClusterDetailAndOriginal(t *testing.T) {
 	if near.Members[0].Details["resolution"] == nil || near.Members[0].Score == nil || *near.Members[0].Score <= *near.Members[1].Score {
 		t.Errorf("score details: %+v", near.Members)
 	}
-	if len(exact.Members) != 4 {
+	if len(exact.Members) != 3 { // the other user's copy is not shown
 		t.Fatalf("exact members: %+v", exact.Members)
 	}
 	var orig int
@@ -157,7 +159,8 @@ func TestClusterDetailAndOriginal(t *testing.T) {
 	}
 }
 
-// One user never sees another's paths, nor clusters that only exist in sources they do not own.
+// One user never sees another's paths, nor clusters that only exist because of sources they
+// do not see: a blob they hold once is not a duplicate for them, even if someone else holds copies.
 func TestUsersAreIsolated(t *testing.T) {
 	ts, _, _ := setup(t)
 	var list struct {
@@ -165,26 +168,29 @@ func TestUsersAreIsolated(t *testing.T) {
 		Clusters []duplicates.ClusterRow `json:"clusters"`
 	}
 	get(t, ts, "u2", "/api/v1/duplicates/clusters", &list)
-	if list.Total != 1 || list.Clusters[0].Kind != "exact" {
-		t.Fatalf("second user sees %+v", list) // the doc blob has a path in their source: the cluster exists for them...
+	if list.Total != 0 {
+		t.Fatalf("second user sees %+v", list)
 	}
-	var d duplicates.ClusterDetail
-	get(t, ts, "u2", "/api/v1/duplicates/clusters/"+itoa(list.Clusters[0].ID), &d)
-	for _, m := range d.Members {
-		for _, p := range m.Paths {
-			if p.Source != "other" || p.Filename != "mine.txt" {
-				t.Errorf("second user sees a path of the first: %+v", p)
-			}
-		}
+	var sum duplicates.Summary
+	get(t, ts, "u2", "/api/v1/duplicates", &sum)
+	if sum.Kinds["exact"].Clusters != 0 || sum.Kinds["exact"].Members != 0 || sum.Kinds["exact"].ReclaimableBytes != 0 {
+		t.Errorf("second user's summary counts the first's copies: %+v", sum)
 	}
-	// ...but not the photos' cluster.
-	var near struct{ Error struct{ Code string } }
 	var all struct {
 		Clusters []duplicates.ClusterRow `json:"clusters"`
 	}
-	get(t, ts, "u1", "/api/v1/duplicates/clusters?kind=near", &all)
-	if code := get(t, ts, "u2", "/api/v1/duplicates/clusters/"+itoa(all.Clusters[0].ID), &near); code != 404 || near.Error.Code != "cluster_not_found" {
-		t.Errorf("status %d, %+v", code, near)
+	get(t, ts, "u1", "/api/v1/duplicates/clusters", &all)
+	for _, c := range all.Clusters {
+		var d struct{ Error struct{ Code string } }
+		if code := get(t, ts, "u2", "/api/v1/duplicates/clusters/"+itoa(c.ID), &d); code != 404 || d.Error.Code != "cluster_not_found" {
+			t.Errorf("cluster %d for the second user: status %d, %+v", c.ID, code, d)
+		}
+	}
+	// The blob they hold has no duplicates they can see.
+	var bd duplicates.BlobDuplicates
+	get(t, ts, "u2", "/api/v1/blobs/"+strings64('d')+"/duplicates", &bd)
+	if len(bd.Clusters) != 0 {
+		t.Errorf("clusters of a blob: %+v", bd.Clusters)
 	}
 }
 

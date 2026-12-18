@@ -417,7 +417,7 @@ type ChildInfo struct {
 // Children lists the biggest direct sub-folders (up to limit) with their
 // decisions.
 func (b *Builder) Children(ctx context.Context, f *db.Folder, limit int) ([]ChildInfo, error) {
-	kids, err := b.DB.ListChildFolders(ctx, f.ID, "-file_count", limit, 0)
+	kids, err := b.DB.ListChildFoldersUnscoped(ctx, f.ID, "-file_count", limit, 0)
 	if err != nil {
 		return nil, err
 	}

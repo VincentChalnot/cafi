@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"sort"
 	"strings"
 	"time"
@@ -310,16 +311,28 @@ const (
 // still not asked again for an input, prompt and model it already answered:
 // see LLMDecisionFor). It returns the number of folders queued.
 func (d *DB) EnqueueClassification(ctx context.Context, sourceID int, prefix string, force bool) (int64, error) {
+	return d.enqueueClassification(ctx, sourceID, prefix, force, "TRUE", nil)
+}
+
+// EnqueueClassificationFor is EnqueueClassification for a user: only the folders the
+// scope lets them decide on are queued, so the count is theirs.
+func (d *DB) EnqueueClassificationFor(ctx context.Context, sc authz.Scope, sourceID int, prefix string, force bool) (int64, error) {
+	var a sqlArgs
+	a.vals = []any{sourceID, prefix, force}
+	return d.enqueueClassification(ctx, sourceID, prefix, force, sc.Cond(authz.Decide, a.add, "f.source_id", "f.path"), a.vals[3:])
+}
+
+func (d *DB) enqueueClassification(ctx context.Context, sourceID int, prefix string, force bool, cond string, extra []any) (int64, error) {
 	tag, err := d.Pool.Exec(ctx, `
 		INSERT INTO classify_queue (source_id, path, depth)
 		SELECT f.source_id, f.path, f.depth FROM folders f
 		 WHERE f.source_id = $1 AND f.file_count > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL
-		   AND ($2 = '' OR f.path = $2 OR left(f.path, length($2) + 1) = $2 || '/')
+		   AND ($2 = '' OR f.path = $2 OR left(f.path, length($2) + 1) = $2 || '/') AND `+cond+`
 		ON CONFLICT (source_id, path) DO UPDATE SET
 		   status = CASE WHEN classify_queue.status IN ('processing') THEN classify_queue.status ELSE 'pending' END,
 		   attempts = 0, available_after = now(),
 		   depth = EXCLUDED.depth, last_error = NULL, updated_at = now()
-		 WHERE $3 OR classify_queue.status IN ('failed', 'skipped')`, sourceID, prefix, force)
+		 WHERE $3 OR classify_queue.status IN ('failed', 'skipped')`, append([]any{sourceID, prefix, force}, extra...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -404,9 +417,22 @@ func (d *DB) ResetClassificationsInFlight(ctx context.Context) (int64, error) {
 // PrioritizeSubtree sets the priority of the queued folders at or under prefix
 // (lower goes first) and returns how many.
 func (d *DB) PrioritizeSubtree(ctx context.Context, sourceID int, prefix string, priority int) (int64, error) {
+	return d.prioritizeSubtree(ctx, sourceID, prefix, priority, "TRUE", nil)
+}
+
+// PrioritizeSubtreeFor is PrioritizeSubtree for a user: only the folders the scope
+// lets them decide on.
+func (d *DB) PrioritizeSubtreeFor(ctx context.Context, sc authz.Scope, sourceID int, prefix string, priority int) (int64, error) {
+	var a sqlArgs
+	a.vals = []any{sourceID, prefix, priority}
+	cond := sc.Cond(authz.Decide, a.add, "source_id", "path")
+	return d.prioritizeSubtree(ctx, sourceID, prefix, priority, cond, a.vals[3:])
+}
+
+func (d *DB) prioritizeSubtree(ctx context.Context, sourceID int, prefix string, priority int, cond string, extra []any) (int64, error) {
 	tag, err := d.Pool.Exec(ctx, `
 		UPDATE classify_queue SET priority = $3, updated_at = now()
-		 WHERE source_id = $1 AND ($2 = '' OR path = $2 OR left(path, length($2) + 1) = $2 || '/')`, sourceID, prefix, priority)
+		 WHERE source_id = $1 AND ($2 = '' OR path = $2 OR left(path, length($2) + 1) = $2 || '/') AND `+cond, append([]any{sourceID, prefix, priority}, extra...)...)
 	return tag.RowsAffected(), err
 }
 
@@ -604,6 +630,32 @@ func (d *DB) ThemeUses(ctx context.Context) ([]ThemeUse, error) {
 		 WHERE cd.node_type = 'folder' AND cd.theme <> '' AND cd.kind IN ('project', 'thematic_block', 'mixed')
 		   AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL
 		 GROUP BY cd.theme ORDER BY count(*) DESC, cd.theme`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ThemeUse
+	for rows.Next() {
+		var t ThemeUse
+		if err := rows.Scan(&t.Display, &t.Uses); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// VisibleThemeUses is ThemeUses over the folders a scope shows: the counts a user
+// is told about count what they can see.
+func (d *DB) VisibleThemeUses(ctx context.Context, sc authz.Scope) ([]ThemeUse, error) {
+	var a sqlArgs
+	rows, err := d.Pool.Query(ctx, `
+		SELECT cd.theme, count(*) FROM current_decisions cd
+		  JOIN folders f ON f.source_id = cd.source_id AND f.path = cd.path
+		 WHERE cd.node_type = 'folder' AND cd.theme <> '' AND cd.kind IN ('project', 'thematic_block', 'mixed')
+		   AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL
+		   AND `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+`
+		 GROUP BY cd.theme ORDER BY count(*) DESC, cd.theme`, a.vals...)
 	if err != nil {
 		return nil, err
 	}

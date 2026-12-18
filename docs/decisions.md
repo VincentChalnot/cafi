@@ -1974,3 +1974,55 @@ record the design of the three specs; nothing is implemented by them.
   4. Paperless in v1: **send the file and accept a rejected duplicate** (no pre-check, no custom matching).
 - **Why.** These are the specs' proposed defaults, the least permissive or the simplest; Vincent has not answered yet, so they are
   recorded as provisional and nothing built so far depends on the other choice.
+
+## Access control implementation (I2)
+
+### D151. A Scope per request, compiled into SQL, enforced by the shape of the code
+
+- **Choices.** `authz.Scope` is compiled for every authenticated request from the sources the user owns (implicit
+  administrator), the grants of the user and of their groups, the narrowing of the credential and the `read` cap
+  (migration 00061: `groups`, `group_members`, `grants`, `web_tokens.narrow`, `sources.org_id`). It is a value that every
+  data-layer function returning rows a user may see takes (`DB.*`, `duplicates.Store.*`), and it is expressed in the
+  statement (`Scope.Cond`): a whole source is one `source_id = ANY(...)`, a prefix grant or a hole adds its own clause,
+  paths match whole elements, LIKE metacharacters are escaped. No endpoint fetches rows and filters afterwards, so
+  pages, totals and facets are those of the visible rows. `TestDataFunctionsTakeAScope` fails the build when a method of
+  `DB` neither takes a scope nor is listed with the reason it has none. Semantics: `content` implies `browse`; a deny of
+  `browse` denies `content`; nothing implies `approve`; the owner has every permission on their sources; narrowing
+  intersects (a prefix under a prefix keeps the longer one); a `read` token never exceeds browse and content; deny beats
+  every allow. Handlers check `decide` per folder, `decide` somewhere for the instance-wide taxonomy, `admin` somewhere to
+  consolidate it, `content` somewhere for the content and semantic search modes (`auto` falls back to filename).
+- **Why.** The failure to avoid is a forgotten check; making it a compile error plus a reflection test is cheaper than
+  reviewing every query forever. One SQL fragment keeps the single-user path (one `= ANY`) as fast as before.
+- **Single-user parity.** The owner's scope is "all my sources": every existing test passes unchanged, except two
+  expectations that had pinned a cross-user leak (D152).
+
+### D152. A hidden subtree is not found, and nothing above it carries its weight
+
+- **Choices.** A path denied to a user is "not found" everywhere. The recursive statistics of the folders above a hole
+  are adjusted at query time: counts, sizes, folder count and MIME distribution by subtracting the hole roots' own totals
+  (nested holes once, at the outermost); modification range and sub-project count recomputed over what is visible; folder
+  and review lists that order by size or count order by the adjusted figure (children of a folder with a hole below are sorted
+  after adjustment); the source totals, `stats` and `dashboard` count visible paths and the blobs that have one; a prefix grant
+  shows its subtree as the tree (`roots` in the source list, no parent id above it, the server-side path only for an
+  administrator); a taxonomy label used only by hidden folders, and a category whose labels all are, are not shown, and cannot be
+  addressed by id; duplicate figures (members, reclaimable bytes, the original shown) are those of the visible members, and a
+  cluster with fewer than two visible members is not shown at all (it would tell that a copy exists where the user cannot look).
+  Two earlier expectations changed: a user used to be told about other users' copies in a cluster's `member_count` and
+  `reclaimable_bytes`, and a user holding one copy saw a "cluster" of it.
+- **Residuals, recorded.** BM25 scores use corpus-wide statistics (a hidden document changes a visible one's score and so
+  possibly the order of near ties); timing is not equalised; the classification pipeline runs as the system on every source,
+  and its few-shot examples (`HumanDecisions`, `NearestHumanDecisions`) can come from decisions on other sources, so a theme
+  label could surface in the verdict of a visible folder. Restricting examples to the folder's own source or organisation is a
+  decision for Vincent (it trades classification quality for isolation); it matters only when several people share an instance.
+- **Why.** "The partner cannot see `Perso/`" is the first household requirement; a total, a date or a label that reflects the
+  folder is a leak even if no row is.
+
+### D153. Groups follow the provider; grants follow groups
+
+- **Choices.** `[[auth.group_map]]` maps provider groups to Cafi groups (origin `idp`); at every login and revalidation the
+  membership in mapped groups is exactly what the claim says, hand-made members and groups are never touched. Grants are
+  managed with `cafi-server grant add|list|rm` and `group add|join|leave|list`; `grant list --effective --user U` prints,
+  per source, what the user can do and which grant says so. Web tokens can be narrowed (`webtoken create --narrow`); a disabled
+  user's tokens stop working within the verifier's cache period. Source codes are unique per owner, not per instance: when two
+  visible sources share a code the caller's own is meant (a follow-up could make codes unique per organisation).
+- **Why.** The household maps to one provider group; an administrator should never need SQL to answer "why can't I see my folder".
