@@ -230,17 +230,23 @@ Trailing hash validation via `Trailer: X-Cafi-Blake3` is worth adding for
 non-browser clients (`curl --raw`, scripts) that can check it, but browsers will
 ignore it, so it cannot be the primary mechanism.
 
-## 6. Range requests
+## 6. Range requests and streaming
 
-Not supported on the relay path in the first cut. The pull protocol streams from
-offset 0, so satisfying `Range: bytes=500000-` would mean transferring and
-discarding the prefix.
+The relay path supports `Range` (`Accept-Ranges: bytes`) and starts sending
+before the whole file has arrived, without ever sending an unverified byte. Both
+rest on the chunked transfer of §10: the file is verified in groups against its
+BLAKE3, a reader fetches the group that holds the position it is asked for, and
+`http.ServeContent` does the HTTP: 206 with `Content-Range` for a start, a
+middle, an open-ended or a suffix range, 416 (with `Content-Range: bytes */size`)
+for a start past the end, a `Range` ignored when `If-Range` names another
+validator. The response carries an `ETag` derived from the digest (opaque), so
+a browser resumes an interrupted download with `Range` + `If-Range`.
 
-If it becomes necessary — video scrubbing being the obvious case — add
-`start_offset` and `length` to `PullRequest` and have the client `Seek` before
-reading. This is a small protocol change and should be anticipated in the field
-numbering now, even if unimplemented. Until then, respond
-`Accept-Ranges: none`.
+A request transfers what it reads: the reader fetches one group, and more only
+while reads are sequential. Time to first byte is the opening of the transfer,
+the holder reading the file once to build its BLAKE3 tree (cached, so a Range
+request on the same file does not pay it again), plus one group; it is not the
+time to transfer the file. Local sources are served from the server's disk through the same reader.
 
 ## 7. Concurrency and abuse
 
@@ -277,3 +283,41 @@ Blob detail `availability` becomes meaningful:
   without either stalling.
 - Requesting an offline blob returns 409 with the holding sources named, and the
   UI can tell the user which machine to turn on.
+
+## 10. Chunked, verifiable, resumable transfers
+
+One mechanism moves bytes from a holder to the server, for pulls into staging
+and for downloads (`docs/decisions.md` D253-D259).
+
+```
+PullRequest{chunked, group_log2} ──► client builds the BLAKE3 tree of the file
+   ◄── BlobProgress (while it reads) ◄──┘
+   ◄── BlobOpened{size, group_log2}        (root == the indexed blake3, else PULL_ERROR_CHANGED)
+ReadRange{seq, offset, length}  ──►   one group
+   ◄── BlobSlice{seq, offset, data}        Bao slice: 8-byte length, tree nodes, group bytes
+CloseTransfer / CancelPull      ──►   forget the transfer
+```
+
+- **Verification.** A slice is accepted only if `bao.DecodeSlice` hashes it up to the
+  file's BLAKE3 (the index's digest), so a corrupt, replaced or hostile answer is
+  refused without trusting the sender. A refused or stalled group is asked for again
+  alone (4 attempts, backoff 100 ms to 5 s); a holder that keeps failing verification
+  is a changed file (`ErrChanged`, the existing semantics: 409 `original_changed`
+  for a download, a changed-retry for a pull).
+- **Resume.** Pulls write into a partial copy of the final size with a bitmap of
+  verified groups, parked for 30 minutes after an interruption (bounded, evicted first
+  when room is needed, removed at shutdown and at the next start after a crash); the
+  next transfer of the same blob (key: source and blob) asks for the missing groups only.
+  Downloads resume through HTTP Range.
+- **Space.** A pull reserves the blob's size in the staging quota, as before. A
+  download holds a window of groups (8 x 1 MiB by default) in a private, unlinked file
+  of the staging directory, released as the reader moves on and entirely at close:
+  nothing proportional to the file, nothing left after success, failure, cancellation
+  or crash. Pulls cannot take the part of the quota reserved for downloads.
+- **Compatibility.** The transfer is used only with clients announcing
+  `chunked-transfer`; the others keep the whole-file protocol (§4-5), and so do new
+  clients of old servers.
+- **Operator knobs.** `CAFI_TRANSFER_GROUP`, `CAFI_TRANSFER_WINDOW`,
+  `CAFI_TRANSFER_RESUME_TTL`, `CAFI_DOWNLOAD_RESERVE`, `CAFI_STAGING_MAX_BYTES`,
+  `[pull] stall_timeout` (README, `docs/download-relay.md`).
+

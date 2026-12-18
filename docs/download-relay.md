@@ -42,14 +42,38 @@ cafi-client daemon [--schedule 03:00|6h] [--run-now] [--max-downloads 2] [--max-
 
 `IndexerServer.Relay` accepts `Attach` streams; nothing else (processors, content
 indexation) needs to be enabled. A newer attachment of a source replaces the older.
-`CAFI_DOWNLOAD_DIR` (default: the system temporary directory) and
-`CAFI_DOWNLOAD_MAX_BYTES` (default 4GiB) bound the private files; each client serves at
-most two downloads at once, a transfer may stall 60 s and last an hour.
 
-A download is **store and forward**: bytes land in a file unlinked at creation, are verified
-as a whole, and only then reach the caller. A file changed after the scan is never exposed
-under the indexed identity; the cost is that the first byte arrives after the whole
-transfer. Cancelling the caller's context sends `CancelPull` and frees the slot.
+### Chunked transfer (clients announcing `chunked-transfer`)
+
+The file is verified group by group (1 MiB by default) against the BLAKE3 the index holds,
+and streamed as the groups arrive: the first bytes reach the browser before the file has been
+transferred, and no byte is sent that was not verified. See spec 05 §10 and decisions D253-D259.
+
+What an operator needs to know:
+
+| | |
+|---|---|
+| **Disk** | A download holds a window of `CAFI_TRANSFER_WINDOW` x `CAFI_TRANSFER_GROUP` bytes (8 MiB) in a private, unlinked file of `CAFI_STAGING_DIR`, counted in `CAFI_STAGING_MAX_BYTES`, never in `/tmp` and never proportional to the file. A multi-GB file downloads under a quota of a few groups. `CAFI_DOWNLOAD_RESERVE` (128 MiB, at most a quarter of the quota) is kept free of pulls, so extraction cannot starve a download. A full quota answers `429 download_busy`. |
+| **Memory** | A window of groups per download and per pull in flight; the BLAKE3 tree of a file is 64 bytes per group (64 KiB for a GB), kept in a 64 MiB cache on the client and on the server for local sources. |
+| **First byte** | After the holder has read the file once to build its tree (disk speed of the machine holding the file; it reports progress, the server waits while it does) and one group has arrived. A second request for the same file (a Range request, a resume) reuses the tree. |
+| **Resumable** | A **download**: yes, by the browser (`Range`, `If-Range`; the response has an `ETag`): the new request fetches only what it reads. A **pull** (indexation): the verified groups of an interrupted transfer are kept for `CAFI_TRANSFER_RESUME_TTL` (30 min; at most 64 transfers; evicted first when room is needed) and the next session asks for the missing groups only. A server restart or crash forgets them (the staging directory is emptied at start). |
+| **Retries** | A corrupt or stalled group is asked for again alone, 4 attempts with a backoff; a holder that keeps sending bytes that do not belong to the file is a changed file (`original_changed`). A transfer with no activity for 60 s (`[pull] stall_timeout` for pulls) is given up (`download_timeout`). |
+| **Changed source** | A file modified, replaced or deleted at its holder, before or during the transfer, stops it: `409 original_changed` before the first byte, a connection cut short of the announced length after it. Bytes of two versions are never sent. |
+| **Rights** | Resolved as before for the exact file; rechecked when the transfer is open, before the first group is released and every 30 s while it streams. |
+| **Local sources** | A source the server reads from its own disk is served the same way (opened without following links, size and BLAKE3 required to match the index, each group verified), with the same Range answers. |
+| **Limits** | 30 downloads a minute per user (Range requests count); the holder serves `--max-downloads` at once and refuses files over `--max-download-size`. The 4 GiB cap of earlier releases does not apply. |
+
+### Older clients
+
+A client that does not announce `chunked-transfer` is served as before, by **store and forward**:
+bytes land in a file unlinked at creation (`CAFI_DOWNLOAD_DIR`, default the system temporary
+directory), are verified as a whole, and only then reach the caller (no resume, the first byte
+arrives after the whole transfer; `CAFI_DOWNLOAD_MAX_BYTES` bounds what these hold, a transfer
+may stall 60 s and last an hour). Cancelling the caller's context sends `CancelPull` and frees
+the slot. Upgrade the clients to leave this path unused.
+
+Without a usable staging directory (content indexation off and no writable `CAFI_STAGING_DIR`)
+every client uses the older path and local sources are not served.
 
 ## Tests
 
@@ -57,6 +81,14 @@ transfer. Cancelling the caller's context sends `CancelPull` and frees the slot.
 streams, cancellation, stall, limits, replacement, silence), and
 `cmd/cafi-client/download_acceptance_test.go` (a real client against the relay and the real
 server: exact files, same-size replacements, links, traversal, other sources, reconnection).
+`internal/transfer` (the Bao slices against the reference extractor, refusal of any slice that is not the file's, resume, window,
+read-ahead), `internal/staging/partial_test.go` (parked partials, TTL, quota shared with the download reserve, crash recovery),
+`internal/download/chunked_test.go` and `local_test.go` (the relay and the local service against a scripted holder: window under
+a tiny quota, first bytes before the end, corrupt group, stall, silent holder, session end, cancellation, older client),
+`cmd/cafi-client/chunked_acceptance_test.go` (real client and relay behind a proxy that counts and cuts: drop and resume with
+byte counts, a corrupted group, a lost answer on a slow link, a source modified mid-transfer, cancellation, a file far over the
+quota), `chunked_pull_test.go` (the same faults for pulls into staging with the real server and database: groups kept and only
+the missing ones asked for again), and `range_acceptance_test.go` (Range over the HTTP route for remote and local sources).
 `cmd/cafi-client/space_download_acceptance_test.go` runs the whole path: the real client (scan, then daemon), the real gRPC
 server, the HTTP API with the same relay (`cafi-server` gives `httpapi.Config.Downloads` the relay the gRPC server attaches
 clients to) and a space: a member with content access downloads a fixture file byte for byte, a metadata member gets
