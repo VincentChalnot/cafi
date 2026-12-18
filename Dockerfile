@@ -9,7 +9,8 @@
 # .github/workflows/release-images.yml), for linux/amd64.
 #
 # cafi-server is a base image: deployments extend it (FROM cafi-server) with
-# the extraction toolchain they need (poppler, tesseract, ffmpeg, ...).
+# the extraction toolchain they need (poppler, tesseract, ffmpeg, ...);
+# images/toolchain/Dockerfile is the reference for it.
 ARG GO_VERSION=1.25
 # Reported by /api/v1/session; the release workflow passes the tag.
 ARG VERSION=dev
@@ -59,6 +60,10 @@ LABEL org.opencontainers.image.source="https://github.com/VincentChalnot/cafi" \
       org.opencontainers.image.title="cafi-server" \
       org.opencontainers.image.description="Cafi indexing server (base image)"
 COPY --from=build-server /out/cafi-server /usr/local/bin/cafi-server
+# The reference processors configuration: copy it, adapt it, and point
+# CAFI_PROCESSORS_FILE at it. Content indexation stays off while that variable is
+# unset. The tools it names come from the deployment image (images/toolchain).
+COPY config/processors.toml /usr/share/cafi/processors.toml
 EXPOSE 50051 8080
 ENTRYPOINT ["cafi-server"]
 CMD ["serve"]

@@ -103,6 +103,15 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # The content extraction tests use the real tools when they are installed
+      # (and skip what they miss): poppler for text layers, Tesseract through
+      # OCRmyPDF for scans, pdf2md for Markdown. Same set as images/toolchain.
+      - name: Install the extraction toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra ocrmypdf libimage-exiftool-perl ffmpeg
+          GOBIN=/usr/local/bin sudo -E env "PATH=$PATH" go install github.com/VincentChalnot/pdf2md/cmd/pdf2md@7b9ecf3
+
       - name: Test (all, against the service database)
         run: go test -count=1 ./...
 

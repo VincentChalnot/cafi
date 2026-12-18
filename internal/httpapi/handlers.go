@@ -156,11 +156,15 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request, p *webauth.Princip
 	}
 	metadata := make([]map[string]string, 0, len(b.Metadata))
 	for _, m := range b.Metadata {
-		metadata = append(metadata, map[string]string{"code": m.Code, "value": m.Value})
+		metadata = append(metadata, map[string]string{"code": m.Code, "value": m.Value, "processor": m.Processor})
 	}
 	blocks := make([]map[string]any, 0, len(b.Content))
 	for _, c := range b.Content {
-		blocks = append(blocks, map[string]any{"code": c.Code, "length": c.Length})
+		block := map[string]any{"code": c.Code, "index": c.Index, "kind": c.Kind, "label": nil, "length": c.Length}
+		if c.Label != "" {
+			block["label"] = c.Label
+		}
+		blocks = append(blocks, block)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"blake3":         b.Blake3,

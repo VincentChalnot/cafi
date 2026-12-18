@@ -208,7 +208,7 @@ advertises the endpoint in `capabilities` (`projects`).
 ### Blob detail
 
 `GET /api/v1/blobs/{blake3}`: `paths` (all of them, no cap), `metadata`,
-`content_blocks` (code and length, no text), `artifacts` (empty until phase 4),
+`content_blocks` (processor `code`, block `index`, `kind`, `label`, `length`; no text), `artifacts` (empty until phase 4),
 `availability` (`holding_sources`: they hold it; `local_sources`: the server can
 read it itself; `online_sources`: can serve it now, always empty before daemon
 mode) and `index_status`.

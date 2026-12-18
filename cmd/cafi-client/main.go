@@ -460,6 +460,8 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Scan only, do not connect to server or modify state")
 	cmd.Flags().BoolVar(&resetState, "reset-state", false, "Clear scan_state before scanning")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Display every path scanned")
+	cmd.Flags().IntVar(&pullOptions.MaxConcurrent, "max-pulls", 2, "Transfers served at once when the server asks for file contents (remote sources); 0 never sends contents")
+	cmd.Flags().Uint64Var(&pullOptions.MaxBlobSize, "max-blob-size", 0, "Never send files larger than this many bytes when the server asks for them (0 = no limit)")
 	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a source that is now empty although files were indexed (otherwise it is refused: the volume is probably not mounted)")
 	return cmd
 }
@@ -561,14 +563,17 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 		}
 
 		// Send handshake with first source
-		handshake := &cafiv1.ClientMessage{
-			Message: &cafiv1.ClientMessage_Handshake{
-				Handshake: &cafiv1.Handshake{
-					ClientVersion: "v1.0.0",
-					SourceCode:    sources[0].Code,
-				},
-			},
+		var codes []string
+		for _, src := range sources {
+			codes = append(codes, src.Code)
 		}
+		hs := &cafiv1.Handshake{ClientVersion: "v1.0.0", SourceCode: sources[0].Code, SourceCodes: codes}
+		if pullOptions.MaxConcurrent > 0 {
+			hs.Capabilities = []string{"content-pull"}
+			hs.MaxConcurrentPulls = uint32(pullOptions.MaxConcurrent)
+			hs.MaxBlobSize = pullOptions.MaxBlobSize
+		}
+		handshake := &cafiv1.ClientMessage{Message: &cafiv1.ClientMessage_Handshake{Handshake: hs}}
 		if err := stream.Send(handshake); err != nil {
 			conn.Close()
 			return fmt.Errorf("sending handshake: %w", err)
@@ -594,6 +599,19 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 			return stream.Send(m)
 		}
 
+		// Serves the server's PullRequests (content of remote sources), after the
+		// scan: the server asks once it has our EndOfQueue.
+		pulls := newPullServer(sources, send, max(pullOptions.MaxConcurrent, 1), pullOptions.MaxBlobSize, verbose)
+		defer pulls.cancelAll()
+		// Any traffic, in either direction, counts as activity: a long transfer
+		// must not look like a dead server.
+		var lastActivity atomic.Int64
+		lastActivity.Store(time.Now().UnixNano())
+		touch := func() { lastActivity.Store(time.Now().UnixNano()) }
+		sendRaw := send
+		send = func(m *cafiv1.ClientMessage) error { touch(); return sendRaw(m) }
+		pulls.send = send
+
 		// Receiver goroutine
 		go func() {
 			for {
@@ -602,6 +620,7 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 					recvDone <- err
 					return
 				}
+				touch()
 				if verbose {
 					log.Printf("Received: %v", resp)
 				}
@@ -620,6 +639,10 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 						return
 					}
 					log.Printf("Server error (non-fatal): %s", msg.SyncError.GetMessage())
+				case *cafiv1.ServerMessage_PullRequest:
+					pulls.handle(msg.PullRequest)
+				case *cafiv1.ServerMessage_CancelPull:
+					pulls.cancel(msg.CancelPull.GetRequestId())
 				case *cafiv1.ServerMessage_Stop:
 					if verbose {
 						log.Printf("Received Stop from server")
@@ -736,18 +759,29 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 			log.Printf("Sent: %v", endOfQueue)
 		}
 
-		if err := stream.CloseSend(); err != nil {
-			return fmt.Errorf("closing send: %w", err)
-		}
-
-		// Wait for receiver
-		select {
-		case err := <-recvDone:
-			if err != nil && err != io.EOF {
-				log.Printf("Stream ended with error: %v", err)
+		// The stream stays open until the server sends Stop: it may ask for file
+		// contents first (remote sources). Silence in both directions for 30 s
+		// means the server is gone.
+		idle := time.NewTicker(time.Second)
+		defer idle.Stop()
+	waitStop:
+		for {
+			select {
+			case err := <-recvDone:
+				if err != nil && err != io.EOF {
+					log.Printf("Stream ended with error: %v", err)
+				}
+				break waitStop
+			case <-idle.C:
+				if time.Since(time.Unix(0, lastActivity.Load())) > 30*time.Second {
+					return fmt.Errorf("timeout waiting for ACKs")
+				}
 			}
-		case <-time.After(30 * time.Second):
-			return fmt.Errorf("timeout waiting for ACKs")
+		}
+		pulls.cancelAll()
+		pulls.wait()
+		if err := stream.CloseSend(); err != nil {
+			log.Printf("Closing the stream: %v", err)
 		}
 
 		conn.Close()

@@ -809,13 +809,26 @@ export interface components {
             /** Format: date-time */
             first_seen_at: string;
             paths: components["schemas"]["BlobPath"][];
+            /** @description Key/value pairs extracted by processors */
             metadata: {
-                code?: string;
-                value?: string;
+                /** @description Key, e.g. `exif.Make` */
+                code: string;
+                value: string;
+                /** @description The processor that produced it */
+                processor: string;
             }[];
+            /** @description The extracted text, as blocks (pages, a whole document); the text itself is not returned */
             content_blocks: {
-                code?: string;
-                length?: number;
+                /** @description The processor that produced the block */
+                code: string;
+                /** @description Block index; for kind `page`, the page number minus one */
+                index: number;
+                /** @description `page`, `whole`, `markdown`, `segment`… */
+                kind: string;
+                /** @description e.g. `page 7` */
+                label: string | null;
+                /** @description Characters */
+                length: number;
             }[];
             artifacts: Record<string, never>[];
             availability: {

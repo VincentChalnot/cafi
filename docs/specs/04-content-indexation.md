@@ -1,5 +1,12 @@
 # Phase 3 — Content Indexation
 
+> **Implementation status (C4).** Built: §2 (pull protocol, drain-then-Stop, flow
+> control, verification), §3 (local acquisition; the server-side scanner is not),
+> §4, §5 (TOML processors, builtins, sandbox; `artifacts` output is not),
+> §6 (schema in migration 00005; `jobs` dropped, status `staged` added),
+> §7 (transient staging behind an interface). See `docs/processors.md` and
+> `docs/decisions.md` D34–D45.
+
 The core of the system, and the largest single piece of work. Everything from
 here rests on one architectural commitment: **only the server extracts
 content.** Processors are shell commands configured by the administrator, so the

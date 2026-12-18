@@ -125,13 +125,18 @@ type BlobDetail struct {
 
 // BlobMetadata is a row of blob_metadata.
 type BlobMetadata struct {
-	Code  string
-	Value string
+	Code      string
+	Value     string
+	Processor string
 }
 
 // BlobContentSummary summarises a blob_content row without its text.
 type BlobContentSummary struct {
+	// Code is the processor that produced the block.
 	Code   string
+	Index  int
+	Kind   string
+	Label  string
 	Length int
 }
 
@@ -184,13 +189,13 @@ func (d *DB) GetBlobDetail(ctx context.Context, userID int, blake3 string) (*Blo
 		return nil, err
 	}
 
-	mrows, err := d.Pool.Query(ctx, `SELECT code, value FROM blob_metadata WHERE blob_id = $1 ORDER BY code`, blobID)
+	mrows, err := d.Pool.Query(ctx, `SELECT code, value, processor_code FROM blob_metadata WHERE blob_id = $1 ORDER BY code, processor_code`, blobID)
 	if err != nil {
 		return nil, err
 	}
 	for mrows.Next() {
 		var m BlobMetadata
-		if err := mrows.Scan(&m.Code, &m.Value); err != nil {
+		if err := mrows.Scan(&m.Code, &m.Value, &m.Processor); err != nil {
 			mrows.Close()
 			return nil, err
 		}
@@ -202,13 +207,13 @@ func (d *DB) GetBlobDetail(ctx context.Context, userID int, blake3 string) (*Blo
 	}
 
 	crows, err := d.Pool.Query(ctx,
-		`SELECT code, length(content) FROM blob_content WHERE blob_id = $1 ORDER BY code, id`, blobID)
+		`SELECT processor_code, block_index, block_kind, coalesce(block_label, ''), char_length(content) FROM blob_content WHERE blob_id = $1 ORDER BY processor_code, block_index`, blobID)
 	if err != nil {
 		return nil, err
 	}
 	for crows.Next() {
 		var c BlobContentSummary
-		if err := crows.Scan(&c.Code, &c.Length); err != nil {
+		if err := crows.Scan(&c.Code, &c.Index, &c.Kind, &c.Label, &c.Length); err != nil {
 			crows.Close()
 			return nil, err
 		}
