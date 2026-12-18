@@ -19,6 +19,11 @@ Nothing changes for a single-user deployment that sets no `CAFI_AUTH_FILE`.
 2. Copy `config/auth.toml`, set `public_url`, `issuer`, `client_id` and `login_groups`, and point
    `CAFI_AUTH_FILE` at it. The secrets come from the environment: `CAFI_OIDC_CLIENT_SECRET`
    and `CAFI_SESSION_KEY` (`openssl rand -base64 32`).
+   Any string of the file may instead be `${NAME}`, replaced by that environment variable when the
+   file is loaded (`public_url = "${CAFI_PUBLIC_URL}"`, `issuer = "${CAFI_OIDC_ISSUER}"`,
+   `login_groups = ["${CAFI_LOGIN_GROUP}"]`): one file then serves every deployment. An unset or empty
+   variable is an error naming it, at startup and in `auth check`; it is never read as an empty
+   value. Secrets keep to the `*_env` settings, which are not expanded and never printed.
 3. `cafi-server auth check` discovers the provider and prints what it will use (endpoints, key ids,
    algorithms, the redirect URIs to allow). No secret is printed.
 4. Start the server. It starts even if the provider is down: login answers `503

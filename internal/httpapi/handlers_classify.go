@@ -468,7 +468,7 @@ func (s *Server) taxonomyConsolidate(w http.ResponseWriter, r *http.Request, p *
 	}
 	rep, err := s.curator.Consolidate(r.Context())
 	if err != nil {
-		return errf(http.StatusServiceUnavailable, CodeEmbedderDown, "the embedding service is not reachable: "+err.Error())
+		return errf(http.StatusServiceUnavailable, CodeEmbedderDown, "the embedding service is not reachable")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"labels": rep.Labels, "attached": rep.Attached, "new_categories": rep.NewCategories, "unchanged": rep.Unchanged})
 	return nil

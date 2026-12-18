@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/VincentChalnot/cafi/internal/authn"
@@ -77,12 +76,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, p *authn.Princip
 		return q.err
 	}
 	var req searchRequest
-	raw, e := readBody(w, r, &req)
-	if e != nil {
+	if e := decodeBody(w, r, &req); e != nil {
 		return e
-	}
-	if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
-		info.body = raw
 	}
 
 	mode := req.Mode
@@ -266,15 +261,16 @@ func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *authn.Pr
 	if p.Access.CanSomewhere(authz.Content) {
 		s.audit(r, p, "content_read", 0, "", map[string]any{"mode": mode, "query_hash": hashOf(text)})
 	}
-	if contains(fp.Arms, db.ArmSemantic) {
+	// has_content=false contradicts the content and semantic arms: they are skipped, so no query vector is needed.
+	if contains(fp.Arms, db.ArmSemantic) && (req.Filters.HasContent == nil || *req.Filters.HasContent) {
 		model := s.cfg.Embedder.ActiveModel()
 		vec, err := s.cfg.Embedder.QueryVector(r.Context(), text)
 		switch {
 		case err != nil && mode == "semantic":
-			return errf(http.StatusServiceUnavailable, CodeEmbedderDown, "the embedding service is not reachable: "+err.Error())
+			return errf(http.StatusServiceUnavailable, CodeEmbedderDown, "the embedding service is not reachable")
 		case err != nil:
 			// Hybrid degrades: the other arms still answer, and the response says so.
-			s.log.Warn("semantic arm unavailable", "error", err)
+			s.log.Warn("semantic arm unavailable", "request_id", requestID(r))
 			degraded = append(degraded, db.ArmSemantic)
 			fp.Arms = []string{db.ArmFilename, db.ArmContent}
 		default:
@@ -331,19 +327,4 @@ func contains(list []string, v string) bool {
 		}
 	}
 	return false
-}
-
-// readBody decodes the JSON body into dst strictly and returns the raw bytes
-// (kept for the slow-query log).
-func readBody(w http.ResponseWriter, r *http.Request, dst any) ([]byte, *apiError) {
-	var raw json.RawMessage
-	if e := decodeBody(w, r, &raw); e != nil {
-		return nil, e
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return nil, errf(http.StatusBadRequest, CodeBadRequest, "invalid search request: "+err.Error())
-	}
-	return raw, nil
 }

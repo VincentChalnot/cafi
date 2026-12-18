@@ -1652,16 +1652,19 @@ export interface paths {
          *     below. `content` ranks blocks of extracted text with BM25; `semantic`
          *     ranks chunks by the similarity of their vectors to the query's;
          *     `hybrid` runs the filename, content and semantic arms with the same
-         *     filters and fuses their rankings with reciprocal rank fusion, so an
-         *     exact filename match keeps its first place. Each arm contributes at
-         *     most 200 candidates: `total` of a fused search is at most 600 and
-         *     `total_is_estimate` says when an arm was full.
+         *     filters and fuses their rankings with reciprocal rank fusion; a file
+         *     whose name is exactly the query (whole name, ignoring case) is placed
+         *     first. Each arm contributes at most 200 distinct files: `total` of a
+         *     fused search is at most 600 and `total_is_estimate` says when an arm was
+         *     full, or stopped reading blocks before finding 200 files because one
+         *     long document filled its window.
          *
          *     Results are blob-centric: a file present at several paths is returned
          *     once, with its best paths. `score` is comparable within one response
          *     only. Terms are ANDed; each may match the filename or the folder. When
          *     nothing matches, the query is retried allowing one typo in words (not
-         *     numbers), and `fuzzy` is true. An empty `q` browses, newest first.
+         *     numbers), and `fuzzy` is true, on every page of the query. An empty `q`
+         *     browses, newest first.
          */
         post: {
             parameters: {
@@ -3190,6 +3193,7 @@ export interface components {
         };
         Error: {
             error: {
+                request_id: string;
                 code: string;
                 message: string;
                 details?: {
@@ -3758,6 +3762,7 @@ export interface components {
                     /** Format: date-time */
                     to?: string | null;
                 };
+                /** @description true: files with extracted text; false: files without (the content and semantic arms then find nothing); null: no filter. Applies to every mode. */
                 has_content?: boolean | null;
             };
             facets?: ("mime_type" | "source" | "mtime_year")[];
@@ -4411,6 +4416,8 @@ export interface components {
         /** @description Error (codes are listed in docs/api.md; clients must tolerate unknown codes) */
         Error: {
             headers: {
+                /** @description Server-generated correlation ID also returned in error.request_id */
+                "X-Request-ID"?: string;
                 [name: string]: unknown;
             };
             content: {

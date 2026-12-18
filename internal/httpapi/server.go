@@ -5,8 +5,10 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
-	"github.com/VincentChalnot/cafi/internal/authn"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/aiconfig"
+	"github.com/VincentChalnot/cafi/internal/authn"
 	"github.com/VincentChalnot/cafi/internal/classify"
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/duplicates"
@@ -63,7 +66,10 @@ type Config struct {
 	RateBurst int
 	// SearchTimeout is the statement timeout of every search.
 	SearchTimeout time.Duration
-	// SlowQuery is the duration above which a search is logged, with its body.
+	// LogSensitive also logs the full text of internal errors and panics
+	// (CAFI_LOG_SENSITIVE=1): it can quote queries, paths, file names and tokens.
+	LogSensitive bool
+	// SlowQuery is the duration above which search metrics are logged at WARN.
 	SlowQuery time.Duration
 	// Embedder turns a query into a vector for semantic search; nil disables the
 	// semantic and hybrid modes. Weights and K tune the fusion (spec 06 §5.2).
@@ -186,9 +192,8 @@ const (
 
 // reqInfo carries per-request facts from handlers to the access log.
 type reqInfo struct {
-	jti     string
+	id      string
 	results int
-	body    []byte // search body, kept for the slow-query log
 }
 
 type route struct {
@@ -264,7 +269,7 @@ func (s *Server) Handler() http.Handler {
 		paths.add(r.pattern)
 	}
 	mux.HandleFunc("/", s.notFound(paths))
-	return s.recoverer(s.accessLog(s.cors(mux)))
+	return s.accessLog(s.recoverer(s.cors(mux)))
 }
 
 // authenticate resolves the principal of a request: an IdP access token or a web
@@ -284,14 +289,13 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) *authn.Pri
 					return nil
 				}
 				if class := authn.ClassOf(err); class != "" {
-					s.log.Warn("bearer token rejected", "class", class)
+					s.log.Warn("bearer token rejected", "request_id", requestID(r), "class", class)
 					s.audit(r, nil, "bearer_rejected", 0, "", map[string]any{"class": class})
 					w.Header().Set("WWW-Authenticate", `Bearer realm="cafi", error="invalid_token"`)
 					writeAPIError(w, errf(http.StatusUnauthorized, CodeInvalidToken, "invalid token"))
 					return nil
 				}
-				s.log.Error("verifying an identity provider token", "err", err)
-				writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+				writeAPIError(w, internalErr(err))
 				return nil
 			}
 			return p
@@ -300,11 +304,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) *authn.Pri
 		if err != nil {
 			if errors.Is(err, webauth.ErrUnauthorized) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="cafi", error="invalid_token"`)
-				writeAPIError(w, errf(http.StatusUnauthorized, CodeInvalidToken, err.Error()))
+				writeAPIError(w, errf(http.StatusUnauthorized, CodeInvalidToken, "invalid token"))
 				return nil
 			}
-			s.log.Error("verifying token", "err", err)
-			writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+			writeAPIError(w, internalErr(err))
 			return nil
 		}
 		return &authn.Principal{UserID: wp.UserID, OrgID: 1, Username: wp.Username, Scope: wp.Scope, Via: "web_token", Name: wp.Name,
@@ -319,13 +322,12 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) *authn.Pri
 				writeAPIError(w, errf(http.StatusUnauthorized, CodeInvalidToken, "the session ended: sign in again"))
 				return nil
 			case err != nil:
-				s.log.Error("resolving a session", "err", err)
-				writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+				writeAPIError(w, internalErr(err))
 				return nil
 			}
 			if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 				if err := s.cfg.Auth.CheckCSRF(c.Value, r); err != nil {
-					writeAPIError(w, errf(http.StatusForbidden, CodeForbidden, "request refused: "+err.Error()))
+					writeAPIError(w, errf(http.StatusForbidden, CodeForbidden, "request refused: invalid CSRF token or origin"))
 					return nil
 				}
 			}
@@ -346,14 +348,10 @@ func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, *authn
 		}
 		access, err := s.cfg.DB.LoadScope(r.Context(), p.UserID, p.Narrow, p.Scope == ScopeRead)
 		if err != nil {
-			s.log.Error("loading the caller's access", "err", err)
-			writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+			writeAPIError(w, internalErr(err))
 			return
 		}
 		p.Access = access
-		if info, ok := r.Context().Value(infoKey).(*reqInfo); ok {
-			info.jti = p.JTI
-		}
 		if ok, wait := s.limiter.allow(p.JTI); !ok {
 			secs := int((wait + time.Second - 1) / time.Second)
 			w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
@@ -361,16 +359,18 @@ func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, *authn
 			return
 		}
 		if e := h(w, r.WithContext(context.WithValue(r.Context(), principalKey, p)), p); e != nil {
-			if e.Status >= 500 {
-				s.log.Error("request failed", "code", e.Code, "msg", e.Message, "path", r.URL.Path)
-			}
 			writeAPIError(w, e)
 		}
 	}
 }
 
+// Errors from providers and the database can include tokens, queries and paths.
+// The answer never carries their text; the access log records the cause in a
+// redacted form (causeAttrs) under the request ID.
 func internalErr(err error) *apiError {
-	return errf(http.StatusInternalServerError, CodeInternal, "internal error: "+err.Error())
+	e := errf(http.StatusInternalServerError, CodeInternal, "internal error")
+	e.cause = err
+	return e
 }
 
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
@@ -387,6 +387,8 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	code   string
+	cause  error
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -401,33 +403,46 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
+// newRequestID is 128 random bits in lower-case hexadecimal.
+func newRequestID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := s.now()
-		info := &reqInfo{}
+		info := &reqInfo{id: newRequestID()}
+		w.Header().Set("X-Request-ID", info.id)
 		sw := &statusWriter{ResponseWriter: w}
-		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), infoKey, info)))
+		r = r.WithContext(context.WithValue(r.Context(), infoKey, info))
+		next.ServeHTTP(sw, r)
 		if sw.status == 0 {
 			sw.status = http.StatusOK
 		}
 		dur := s.now().Sub(start)
-		attrs := []any{"method", r.Method, "path", r.URL.Path, "status", sw.status, "duration_ms", dur.Milliseconds()}
-		if info.jti != "" {
-			attrs = append(attrs, "jti", info.jti)
+		// ServeMux's registered pattern contains no caller-provided path values.
+		attrs := []any{"request_id", info.id, "route", r.Pattern, "status", sw.status, "duration_ms", dur.Milliseconds()}
+		if sw.code != "" {
+			attrs = append(attrs, "code", sw.code)
 		}
-		if r.URL.Path == "/api/v1/search" {
+		level, msg := slog.LevelInfo, "http"
+		switch r.Pattern {
+		case "POST /api/v1/search":
 			attrs = append(attrs, "results", info.results)
-			if dur >= s.cfg.SlowQuery && info.body != nil {
-				attrs = append(attrs, "slow", true, "request", string(info.body))
-				s.log.Warn("slow search", attrs...)
-				return
+			if dur >= s.cfg.SlowQuery {
+				attrs = append(attrs, "slow", true)
+				level, msg = slog.LevelWarn, "slow search"
 			}
+		case "GET /healthz", "GET /readyz":
+			level = slog.LevelDebug
 		}
-		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
-			s.log.Debug("http", attrs...)
-			return
+		if sw.status >= 500 {
+			level = slog.LevelError
+			attrs = append(attrs, s.causeAttrs(sw.cause)...)
 		}
-		s.log.Info("http", attrs...)
+		s.log.Log(r.Context(), level, msg, attrs...)
 	})
 }
 
@@ -435,8 +450,14 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
-				s.log.Error("panic in handler", "panic", v, "stack", string(debug.Stack()))
-				writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+				attrs := []any{"request_id", requestID(r), "route", r.Pattern, "panic_type", fmt.Sprintf("%T", v)}
+				if s.cfg.LogSensitive {
+					attrs = append(attrs, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+				}
+				s.log.Error("panic in handler", attrs...)
+				if sw, ok := w.(*statusWriter); !ok || sw.status == 0 {
+					writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+				}
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -451,7 +472,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		if origin != "" && s.origins[origin] {
 			w.Header().Add("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+			w.Header().Set("Access-Control-Expose-Headers", "Retry-After, X-Request-ID")
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")

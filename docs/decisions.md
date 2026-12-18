@@ -2236,3 +2236,31 @@ record the design of the three specs; nothing is implemented by them.
 - **Folder-wide send needs the count.** `folder_id` takes `expected`, the number the person confirmed, and fails with 409 when it changed: no document the person
   has not seen is sent in bulk.
 - **Not done.** The "already in Paperless" check (open question 1: another hash), editable title and tags, the executor. Merging categories keeps the target's flag.
+
+### D230. `${NAME}` references in the auth file
+
+- **One generic mechanism, not per-field `*_env` settings.** Any string in `CAFI_AUTH_FILE` (`public_url`, `issuer`, `client_id`, `login_groups`, `audiences`, group-map entries...) may contain `${NAME}`;
+  it is replaced by the environment variable when the file is loaded, so one file serves every deployment and the instance's address and provider live in its environment.
+- **Never silently empty.** An unset or empty variable, an unterminated `${` or a `${...}` that is not a variable name is a load error naming the variable (or the setting, for a malformed
+  reference): the server and `cafi-server auth check` refuse to start rather than run with a blank issuer. `$NAME` and a lone `$` are literal.
+- **Secrets stay out of it.** The `*_env` settings name a variable and are not expanded; the client secret and the session key are read only from those variables, and neither they nor a
+  referenced variable's value appear in an error, a log line or `auth check`.
+
+### D231. The search contract is the same on every page and in every arm
+
+- **Fuzzy fallback** is decided by the exact search's `total` alone, not by the page: a misspelled query answers every page (and a page past the end) with the same fuzzy search and total.
+- **`has_content`** is one predicate for all arms. `false` contradicts the content and semantic arms (they rank extracted text), so they are skipped and the filename arm alone answers;
+  `true` is satisfied by every row they read. No query vector is requested when the filter makes the semantic arm moot.
+- **Distinct blobs per arm.** An arm reads blocks/chunks until it holds K distinct blobs: the window starts at 3·K and grows by 4 up to 20 000 rows, so a long document cannot take
+  the place of the others. If the cap is hit with fewer than K blobs and rows left, the arm counts as full: `total_is_estimate` is true.
+- **Exact filename first.** In `hybrid` a blob among the filename arm's candidates with a live, visible path whose whole name equals the query (case-insensitive) is placed before the
+  fused order (D74's tie-break alone did not guarantee it: a two-arm winner scores 2/61 against 1/61). Not a "contains" or a stem match.
+
+### D232. HTTP diagnostics are correlated and private
+
+- Every response carries a server-generated `X-Request-ID` (128 random bits, hex; a caller-supplied value is ignored), repeated in `error.request_id`; the access log records it with the
+  route template (never the URL, query, credentials or JTI), status, duration and, for errors, the code. Slow searches (≥ 500 ms) log timing and result count at WARN, never the request body.
+- 5xx answers never contain the text of the underlying database, provider or embedder error: a message is a fixed phrase.
+- The cause is not lost: every 5xx access-log line (level `error`) carries the request ID, the route, the Go types of the error chain, the PostgreSQL SQLSTATE and constraint name, and whether a
+  context was canceled or timed out; never the query, paths, file names, tokens or search bodies. Panics log the ID, route and value type.
+- `CAFI_LOG_SENSITIVE=1` (dangerous, off by default, announced by a warning at startup) also logs the full error text, and the panic value and stack, for debugging.

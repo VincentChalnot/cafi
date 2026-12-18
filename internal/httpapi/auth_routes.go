@@ -54,8 +54,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, errf(http.StatusServiceUnavailable, CodeAuthUnavailable, "the identity provider is unavailable"))
 			return
 		}
-		s.log.Error("starting a login", "err", err)
-		writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+		writeAPIError(w, internalErr(err))
 		return
 	}
 	http.SetCookie(w, s.cfg.Auth.FlowCookie(flow, 600))
@@ -78,19 +77,18 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 		var denied *authn.LoginDenied
 		switch {
 		case errors.As(err, &denied):
-			s.log.Warn("login denied", "reason", denied.Reason)
+			s.log.Warn("login denied", "request_id", requestID(r))
 			s.audit(r, nil, "login_denied", 0, "", map[string]any{"reason": denied.Reason})
 			writeAPIError(w, errf(http.StatusForbidden, CodeLoginDenied, denied.Reason))
 		case errors.Is(err, authn.ErrProviderUnavailable):
 			writeAPIError(w, errf(http.StatusServiceUnavailable, CodeAuthUnavailable, "the identity provider is unavailable"))
 		default:
-			s.log.Error("completing a login", "err", err)
-			writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+			writeAPIError(w, internalErr(err))
 		}
 		return
 	}
 	http.SetCookie(w, s.cfg.Auth.SessionCookie(res.SessionValue, int(s.cfg.Auth.St.AbsoluteTTL.Seconds())))
-	s.log.Info("login", "user", res.User.Username)
+	s.log.Info("login", "request_id", requestID(r))
 	s.audit(r, &authn.Principal{UserID: res.User.ID, Via: "session", Name: res.SessionName}, "login", 0, "", nil)
 	http.Redirect(w, r, res.ReturnTo, http.StatusFound)
 }
@@ -108,7 +106,7 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.cfg.Auth.CheckCSRF(c.Value, r); err != nil {
-		writeAPIError(w, errf(http.StatusForbidden, CodeForbidden, "request refused: "+err.Error()))
+		writeAPIError(w, errf(http.StatusForbidden, CodeForbidden, "request refused: invalid CSRF token or origin"))
 		return
 	}
 	if p, err := s.cfg.Auth.FromSession(r.Context(), c.Value); err == nil {
@@ -116,8 +114,7 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	url, err := s.cfg.Auth.Logout(r.Context(), c.Value)
 	if err != nil {
-		s.log.Error("logging out", "err", err)
-		writeAPIError(w, errf(http.StatusInternalServerError, CodeInternal, "internal error"))
+		writeAPIError(w, internalErr(err))
 		return
 	}
 	http.SetCookie(w, s.cfg.Auth.SessionCookie("", -1))

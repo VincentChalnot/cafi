@@ -104,8 +104,8 @@ func b64(s string) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
 }
 
-// peekClaims decodes the payload of a JWT without verifying anything. It only
-// serves to choose which validator to run (the issuer), never to trust a value.
+// peekClaims decodes a JWT payload. Only trust claims if the token was already
+// verified and its integrity protected (the session's sealed ID token).
 func peekClaims(raw string) (Claims, bool) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {

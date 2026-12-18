@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +17,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/testdb"
 	"github.com/VincentChalnot/cafi/internal/webauth"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const jwtSecret = "an-api-test-secret-of-at-least-32-bytes!!"
@@ -254,6 +258,110 @@ func TestRequestStrictness(t *testing.T) {
 	body := r.body["error"].(map[string]any)
 	if body["message"] == "" || !strings.HasPrefix(r.header.Get("Content-Type"), "application/json") {
 		t.Errorf("error envelope: %s", r.raw)
+	}
+}
+
+func TestPrivateHTTPDiagnostics(t *testing.T) {
+	var logs bytes.Buffer
+	e := newEnv(t, func(c *Config) {
+		c.Logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		var now time.Time
+		c.Now = func() time.Time {
+			now = now.Add(time.Second) // every search crosses the slow threshold
+			return now
+		}
+	})
+	const secret = "private-sentinel"     // sent in the URL and the body: may be echoed to its sender, never logged
+	const supplied = "caller-supplied-id" // a request ID from the caller is ignored everywhere
+	seen := map[string]bool{}
+	check := func(method, path, body string, status int, code string) {
+		t.Helper()
+		logs.Reset()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+e.token)
+		req.Header.Set("X-Request-ID", supplied)
+		rec := httptest.NewRecorder()
+		e.ts.Config.Handler.ServeHTTP(rec, req)
+		id := rec.Header().Get("X-Request-ID")
+		if rec.Code != status || id == "" || seen[id] || !strings.Contains(logs.String(), id) {
+			t.Fatalf("status=%d, request ID %q not unique or not logged: %s", rec.Code, id, logs.String())
+		}
+		seen[id] = true
+		if code != "" {
+			var out errorBody
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Error.Code != code || out.Error.RequestID != id {
+				t.Fatalf("uncorrelated error: %s", rec.Body.String())
+			}
+		}
+		if method == "POST" && !strings.Contains(logs.String(), "slow search") {
+			t.Fatal("missing slow-search metrics")
+		}
+		for _, leak := range []string{secret, supplied, e.token, `"jti"`, "blob_content", "SQLSTATE"} {
+			if strings.Contains(logs.String(), leak) {
+				t.Errorf("%q in the logs of %s", leak, path)
+			}
+			if leak != secret && strings.Contains(rec.Body.String(), leak) {
+				t.Errorf("%q in the answer of %s", leak, path)
+			}
+		}
+	}
+	check("GET", "/api/v1/blobs/"+secret, "", 404, CodeBlobNotFound)
+	check("GET", "/api/v1/duplicates?unexpected=true", "", 400, CodeBadRequest)
+	check("POST", "/api/v1/search", `{"q":"private-sentinel","filters":{"path_prefix":"private-sentinel"}}`, 200, "")
+	if _, err := e.d.Pool.Exec(t.Context(), `ALTER TABLE blob_content RENAME TO missing_content`); err != nil {
+		t.Fatal(err)
+	}
+	check("POST", "/api/v1/search", `{"filters":{"has_content":true}}`, 500, CodeInternal)
+	// The cause is still diagnosable: the type chain and the SQLSTATE (undefined_table), not the SQL.
+	if l := logs.String(); !strings.Contains(l, `"sqlstate":"42P01"`) || !strings.Contains(l, "pgconn.PgError") || !strings.Contains(l, `"level":"ERROR"`) {
+		t.Errorf("the 500 is not logged with its redacted cause: %s", l)
+	}
+}
+
+func TestInternalErrorCauseIsRedacted(t *testing.T) {
+	const secret = "secret-sentinel"
+	cause := fmt.Errorf("open /home/vincent/%s.pdf: %w", secret, errors.Join(context.DeadlineExceeded,
+		&pgconn.PgError{Code: "23505", ConstraintName: "uq_paths", Message: `duplicate key value (` + secret + `)`}))
+	serve := func(sensitive bool) (logs, body string) {
+		var buf bytes.Buffer
+		s := New(Config{Logger: slog.New(slog.NewJSONHandler(&buf, nil)), LogSensitive: sensitive})
+		h := s.accessLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeAPIError(w, internalErr(cause)) }))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/x/"+secret, nil))
+		id := rec.Header().Get("X-Request-ID")
+		if rec.Code != 500 || !strings.Contains(buf.String(), id) || !strings.Contains(rec.Body.String(), id) {
+			t.Fatalf("request ID missing: %s / %s", buf.String(), rec.Body.String())
+		}
+		return buf.String(), rec.Body.String()
+	}
+	logs, body := serve(false)
+	for _, want := range []string{`"sqlstate":"23505"`, `"constraint":"uq_paths"`, `"deadline_exceeded":true`, "pgconn.PgError", `"level":"ERROR"`} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log lacks %s: %s", want, logs)
+		}
+	}
+	if strings.Contains(logs+body, secret) || strings.Contains(logs, "/home/vincent") || strings.Contains(body, "sqlstate") {
+		t.Errorf("a secret or path leaked: %s | %s", logs, body)
+	}
+	// Opt-in, dangerous: the full text is logged, still never sent to the caller.
+	logs, body = serve(true)
+	if !strings.Contains(logs, secret+".pdf") || strings.Contains(body, secret) {
+		t.Errorf("CAFI_LOG_SENSITIVE: %s | %s", logs, body)
+	}
+}
+
+func TestPanicDiagnosticsArePrivate(t *testing.T) {
+	var logs bytes.Buffer
+	s := New(Config{Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	h := s.accessLog(s.recoverer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("private-sentinel")
+	})))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/private-sentinel", nil))
+	id := rec.Header().Get("X-Request-ID")
+	if rec.Code != 500 || id == "" || !strings.Contains(rec.Body.String(), id) || !strings.Contains(logs.String(), id) ||
+		strings.Contains(logs.String()+rec.Body.String(), "private-sentinel") {
+		t.Fatalf("panic diagnostics: %s %s", logs.String(), rec.Body.String())
 	}
 }
 

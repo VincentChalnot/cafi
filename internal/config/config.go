@@ -67,6 +67,9 @@ type Config struct {
 	IndexWorkers int
 	// LogLevel is the slog level of the HTTP API: debug, info, warn, error.
 	LogLevel string
+	// LogSensitive (CAFI_LOG_SENSITIVE=1) also logs the full text of internal
+	// errors, which can quote queries, paths, file names and tokens. For debugging only.
+	LogSensitive bool
 }
 
 // Load reads configuration from environment variables.
@@ -87,7 +90,7 @@ func load(requireDB bool) (*Config, error) {
 	v.SetDefault("CAFI_MAX_BLOB_SIZE", "2GiB")
 	v.SetDefault("CAFI_INDEX_WORKERS", 2)
 
-	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_MARKERS_FILE", "CAFI_TIDY_FILE", "CAFI_PREVIEWS_DIR", "CAFI_PREVIEWS_CACHE_SIZE", "CAFI_PREVIEWS_ARTIFACT_SIZE", "CAFI_IMMICH_URL", "CAFI_IMMICH_API_KEY",
+	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_LOG_SENSITIVE", "CAFI_MARKERS_FILE", "CAFI_TIDY_FILE", "CAFI_PREVIEWS_DIR", "CAFI_PREVIEWS_CACHE_SIZE", "CAFI_PREVIEWS_ARTIFACT_SIZE", "CAFI_IMMICH_URL", "CAFI_IMMICH_API_KEY",
 		"CAFI_PROCESSORS_FILE", "CAFI_STAGING_DIR", "CAFI_STAGING_MAX_BYTES", "CAFI_MAX_BLOB_SIZE", "CAFI_INDEX_WORKERS", "CAFI_AI_FILE", "CAFI_AUTH_FILE", "CAFI_SESSION_KEY"} {
 		if err := v.BindEnv(name); err != nil {
 			return nil, fmt.Errorf("binding %s: %w", name, err)
@@ -100,6 +103,7 @@ func load(requireDB bool) (*Config, error) {
 	cfg.DatabaseURL = v.GetString("DATABASE_URL")
 	cfg.JWTSecret = v.GetString("CAFI_JWT_SECRET")
 	cfg.LogLevel = v.GetString("CAFI_LOG_LEVEL")
+	cfg.LogSensitive = v.GetBool("CAFI_LOG_SENSITIVE")
 	cfg.MarkersFile = v.GetString("CAFI_MARKERS_FILE")
 	cfg.TidyFile = v.GetString("CAFI_TIDY_FILE")
 	cfg.PreviewsDir = v.GetString("CAFI_PREVIEWS_DIR")

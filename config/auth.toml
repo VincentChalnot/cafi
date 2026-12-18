@@ -1,6 +1,11 @@
 # Sign-in with an identity provider (OIDC). Point CAFI_AUTH_FILE at a copy of this file.
 # Without [auth.oidc] the server behaves as before: web tokens only.
 # Reference: docs/specs/11-identity-and-multi-user.md, operator guide: docs/identity.md.
+#
+# Any string below may reference an environment variable as ${NAME} (for example
+# public_url = "${CAFI_PUBLIC_URL}"); it is expanded when the file is loaded. An unset or empty
+# variable stops the server and `cafi-server auth check` with an error naming it. Secrets are not
+# written here: they stay in the variables named by the *_env settings (never expanded).
 
 [auth]
 # The address users type, no path. https in production: the session cookie is then

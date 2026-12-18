@@ -203,12 +203,41 @@ func (d *DB) TouchSession(ctx context.Context, idHash []byte, seen, idleExpires 
 	return err
 }
 
-// SessionRevalidated stores the outcome of a revalidation against the provider.
-func (d *DB) SessionRevalidated(ctx context.Context, idHash []byte, at time.Time, refreshEnc, idTokenEnc []byte) error {
-	_, err := d.Pool.Exec(ctx, `UPDATE sessions SET revalidated_at = $2,
-		refresh_token_enc = coalesce($3, refresh_token_enc), id_token_enc = coalesce($4, id_token_enc) WHERE id_hash = $1`,
-		idHash, at, refreshEnc, idTokenEnc)
-	return err
+// LockSession serializes refreshes across server processes. Under READ COMMITTED
+// a waiting request sees the winner's new timestamp and rotated credentials.
+func LockSession(ctx context.Context, tx pgx.Tx, idHash []byte) (*Session, error) {
+	s, err := scanSession(tx.QueryRow(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE id_hash = $1 FOR UPDATE`, idHash))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return s, err
+}
+
+// CommitSessionRefresh saves any rotated credentials even if the group update
+// fails. Authorization freshness and membership change together in a savepoint.
+// A zero timestamp means the provider could not supply the required claims.
+func CommitSessionRefresh(ctx context.Context, tx pgx.Tx, s *Session, at time.Time, groups map[string]bool) ([]string, error) {
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET refresh_token_enc = $2, id_token_enc = $3 WHERE id_hash = $1`,
+		s.IDHash, s.RefreshTokenEnc, s.IDTokenEnc); err != nil {
+		return nil, err
+	}
+	if at.IsZero() {
+		return nil, tx.Commit(ctx)
+	}
+	var changes []string
+	syncErr := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+		var err error
+		changes, err = syncProviderGroups(ctx, sp, s.UserID, groups)
+		if err != nil {
+			return err
+		}
+		_, err = sp.Exec(ctx, `UPDATE sessions SET revalidated_at = $2 WHERE id_hash = $1`, s.IDHash, at)
+		return err
+	})
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return changes, syncErr
 }
 
 // DeleteSession ends a session.

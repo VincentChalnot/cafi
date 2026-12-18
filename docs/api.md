@@ -18,6 +18,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/sources
 | `HTTP_CORS_ORIGINS` | *(empty)* | Comma-separated allowlist of browser origins; no wildcard |
 | `CAFI_JWT_SECRET` | *(required by `serve` and `webtoken create`)* | HMAC key, at least 32 bytes. `cafi-server secret generate` prints one |
 | `CAFI_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (HTTP access log, structured, on stderr) |
+| `CAFI_LOG_SENSITIVE` | *(unset)* | `1`: **dangerous**, also logs the full text of internal errors and panics (queries, paths, file names, tokens). Off, each 500 is logged at `error` level with `request_id`, `route`, `error_chain` (Go types), `sqlstate`/`constraint` for PostgreSQL errors and `canceled`/`deadline_exceeded` |
 
 `cafi-server serve` refuses to start without a valid `CAFI_JWT_SECRET`. TLS is
 terminated by a reverse proxy, as for gRPC.
@@ -79,9 +80,12 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
   are bytes.
 - **Unknown query parameters and unknown JSON fields are rejected** (`400`).
 - Every list documents its order. There is no incidental ordering.
-- Errors: `{"error": {"code": "...", "message": "...", "details": {...}}}`.
+- Errors: `{"error": {"code": "...", "message": "...", "request_id": "...", "details": {...}}}`.
   `code` is stable, `message` is for humans. Clients must tolerate codes they do
-  not know.
+  not know. Report the `request_id` when asking for help: the server generates
+  it for every request and returns it in `X-Request-ID`, ignoring any supplied
+  value. Access logs record the route template, status, duration and ID, not
+  the URL, credentials, query or request body, even for slow searches.
 
 ### Error codes
 
@@ -108,7 +112,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | 413 | `preview_too_large` | The file is over the preview limits |
 | 422 | `preview_failed` | The tool refused or timed out (`Retry-After`) |
 | 429 | `rate_limited` | `Retry-After` in seconds |
-| 500 | `internal` | |
+| 500 | `internal` | Unexpected server failure; the answer carries only `request_id`: the cause is in the server log (redacted) |
 | 503 | `not_ready` | `/readyz`: the database does not answer |
 | 503 | `auth_unavailable` | The identity provider cannot be reached (login only: web tokens and live sessions keep working) |
 | 503 | `embedder_unavailable` | `mode: semantic` and the embedding service does not answer (`hybrid` degrades instead) |
@@ -324,7 +328,9 @@ advertises the endpoint in `capabilities` (`projects`).
   filename or the folder path. Words are split on punctuation, underscores and
   camelCase (`myApp` matches `app`), case and accents are ignored.
 - If nothing matches, the query is retried allowing one typo in words of four
-  letters or more (never in numbers): the response says `"fuzzy": true`.
+  letters or more (never in numbers): the response says `"fuzzy": true`. The
+  retry depends on the exact search alone, so every page of one query (even one
+  past the end) comes from the same search, with the same `total`.
 - An empty `q` **browses**: all blobs matching the filters, newest first
   (`mode_used: "browse"`).
 - Results are **blob-centric**: a file that exists at five paths comes back once,
@@ -348,9 +354,17 @@ advertises the endpoint in `capabilities` (`projects`).
   to three `highlights`: `{processor_code, block_kind, block_index, char_start,
   char_end, snippet, arm}` (`arm`: `content` or `semantic`; a content snippet marks
   the terms with `<mark>`). A fused search has at most 600 results
-  (`total_is_estimate` when an arm was full), facets are approximate, and
+  (`total_is_estimate` when an arm was full, or when one very long document filled
+  the window an arm reads before it found 200 distinct files), facets are
+  approximate, and
   `degraded: ["semantic"]` says the embedding service did not answer and the
   other arms did. Every search has a statement timeout.
+- `filters.has_content` applies to every arm: `true` keeps files with extracted
+  text, `false` files without. The content and semantic arms only rank extracted
+  text, so with `false` they find nothing (`content` and `semantic` answer an
+  empty list, `hybrid` answers from the filename arm alone).
+- In `hybrid`, a file whose name is exactly the query (whole name, ignoring case)
+  comes first, then the fused order; it has no need of extracted content.
 
 ### Blob detail
 

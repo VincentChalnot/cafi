@@ -75,19 +75,7 @@ type armRow struct {
 // eligibleCond restricts rows of blobs b (and, through EXISTS, their paths) to
 // what the filters allow.
 func (p SearchParams) eligibleCond(ss searchScope, perm authz.Perm, a *sqlArgs) string {
-	conds := []string{"EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND " + ss.cond(perm, a, "fp.source_id", "fp.folder")}
-	if p.PathPrefix != "" {
-		eq := a.add(p.PathPrefix)
-		like := a.add(likeEscape(p.PathPrefix) + "/%")
-		conds[0] += " AND (fp.folder = " + eq + " OR fp.folder LIKE " + like + ")"
-	}
-	if p.MtimeFrom != nil {
-		conds[0] += " AND fp.mtime >= " + a.add(*p.MtimeFrom)
-	}
-	if p.MtimeTo != nil {
-		conds[0] += " AND fp.mtime < " + a.add(*p.MtimeTo)
-	}
-	conds[0] += ")"
+	conds := []string{"EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND " + ss.cond(perm, a, "fp.source_id", "fp.folder") + p.pathFilters(a) + ")"}
 	if len(p.MimePrefixes) > 0 {
 		pats := make([]string, len(p.MimePrefixes))
 		for i, m := range p.MimePrefixes {
@@ -102,6 +90,86 @@ func (p SearchParams) eligibleCond(ss searchScope, perm authz.Perm, a *sqlArgs) 
 		conds = append(conds, "b.size <= "+a.add(*p.SizeMax))
 	}
 	return strings.Join(conds, " AND ")
+}
+
+// pathFilters are the conditions of the filters that apply to one path (fp), each
+// preceded by AND.
+func (p SearchParams) pathFilters(a *sqlArgs) string {
+	var s string
+	if p.PathPrefix != "" {
+		eq := a.add(p.PathPrefix)
+		like := a.add(likeEscape(p.PathPrefix) + "/%")
+		s += " AND (fp.folder = " + eq + " OR fp.folder LIKE " + like + ")"
+	}
+	if p.MtimeFrom != nil {
+		s += " AND fp.mtime >= " + a.add(*p.MtimeFrom)
+	}
+	if p.MtimeTo != nil {
+		s += " AND fp.mtime < " + a.add(*p.MtimeTo)
+	}
+	return s
+}
+
+// noContent is true when the filters ask for blobs without extracted content:
+// the content and semantic arms rank blocks and chunks of extracted content, so
+// they cannot match any (has_content=true is satisfied by every row they read).
+func (p SearchParams) noContent() bool { return p.HasContent != nil && !*p.HasContent }
+
+// armWindowMax bounds the blocks or chunks one arm reads to find K distinct blobs.
+const armWindowMax = 20000
+
+// distinctWindow reads the ranked blocks (or chunks) of an arm until they hold k
+// distinct blobs, so that one long document cannot crowd the others out of the
+// first 3·k rows. run(limit) returns the best limit rows. The window grows
+// geometrically up to armWindowMax; truncated says the cap was reached with
+// fewer than k blobs and more rows to read: the arm's list may be incomplete.
+func distinctWindow(k int, run func(limit int) ([]armRow, error)) (rows []armRow, truncated bool, err error) {
+	limit := k * 3
+	for {
+		if rows, err = run(limit); err != nil {
+			return nil, false, err
+		}
+		if len(rows) < limit {
+			return rows, false, nil // every matching row was read
+		}
+		distinct := map[int64]bool{}
+		for _, r := range rows {
+			distinct[r.blob] = true
+		}
+		if len(distinct) >= k {
+			return rows, false, nil
+		}
+		if limit >= armWindowMax {
+			return rows, true, nil
+		}
+		limit = min(limit*4, armWindowMax)
+	}
+}
+
+// exactFilenames returns the candidate blobs one of whose live, visible paths
+// is named exactly like the query (whole file name, case-insensitive).
+func exactFilenames(ctx context.Context, tx pgx.Tx, p SearchParams, ss searchScope, blobs []int64) (map[int64]bool, error) {
+	name := strings.TrimSpace(p.Q)
+	if name == "" || len(blobs) == 0 {
+		return nil, nil
+	}
+	a := sqlArgs{vals: []any{blobs, name}}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT fp.blob_id FROM file_paths fp
+		 WHERE fp.blob_id = ANY($1) AND fp.deleted_at IS NULL AND lower(fp.filename) = lower($2) AND `+
+		ss.cond(authz.Browse, &a, "fp.source_id", "fp.folder")+p.pathFilters(&a), a.vals...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 func (p SearchParams) filtered() bool {
@@ -144,14 +212,17 @@ func (d *DB) SearchFused(ctx context.Context, sc authz.Scope, p FusedParams) (*F
 	type ranked struct {
 		blobs []int64
 		hl    map[int64][]*Highlight
-		full  bool // returned K blobs: more may exist
+		full  bool // returned K blobs, or an incomplete window: more may exist
 	}
 	armResults := map[string]*ranked{}
 	for _, arm := range p.Arms {
 		r := &ranked{hl: map[int64][]*Highlight{}}
 		var rows []armRow
-		switch arm {
-		case ArmFilename:
+		truncated := false
+		switch {
+		case arm != ArmFilename && p.noContent():
+			// Contradictory with the filter: no block or chunk can belong to a blob without content.
+		case arm == ArmFilename:
 			var a sqlArgs
 			cte := buildCTE(p.SearchParams, ss, terms, false, &a)
 			rs, err := tx.Query(ctx, cte+fmt.Sprintf(` SELECT blob_id FROM best ORDER BY score DESC, blob_id LIMIT %d`, p.K), a.vals...)
@@ -170,12 +241,12 @@ func (d *DB) SearchFused(ctx context.Context, sc authz.Scope, p FusedParams) (*F
 			if err := rs.Err(); err != nil {
 				return nil, err
 			}
-		case ArmContent:
-			if rows, err = d.contentArm(ctx, tx, p, ss, terms); err != nil {
+		case arm == ArmContent:
+			if rows, truncated, err = d.contentArm(ctx, tx, p, ss, terms); err != nil {
 				return nil, err
 			}
-		case ArmSemantic:
-			if rows, err = d.semanticArm(ctx, tx, p, ss); err != nil {
+		case arm == ArmSemantic:
+			if rows, truncated, err = d.semanticArm(ctx, tx, p, ss); err != nil {
 				return nil, err
 			}
 		}
@@ -192,12 +263,20 @@ func (d *DB) SearchFused(ctx context.Context, sc authz.Scope, p FusedParams) (*F
 				r.hl[row.blob] = append(r.hl[row.blob], row.hl)
 			}
 		}
-		r.full = len(r.blobs) >= p.K
+		r.full = len(r.blobs) >= p.K || truncated
 		armResults[arm] = r
+	}
+	// An exact filename match is what the user typed: it goes before anything the
+	// fusion scores, whatever the other arms found.
+	var exact map[int64]bool
+	if fn := armResults[ArmFilename]; fn != nil {
+		if exact, err = exactFilenames(ctx, tx, p.SearchParams, ss, fn.blobs); err != nil {
+			return nil, err
+		}
 	}
 
 	// Reciprocal rank fusion: no calibration between BM25 scores and cosine
-	// distances, and an exact filename match keeps its first place.
+	// distances. Exact filename matches are placed first (below), then the fused order.
 	weight := map[string]float64{ArmFilename: p.Weights.Filename, ArmContent: p.Weights.Content, ArmSemantic: p.Weights.Semantic}
 	score := map[int64]float64{}
 	matched := map[int64][]string{}
@@ -224,6 +303,9 @@ func (d *DB) SearchFused(ctx context.Context, sc authz.Scope, p FusedParams) (*F
 	}
 	sort.SliceStable(order, func(i, j int) bool {
 		a, b := order[i], order[j]
+		if exact[a] != exact[b] {
+			return exact[a]
+		}
 		if math.Abs(score[a]-score[b]) > 1e-12 {
 			return score[a] > score[b]
 		}
@@ -285,44 +367,47 @@ func (d *DB) SearchFused(ctx context.Context, sc authz.Scope, p FusedParams) (*F
 
 // contentArm is BM25 over blob_content: blocks matching any term (the ranking
 // decides what a natural-language query keeps), best blocks first.
-func (d *DB) contentArm(ctx context.Context, tx pgx.Tx, p FusedParams, ss searchScope, terms []string) ([]armRow, error) {
+func (d *DB) contentArm(ctx context.Context, tx pgx.Tx, p FusedParams, ss searchScope, terms []string) ([]armRow, bool, error) {
 	if len(terms) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	var a sqlArgs
 	var match []string
 	for _, t := range terms {
 		match = append(match, "bc.content @@@ pdb.match("+a.add(t)+"::text)")
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`
+	query := fmt.Sprintf(`
 		SELECT bc.id, bc.blob_id, bc.processor_code, bc.block_kind, bc.block_index
 		  FROM blob_content bc JOIN blobs b ON b.id = bc.blob_id
 		 WHERE (%s) AND %s
-		 ORDER BY pdb.score(bc.id) DESC, bc.id LIMIT %d`, strings.Join(match, " OR "), p.eligibleCond(ss, authz.Content, &a), p.K*3), a.vals...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []armRow
-	for rows.Next() {
-		var h Highlight
-		var blob int64
-		if err := rows.Scan(&h.contentID, &blob, &h.Processor, &h.Kind, &h.Index); err != nil {
+		 ORDER BY pdb.score(bc.id) DESC, bc.id LIMIT `, strings.Join(match, " OR "), p.eligibleCond(ss, authz.Content, &a))
+	return distinctWindow(p.K, func(limit int) ([]armRow, error) {
+		rows, err := tx.Query(ctx, query+fmt.Sprint(limit), a.vals...)
+		if err != nil {
 			return nil, err
 		}
-		h.Arm = ArmContent
-		out = append(out, armRow{blob: blob, hl: &h})
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		var out []armRow
+		for rows.Next() {
+			var h Highlight
+			var blob int64
+			if err := rows.Scan(&h.contentID, &blob, &h.Processor, &h.Kind, &h.Index); err != nil {
+				return nil, err
+			}
+			h.Arm = ArmContent
+			out = append(out, armRow{blob: blob, hl: &h})
+		}
+		return out, rows.Err()
+	})
 }
 
 // semanticArm is nearest neighbours of the query vector over the chunks of the
 // active model. A filtered query would lose rows to the filter applied after
 // an HNSW scan: iterative scans keep scanning until K rows pass, and when the
 // filter leaves few candidates they are scanned exactly instead.
-func (d *DB) semanticArm(ctx context.Context, tx pgx.Tx, p FusedParams, ss searchScope) ([]armRow, error) {
+func (d *DB) semanticArm(ctx context.Context, tx pgx.Tx, p FusedParams, ss searchScope) ([]armRow, bool, error) {
 	if p.Model == nil || len(p.QueryVec) != p.Model.Dimension {
-		return nil, fmt.Errorf("semantic search needs a query vector of the model's %d dimensions", func() int {
+		return nil, false, fmt.Errorf("semantic search needs a query vector of the model's %d dimensions", func() int {
 			if p.Model == nil {
 				return 0
 			}
@@ -331,13 +416,13 @@ func (d *DB) semanticArm(ctx context.Context, tx pgx.Tx, p FusedParams, ss searc
 	}
 	cast := VectorCast(p.Model.Dimension)
 	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL hnsw.ef_search = %d", max(100, p.K*2))); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if _, err := tx.Exec(ctx, "SET LOCAL hnsw.iterative_scan = relaxed_order"); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if _, err := tx.Exec(ctx, "SET LOCAL hnsw.max_scan_tuples = 200000"); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var a sqlArgs
 	model := a.add(p.Model.ID)
@@ -346,36 +431,39 @@ func (d *DB) semanticArm(ctx context.Context, tx pgx.Tx, p FusedParams, ss searc
 		var n int
 		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM (SELECT 1 FROM blob_embeddings be JOIN blob_content bc ON bc.id = be.content_id JOIN blobs b ON b.id = bc.blob_id
 			WHERE %s LIMIT %d) c`, where, ExactScanBelow+1), a.vals...).Scan(&n); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if n <= ExactScanBelow {
 			if _, err := tx.Exec(ctx, "SET LOCAL enable_indexscan = off"); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
 	vec := a.add(VecText(p.QueryVec))
 	dist := fmt.Sprintf("be.embedding::%s OPERATOR(public.<=>) %s::%s", cast, vec, cast)
-	rows, err := tx.Query(ctx, fmt.Sprintf(`
+	query := fmt.Sprintf(`
 		SELECT bc.id, bc.blob_id, bc.processor_code, bc.block_kind, bc.block_index, be.char_start, be.char_end, %s AS dist
 		  FROM blob_embeddings be JOIN blob_content bc ON bc.id = be.content_id JOIN blobs b ON b.id = bc.blob_id
 		 WHERE %s
-		 ORDER BY %s LIMIT %d`, dist, where, dist, p.K*3), a.vals...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []armRow
-	for rows.Next() {
-		var h Highlight
-		var blob int64
-		if err := rows.Scan(&h.contentID, &blob, &h.Processor, &h.Kind, &h.Index, &h.Start, &h.End, &h.dist); err != nil {
+		 ORDER BY %s LIMIT `, dist, where, dist)
+	return distinctWindow(p.K, func(limit int) ([]armRow, error) {
+		rows, err := tx.Query(ctx, query+fmt.Sprint(limit), a.vals...)
+		if err != nil {
 			return nil, err
 		}
-		h.Arm = ArmSemantic
-		out = append(out, armRow{blob: blob, hl: &h})
-	}
-	return out, rows.Err()
+		defer rows.Close()
+		var out []armRow
+		for rows.Next() {
+			var h Highlight
+			var blob int64
+			if err := rows.Scan(&h.contentID, &blob, &h.Processor, &h.Kind, &h.Index, &h.Start, &h.End, &h.dist); err != nil {
+				return nil, err
+			}
+			h.Arm = ArmSemantic
+			out = append(out, armRow{blob: blob, hl: &h})
+		}
+		return out, rows.Err()
+	})
 }
 
 // fillSnippets sets what the highlights show, cutting it in SQL so whole blocks

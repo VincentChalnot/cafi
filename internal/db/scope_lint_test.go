@@ -200,7 +200,6 @@ var unscopedMethods = map[string]string{
 	"RevokeWebToken":               "accounts, identities, sessions and web tokens (who a caller is, not what they see)",
 	"RunMigrations":                "schema and connection",
 	"SaveSignature":                "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
-	"SessionRevalidated":           "accounts, identities, sessions and web tokens (who a caller is, not what they see)",
 	"SetCategoryStatus":            "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
 	"SetLLMState":                  "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"SetMember":                    "administration: sources, machine tokens, groups, grants (operator or administrator, no archive rows)",
