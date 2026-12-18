@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	ignore "github.com/sabhiram/go-gitignore"
 	"os"
@@ -34,7 +35,7 @@ func TestHashFile_MatchesSeparateSteps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		gotHash, gotMime, err := HashFile(path)
+		gotHash, gotMime, err := HashFile(context.Background(), path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -66,7 +67,7 @@ func TestProcessCandidatesStream_ParallelEqualsSequential(t *testing.T) {
 	collect := func(workers int) (map[string]Candidate, []Unreadable, *Progress) {
 		p := NewProgress(cands)
 		got := map[string]Candidate{}
-		failed := ProcessCandidatesStream(root, cands, workers, p, func(c Candidate) { got[c.Path+"/"+fmt.Sprint(c.Type)] = c })
+		failed := ProcessCandidatesStream(context.Background(), root, cands, workers, p, func(c Candidate) { got[c.Path+"/"+fmt.Sprint(c.Type)] = c })
 		return got, failed, p
 	}
 	seq, seqFailed, _ := collect(1)
@@ -159,7 +160,7 @@ func TestHashFile_MimeIndependentOfShortReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, _ := DetectMIME(path)
-	got, mime, err := HashFile(path)
+	got, mime, err := HashFile(context.Background(), path)
 	if err != nil || mime != want || mime != "application/pdf" {
 		t.Fatalf("mime %q (want %q), err %v", mime, want, err)
 	}

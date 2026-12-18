@@ -1585,3 +1585,64 @@ copy can be corrupt, and the sample must never classify content under the wrong
 blob), and a file that fails it, is missing or lies outside the root is
 *unavailable*, never a failure of a method. The root is a command-line matter, not
 configuration: where a mount lives is a fact of one machine and one session.
+
+### D127. `scan --only`: a scan can be scoped, and deletions are then decided inside the scope only
+
+- **Context.** On the instance, staged first scans were done by prefixing the ignore
+  file with `/*` and `!/Dir` rules. Re-running a narrower stage made the client send
+  DELETED for 84k files outside the stage: an ignored path is, by D9/D11's own
+  reasoning, a path that is "no longer there", and the server soft-deleted them
+  (repaired by hand). There was no way to say "look only here".
+- **Choices.**
+  - `cafi-client scan --source CODE --only PREFIX[,PREFIX…]` (repeatable): prefixes
+    relative to the source root, `/`-separated, whole path elements (`Photos` does not
+    cover `Photos2`), no `.`/`..`/empty element. Nested and duplicate prefixes are merged.
+    `--only` needs one source: `--source`, or a single configured source; `--source`
+    alone scans one source.
+  - The walk lists only those sub-trees (the rest is not even stat'ed), and the state
+    rows compared with it are only those in scope (`scanner.ScopeState`). Rows outside are
+    not read into the comparison, so no deletion, no event and no state change for them:
+    by construction, not by filtering afterwards.
+  - **Exclusions keep their meaning.** Inside the scope the ignore file applies as ever:
+    a path it now excludes is treated as removed, a prefix that is ignored (or below an
+    ignored directory) walks to nothing. Documented in the README and the command help.
+  - The guards hold, per prefix. A missing root or an unlistable one still fails the scan
+    (D9); unreadable directories inside the scope shield what is indexed below them (D11),
+    including when the prefix itself is unreadable; and the empty-source guard becomes an
+    **empty-prefix guard**: a prefix that walks to no file while files are indexed under it
+    (not mounted, not there, ignored as a whole) is refused, the source left untouched, exit
+    non-zero, unless `--allow-empty`. A prefix with nothing indexed under it, or that does not
+    exist yet, is merely empty. A prefix that goes through a file or a symlink is an error
+    (a full walk never follows symlinks, so the scope must not either).
+  - `--reset-state` clears the state of the scope only (the whole source for `--source`,
+    everything without it, as before).
+- **Why a flag and not a better ignore file.** The ignore file says what is *not part of the
+  source*; a stage says what is *not looked at this time*. Mixing them is what turned "not
+  looked at" into "deleted".
+
+### D128. Interrupting a scan: stop, save, carry on
+
+- **Context.** The client handled no signal outside `--schedule`: `Ctrl-C` killed it with the
+  state batch (up to 500 ms or 1000 writes) still in memory, and under `--schedule` the signal
+  was swallowed until the running scan ended.
+- **Choices.**
+  - One context for the command, cancelled by the first SIGINT or SIGTERM (a second one
+    quits at once, state or not). The walk and the hashing (between 1 MiB chunks) stop; files
+    that were abandoned mid-read are neither emitted nor reported unreadable.
+  - The stream is closed without EndOfQueue (the server ends the session on the closed
+    stream, and its folders are recomputed as for any session), the ACKs still in flight are
+    awaited for up to 5 s so the state rows are marked sent, then the `StateWriter` is flushed.
+    The summary is printed, and the command exits with **130** (SIGINT) or **143** (SIGTERM).
+    Under `--schedule` the same applies to a scan in progress and ends the loop without a
+    retry; a signal while it waits for the next slot is a normal stop (exit 0).
+  - **A deletion's state row is removed only if its DELETED event was sent.** Interrupted or
+    failed sends keep the row, so the next scan finds the deletion again (before, a failed
+    send dropped the row and the server never heard of it). The "Deleted" count is what was
+    sent.
+  - Found on the way: `runScan` shadowed its context with the gRPC stream's, which would
+    have defeated the cancellation; the stream keeps its own context so that it can still
+    deliver the last ACKs.
+- **Verified.** A test cancels a 3000-file scan halfway while the server stops reading (so the
+  client cannot have finished): the scan returns the interruption, no deletion was sent,
+  every event sent has its state row, marked sent if acknowledged, the deleted files keep
+  their rows, and the next scan sends exactly the rest.

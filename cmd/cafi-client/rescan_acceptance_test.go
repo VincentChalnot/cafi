@@ -60,7 +60,7 @@ func TestRescanRequeuesOnlyTheChangedFolderAndItsAncestors(t *testing.T) {
 	}
 	t.Setenv("CAFI_IGNORE_FILE", ignore)
 	runCLI(t, sourceAddCmd(), "home", root)
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 	waitFresh(t, api)
@@ -76,7 +76,7 @@ func TestRescanRequeuesOnlyTheChangedFolderAndItsAncestors(t *testing.T) {
 	asked := len(fake.ChatRequests())
 
 	// An untouched rescan changes nothing.
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 	waitFresh(t, api)
@@ -95,7 +95,7 @@ func TestRescanRequeuesOnlyTheChangedFolderAndItsAncestors(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := rescans(t, database)
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(30 * time.Second)
@@ -123,7 +123,7 @@ func TestRescanRequeuesOnlyTheChangedFolderAndItsAncestors(t *testing.T) {
 		t.Fatal(err)
 	}
 	before = rescans(t, database)
-	if err := runScan(4, false, false, false, false); err != nil {
+	if err := runScan(context.Background(), scanOptions{Parallelism: 4}); err != nil {
 		t.Fatal(err)
 	}
 	for rescans(t, database) == before {

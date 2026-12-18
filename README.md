@@ -144,6 +144,14 @@ existed (`cafi-server folders rebuild`).
 `scan` walks every configured source, hashes new/modified files, and streams the
 deltas to the server. Re-runs only send what changed.
 
+To scan part of a source (a new directory first, a staged first scan), name it:
+`cafi-client scan --source nas --only Documents,Photos/2023`. Only those sub-trees
+(relative to the source root) are walked and only deletions inside them are
+considered; the state of everything else is untouched and nothing is sent for it.
+Don't emulate it with the ignore file: an excluded path is read as removed.
+`Ctrl-C` or `SIGTERM` stops a scan cleanly (state saved, exit status 130/143) and the
+next one carries on.
+
 ## Token format
 
 Machine tokens use a parseable wire format:
@@ -292,6 +300,12 @@ connect <server> [--token T] [--tls]   Configure the server connection
 source  add|remove|list|               Manage local sources and the stored token
         refresh-token|update-path
 scan [--parallelism N] [--dry-run]     Scan all sources and sync to the server
+     [--source CODE]                   (one source only)
+     [--only PREFIX[,PREFIX...]]       (only these sub-trees of the source, relative to its
+                                        root: deletions are considered inside them only;
+                                        a path newly ignored inside is still removed;
+                                        a prefix that is empty while files are indexed
+                                        under it is refused without --allow-empty)
                                        (N concurrent file readers, default 4: raise it on a
                                         network filesystem; progress is logged every 30 s)
      [--allow-empty]                   (a source that is missing, or empty while files are

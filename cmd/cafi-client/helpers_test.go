@@ -24,6 +24,10 @@ type recorder struct {
 	cafiv1.UnimplementedIndexerServer
 	mu     sync.Mutex
 	events []*cafiv1.FileEvent
+	// onEvent, when set, is called with the number of events received since
+	// the start, after each one is recorded and before it is acknowledged.
+	onEvent func(n int)
+	total   int
 }
 
 func (r *recorder) Sync(stream cafiv1.Indexer_SyncServer) error {
@@ -40,7 +44,12 @@ func (r *recorder) Sync(stream cafiv1.Indexer_SyncServer) error {
 			fe := m.FileEvent
 			r.mu.Lock()
 			r.events = append(r.events, fe)
+			r.total++
+			n, hook := r.total, r.onEvent
 			r.mu.Unlock()
+			if hook != nil {
+				hook(n)
+			}
 			if err := stream.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_EventAck{
 				EventAck: &cafiv1.EventAck{Blake3: fe.GetBlake3(), Path: fe.GetPath(), SourceCode: fe.GetSourceCode()},
 			}}); err != nil {
@@ -111,7 +120,9 @@ func runCLI(t testing.TB, cmd *cobra.Command, args ...string) {
 
 // scan runs a plain scan (sequential sends: gRPC streams are not safe for
 // concurrent Send).
-func scan(allowEmpty bool) error { return runScan(1, false, false, false, allowEmpty) }
+func scan(allowEmpty bool) error {
+	return runScan(context.Background(), scanOptions{Parallelism: 1, AllowEmpty: allowEmpty})
+}
 
 // copyTree copies a directory tree, preserving file modification times at
 // the precision the scanner uses.

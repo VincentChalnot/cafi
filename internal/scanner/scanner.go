@@ -1,13 +1,18 @@
 package scanner
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
+	"syscall"
 
 	ignore "github.com/sabhiram/go-gitignore"
 	"github.com/zeebo/blake3"
@@ -68,6 +73,17 @@ type WalkResult struct {
 // stat'ed, does not fail the walk: it is reported in WalkResult.Unreadable
 // with its error code, so the caller can shield what is indexed below it.
 func WalkDirectory(sourceName, root string, gitIgnore *ignore.GitIgnore, verbose bool) (*WalkResult, error) {
+	return Walk(context.Background(), sourceName, root, gitIgnore, verbose, nil)
+}
+
+// Walk is WalkDirectory with a scope and a context. With only (prefixes as
+// returned by NormalizePrefixes) the walk lists nothing but those sub-trees:
+// the rest of the source is not even stat'ed. The ignore rules keep their
+// meaning: a prefix that is ignored, or below an ignored directory, yields no
+// file. A prefix that does not exist yields no file either (the caller decides
+// whether that is a deletion, see the empty-scope guard), and one that is not
+// a directory is an error. Cancelling ctx stops the walk with ctx's error.
+func Walk(ctx context.Context, sourceName, root string, gitIgnore *ignore.GitIgnore, verbose bool, only []string) (*WalkResult, error) {
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, fmt.Errorf("source root %s: %w", root, err)
@@ -90,18 +106,33 @@ func WalkDirectory(sourceName, root string, gitIgnore *ignore.GitIgnore, verbose
 	}
 
 	w := &walker{
-		root: root, sourceName: sourceName, gitIgnore: gitIgnore, verbose: verbose,
+		ctx: ctx, root: root, sourceName: sourceName, gitIgnore: gitIgnore, verbose: verbose,
 		files: make(map[string]FileStat),
 	}
 	w.cond = sync.NewCond(&w.mu)
-	w.stack = []string{""}
-	w.pending = 1
+	if len(only) == 0 {
+		w.stack = []string{""}
+	} else {
+		for _, p := range only {
+			start, err := w.scopeStart(p)
+			if err != nil {
+				return nil, err
+			}
+			if start {
+				w.stack = append(w.stack, p)
+			}
+		}
+	}
+	w.pending = len(w.stack)
 	var wg sync.WaitGroup
 	for i := 0; i < walkWorkers; i++ {
 		wg.Add(1)
 		go func() { defer wg.Done(); w.work() }()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	sort.Slice(w.unreadable, func(i, j int) bool { return w.unreadable[i].Path < w.unreadable[j].Path })
 	return &WalkResult{Files: w.files, Unreadable: w.unreadable}, nil
 }
@@ -115,6 +146,7 @@ const walkWorkers = 16
 // kept on a stack and handed to the workers; pending counts the directories
 // queued or being listed, so the walk is over when it reaches zero.
 type walker struct {
+	ctx        context.Context
 	root       string
 	sourceName string
 	gitIgnore  *ignore.GitIgnore
@@ -126,6 +158,33 @@ type walker struct {
 	pending    int
 	files      map[string]FileStat
 	unreadable []Unreadable
+}
+
+// scopeStart says whether the walk of a scope prefix starts: not when the
+// prefix, or a directory above it, is ignored, nor when it does not exist
+// (both mean "no file there"). Something that cannot be examined is recorded as
+// unreadable, so what is indexed below it is left alone. A prefix that goes
+// through a file or a symlink is an error: a full walk never follows
+// symlinks, so the scope must not either.
+func (w *walker) scopeStart(prefix string) (bool, error) {
+	parts := strings.Split(prefix, "/")
+	for i := range parts {
+		sub := strings.Join(parts[:i+1], "/")
+		if w.gitIgnore != nil && w.gitIgnore.MatchesPath(sub) {
+			return false, nil
+		}
+		info, err := os.Lstat(filepath.Join(w.root, filepath.FromSlash(sub)))
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+			return false, nil
+		case err != nil:
+			w.unreadable = append(w.unreadable, Unreadable{Path: prefix, Code: ErrCode(err), IsDir: true})
+			return false, nil
+		case !info.IsDir():
+			return false, fmt.Errorf("scope %q: %q is not a directory (symlinks are not followed)", prefix, sub)
+		}
+	}
+	return true, nil
 }
 
 func (w *walker) work() {
@@ -160,6 +219,9 @@ func (w *walker) work() {
 // or stat'ed is reported in unreadable (the same cases as the former
 // filepath.Walk based implementation).
 func (w *walker) visit(relDir string) {
+	if w.ctx.Err() != nil {
+		return
+	}
 	entries, err := os.ReadDir(filepath.Join(w.root, filepath.FromSlash(relDir)))
 	var subdirs []string
 	var files []FileStat
@@ -305,6 +367,6 @@ func DetectMIME(path string) (string, error) {
 func ProcessCandidates(root string, candidates []Candidate) (ok []Candidate, failed []Unreadable) {
 	ok = candidates[:0:0]
 	// One worker: results come back in input order.
-	failed = ProcessCandidatesStream(root, candidates, 1, nil, func(c Candidate) { ok = append(ok, c) })
+	failed = ProcessCandidatesStream(context.Background(), root, candidates, 1, nil, func(c Candidate) { ok = append(ok, c) })
 	return ok, failed
 }
