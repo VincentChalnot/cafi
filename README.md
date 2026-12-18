@@ -211,6 +211,8 @@ connect <server> [--token T] [--tls]   Configure the server connection
 source  add|remove|list|               Manage local sources and the stored token
         refresh-token|update-path
 scan [--parallelism N] [--dry-run]     Scan all sources and sync to the server
+                                       (N concurrent file readers, default 4: raise it on a
+                                        network filesystem; progress is logged every 30 s)
      [--allow-empty]                   (a source that is missing, or empty while files are
                                         indexed, is refused so a missing mount is never read
                                         as "everything deleted")

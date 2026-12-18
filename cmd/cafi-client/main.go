@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -455,7 +456,7 @@ func scanCmd() *cobra.Command {
 			return runScan(parallelism, dryRun, resetState, verbose, allowEmpty)
 		},
 	}
-	cmd.Flags().IntVar(&parallelism, "parallelism", 4, "Number of concurrent event sends")
+	cmd.Flags().IntVar(&parallelism, "parallelism", 4, "Number of concurrent file readers (hashing); raise it on a network filesystem")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Scan only, do not connect to server or modify state")
 	cmd.Flags().BoolVar(&resetState, "reset-state", false, "Clear scan_state before scanning")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Display every path scanned")
@@ -651,46 +652,42 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 			totalFiles += plan.files
 			totalCandidates += len(plan.candidates)
 			totalDeleted += len(plan.deleted)
-			unreadable.add(plan)
-			candidates, deleted := plan.candidates, plan.deleted
+			deleted := plan.deleted
 
-			// Persist computed hashes (batched: one transaction per many files)
-			for _, c := range candidates {
+			// Hash with `parallelism` concurrent readers; each file is persisted in the
+			// scan state (batched) and its event sent as soon as it is hashed, so an
+			// interrupted scan loses at most the files still in flight and a long
+			// scan makes visible progress on the server.
+			hashCandidates(src, plan, parallelism, verbose, func(c scanner.Candidate) {
 				if c.Type != scanner.CandidatePendingRetry {
 					writer.Upsert(src.Code, c.Path, c.Blake3, c.Mtime, c.Size)
 				}
-			}
-
-			// Send events
-			for _, c := range candidates {
-				sem <- struct{}{}
-				wg.Add(1)
-				go func() {
-					defer func() { <-sem; wg.Done() }()
-					clientMsg := &cafiv1.ClientMessage{
-						Message: &cafiv1.ClientMessage_FileEvent{
-							FileEvent: &cafiv1.FileEvent{
-								Blake3:     c.Blake3,
-								Path:       c.Path,
-								Mtime:      c.Mtime,
-								Size:       c.Size,
-								MimeType:   c.MimeType,
-								EventType:  cafiv1.EventType_EVENT_TYPE_UPSERT,
-								SourceCode: src.Code,
-							},
+				clientMsg := &cafiv1.ClientMessage{
+					Message: &cafiv1.ClientMessage_FileEvent{
+						FileEvent: &cafiv1.FileEvent{
+							Blake3:     c.Blake3,
+							Path:       c.Path,
+							Mtime:      c.Mtime,
+							Size:       c.Size,
+							MimeType:   c.MimeType,
+							EventType:  cafiv1.EventType_EVENT_TYPE_UPSERT,
+							SourceCode: src.Code,
 						},
+					},
+				}
+				if sendErr := send(clientMsg); sendErr != nil {
+					sendErrs.Add(1)
+					log.Printf("Error sending event: %v", sendErr)
+					if verbose {
+						log.Printf("  (event was for %s)", c.Path)
 					}
-					if sendErr := send(clientMsg); sendErr != nil {
-						sendErrs.Add(1)
-						log.Printf("Error sending event: %v", sendErr)
-						if verbose {
-							log.Printf("  (event was for %s)", c.Path)
-						}
-					} else if verbose {
-						log.Printf("Sent: %v", clientMsg)
-					}
-				}()
-			}
+				} else if verbose {
+					log.Printf("Sent: %v", clientMsg)
+				}
+			})
+			// ACKs are expected for the files that could be read only.
+			totalCandidates -= len(plan.unreadableFiles)
+			unreadable.add(plan)
 
 			for _, p := range deleted {
 				sem <- struct{}{}
@@ -784,10 +781,13 @@ func runScan(parallelism int, dryRun, resetState, verbose, allowEmpty bool) erro
 			} else if err != nil {
 				return err
 			}
+			var hashed []scanner.Candidate
+			hashCandidates(src, plan, parallelism, verbose, func(c scanner.Candidate) { hashed = append(hashed, c) })
+			sort.Slice(hashed, func(i, j int) bool { return hashed[i].Path < hashed[j].Path })
 			unreadable.add(plan)
 
 			fmt.Println("--- DRY RUN ---")
-			for _, c := range plan.candidates {
+			for _, c := range hashed {
 				fmt.Printf("  UPSERT %s:/%s (blake3=%s, mime=%s, size=%d)\n",
 					src.Code, c.Path, c.Blake3, c.MimeType, c.Size)
 			}
@@ -847,24 +847,59 @@ func planSource(src sourceEntry, gitIgnore *ignore.GitIgnore, stateDB *scanner.S
 	if err := guardEmptyScan(src.Code, len(walk.Files), len(deleted), allowEmpty); err != nil {
 		return nil, &skipError{err.Error()}
 	}
-	candidates, failedFiles := scanner.ProcessCandidates(src.Path, candidates)
-
 	if verbose {
 		for _, u := range walk.Unreadable {
 			log.Printf("unreadable %s:/%s: %s", src.Code, u.Path, u.Code)
 		}
-		for _, u := range failedFiles {
+	}
+	return &sourcePlan{
+		files:          len(walk.Files),
+		candidates:     candidates,
+		deleted:        deleted,
+		unreadableDirs: walk.Unreadable,
+		shielded:       shielded,
+	}, nil
+}
+
+// progressInterval is how often a long hashing phase logs its aggregate
+// progress line.
+const progressInterval = 30 * time.Second
+
+// hashCandidates hashes the candidates of a plan with `workers` concurrent
+// readers and hands each processed candidate to emit as soon as it is ready
+// (see scanner.ProcessCandidatesStream). The files that could not be read are
+// recorded in the plan, and logged as counts (paths only with -v). While it
+// runs, an aggregate progress line is printed every progressInterval.
+func hashCandidates(src sourceEntry, plan *sourcePlan, workers int, verbose bool, emit func(scanner.Candidate)) {
+	if len(plan.candidates) == 0 {
+		return
+	}
+	progress := scanner.NewProgress(plan.candidates)
+	fmt.Printf("  Hashing %d files (%.1f GB) with %d workers\n", progress.Total, float64(progress.TotalBytes)/1e9, workers)
+	done := make(chan struct{})
+	reported := make(chan struct{})
+	go func() {
+		defer close(reported)
+		t := time.NewTicker(progressInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				fmt.Println("  " + progress.Line())
+			case <-done:
+				return
+			}
+		}
+	}()
+	plan.unreadableFiles = scanner.ProcessCandidatesStream(src.Path, plan.candidates, workers, progress, emit)
+	close(done)
+	<-reported
+	fmt.Println("  " + progress.Line())
+	if verbose {
+		for _, u := range plan.unreadableFiles {
 			log.Printf("unreadable file %s:/%s: %s", src.Code, u.Path, u.Code)
 		}
 	}
-	return &sourcePlan{
-		files:           len(walk.Files),
-		candidates:      candidates,
-		deleted:         deleted,
-		unreadableDirs:  walk.Unreadable,
-		unreadableFiles: failedFiles,
-		shielded:        shielded,
-	}, nil
 }
 
 // unreadableTotals aggregates what could not be read across sources.

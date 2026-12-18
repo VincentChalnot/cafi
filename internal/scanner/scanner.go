@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"sync"
 
 	ignore "github.com/sabhiram/go-gitignore"
 	"github.com/zeebo/blake3"
@@ -76,61 +78,136 @@ func WalkDirectory(sourceName, root string, gitIgnore *ignore.GitIgnore, verbose
 	} else if !info.IsDir() {
 		return nil, fmt.Errorf("source root %s is not a directory", root)
 	}
-	files := make(map[string]FileStat)
+	// The root itself must be listable: an unlistable root fails the scan.
+	if f, err := os.Open(root); err != nil {
+		return nil, fmt.Errorf("source root %s: %w", root, err)
+	} else {
+		_, err := f.ReadDir(1)
+		f.Close()
+		if err != nil && err != io.EOF {
+			return nil, fmt.Errorf("source root %s: %w", root, err)
+		}
+	}
+
+	w := &walker{
+		root: root, sourceName: sourceName, gitIgnore: gitIgnore, verbose: verbose,
+		files: make(map[string]FileStat),
+	}
+	w.cond = sync.NewCond(&w.mu)
+	w.stack = []string{""}
+	w.pending = 1
+	var wg sync.WaitGroup
+	for i := 0; i < walkWorkers; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); w.work() }()
+	}
+	wg.Wait()
+	sort.Slice(w.unreadable, func(i, j int) bool { return w.unreadable[i].Path < w.unreadable[j].Path })
+	return &WalkResult{Files: w.files, Unreadable: w.unreadable}, nil
+}
+
+// walkWorkers is the number of directories listed concurrently. Listing and
+// stat'ing are latency-bound on a network filesystem, where a sequential walk
+// (filepath.Walk) manages a few hundred entries per second.
+const walkWorkers = 16
+
+// walker is the shared state of a parallel directory walk. Directories are
+// kept on a stack and handed to the workers; pending counts the directories
+// queued or being listed, so the walk is over when it reaches zero.
+type walker struct {
+	root       string
+	sourceName string
+	gitIgnore  *ignore.GitIgnore
+	verbose    bool
+
+	mu         sync.Mutex
+	cond       *sync.Cond
+	stack      []string // relative directory paths ("" is the root)
+	pending    int
+	files      map[string]FileStat
+	unreadable []Unreadable
+}
+
+func (w *walker) work() {
+	for {
+		w.mu.Lock()
+		for len(w.stack) == 0 && w.pending > 0 {
+			w.cond.Wait()
+		}
+		if len(w.stack) == 0 { // pending == 0: nothing left anywhere
+			w.mu.Unlock()
+			w.cond.Broadcast()
+			return
+		}
+		dir := w.stack[len(w.stack)-1]
+		w.stack = w.stack[:len(w.stack)-1]
+		w.mu.Unlock()
+
+		w.visit(dir)
+
+		w.mu.Lock()
+		w.pending--
+		done := w.pending == 0
+		w.mu.Unlock()
+		if done {
+			w.cond.Broadcast()
+		}
+	}
+}
+
+// visit lists one directory: files are recorded, sub-directories queued.
+// Ignored entries are skipped without being stat'ed; whatever cannot be listed
+// or stat'ed is reported in unreadable (the same cases as the former
+// filepath.Walk based implementation).
+func (w *walker) visit(relDir string) {
+	entries, err := os.ReadDir(filepath.Join(w.root, filepath.FromSlash(relDir)))
+	var subdirs []string
+	var files []FileStat
 	var unreadable []Unreadable
-	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		relPath, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			return nil
+	if err != nil {
+		// An ignored directory is never queued, so this one is not ignored. As
+		// with filepath.Walk, a directory that fails to list is not descended
+		// into, even for the entries that were read before the error.
+		unreadable = append(unreadable, Unreadable{Path: relDir, Code: ErrCode(err), IsDir: true})
+		entries = nil
+	}
+	for _, e := range entries {
+		rel := e.Name()
+		if relDir != "" {
+			rel = relDir + "/" + rel
 		}
-		// Normalise to forward slashes so paths are stable across operating
-		// systems and round-trip with the server's SplitPath (foundations §3).
-		relPath = filepath.ToSlash(relPath)
-
+		if w.gitIgnore != nil && w.gitIgnore.MatchesPath(rel) {
+			continue
+		}
+		if e.IsDir() {
+			subdirs = append(subdirs, rel)
+			continue
+		}
+		info, err := e.Info()
 		if err != nil {
-			if relPath == "." {
-				return fmt.Errorf("source root %s: %w", root, err)
-			}
-			// An ignored entry is none of our business, readable or not.
-			if gitIgnore != nil && gitIgnore.MatchesPath(relPath) {
-				return nil
-			}
-			unreadable = append(unreadable, Unreadable{Path: relPath, Code: ErrCode(err), IsDir: info != nil && info.IsDir()})
-			return nil
+			unreadable = append(unreadable, Unreadable{Path: rel, Code: ErrCode(err)})
+			continue
 		}
-
-		// Apply ignore rules
-		if gitIgnore != nil && relPath != "." {
-			if gitIgnore.MatchesPath(relPath) {
-				if info.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-		}
-
-		if verbose && relPath != "." && !info.IsDir() {
-			fmt.Printf("%s:/%s\n", sourceName, relPath)
-		}
-
-		if info.IsDir() {
-			return nil
+		if w.verbose {
+			fmt.Printf("%s:/%s\n", w.sourceName, rel)
 		}
 		if !info.Mode().IsRegular() {
-			return nil
+			continue
 		}
-
-		files[relPath] = FileStat{
-			Path:  relPath,
-			Mtime: info.ModTime().Unix(),
-			Size:  info.Size(),
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		files = append(files, FileStat{Path: rel, Mtime: info.ModTime().Unix(), Size: info.Size()})
 	}
-	return &WalkResult{Files: files, Unreadable: unreadable}, nil
+
+	w.mu.Lock()
+	for _, f := range files {
+		w.files[f.Path] = f
+	}
+	w.unreadable = append(w.unreadable, unreadable...)
+	w.stack = append(w.stack, subdirs...)
+	w.pending += len(subdirs)
+	w.mu.Unlock()
+	if len(subdirs) > 0 {
+		w.cond.Broadcast()
+	}
 }
 
 // DetectChanges performs Step 2: compare current files against scan_state.
@@ -227,25 +304,7 @@ func DetectMIME(path string) (string, error) {
 // that the next scan tries again and nothing is reported deleted.
 func ProcessCandidates(root string, candidates []Candidate) (ok []Candidate, failed []Unreadable) {
 	ok = candidates[:0:0]
-	for _, c := range candidates {
-		absPath := filepath.Join(root, c.Path)
-		// Step 3: BLAKE3 computation (skip for pending retries)
-		if c.Type != CandidatePendingRetry {
-			hash, err := ComputeBLAKE3(absPath)
-			if err != nil {
-				failed = append(failed, Unreadable{Path: c.Path, Code: ErrCode(err)})
-				continue
-			}
-			c.Blake3 = hash
-		}
-		// Step 4: MIME detection
-		mime, err := DetectMIME(absPath)
-		if err != nil {
-			failed = append(failed, Unreadable{Path: c.Path, Code: ErrCode(err)})
-			continue
-		}
-		c.MimeType = mime
-		ok = append(ok, c)
-	}
+	// One worker: results come back in input order.
+	failed = ProcessCandidatesStream(root, candidates, 1, nil, func(c Candidate) { ok = append(ok, c) })
 	return ok, failed
 }
