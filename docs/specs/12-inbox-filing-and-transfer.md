@@ -1,527 +1,417 @@
 # Inbox filing and transfer — from a laptop folder to a reviewed place on the NAS
 
 Status: specification, **nothing here is implemented, and nothing here changes the NAS or any file today**.
-Milestones are numbered `F1`…`F4`: `F1`–`F2` are **v1** (they read, propose and let a person review; they never write
-a byte under a source), `F3`–`F4` are **v2** (an opt-in executor in `cafi-client`, behind the explicit approval of spec 09 §8).
-Decisions D253–D255 in [`docs/decisions.md`](../decisions.md). Spec 09 ([tidy plan](09-tidy-plan.md)) defines plans,
-operations, revisions, approval and the executor; spec 10 ([triage](10-triage-workflows.md)) the review surface; spec 11
-([identity](11-identity-and-multi-user.md), superseded in part by [spaces](../spaces.md)) who a person is. This spec adds one
-workflow on top of them, and the one operation they lack: moving a *new* file from where it landed to where it belongs, across
-two sources of one owner.
+Milestones `F1`…`F4`: `F1`–`F2` are **v1** (they read, propose and let a person review; no byte is written under a source),
+`F3`–`F4` are **v2** (an opt-in executor in `cafi-client`, behind the approval of spec 09 §8). Decisions D260–D262 in
+[`docs/decisions.md`](../decisions.md). Spec 09 ([tidy plan](09-tidy-plan.md)) defines plans, operations, revisions, approval and
+the executor; spec 10 ([triage](10-triage-workflows.md)) the review surface; [identity](../identity.md) and
+[spaces](../spaces.md) who a person is and what sharing is. This spec adds one workflow and the one operation they lack: moving a
+*new* file from where it landed to where it belongs, across two sources **of one owner** that are served by two different clients.
 
 ## 0. The workflow in one page
 
-A person works on a laptop. New files land in one folder of the laptop's source, the **inbox** (downloads, scans, exports).
-Cafi, which already scans, indexes and classifies the laptop like any source, **suggests where each one belongs on the NAS**;
-the person reviews the suggestions; much later, and only if they opted in, the client on the laptop copies the approved files
-to the NAS, verifies them and reports.
+New files land in one folder of the laptop's source, the **inbox**. Cafi already scans, indexes and classifies the laptop like any
+source; it **suggests where each file belongs on the NAS**; the owner reviews; much later, only if opted in, the file is copied.
 
 ```
- laptop (source A, owner O)                      server (no bytes of the files, ever)                 NAS (source B, owner O)
- ┌────────────────────┐   scan (metadata)        ┌────────────────────────────────────────┐
- │ Inbox/ new files   │ ───────────────────────► │ file_paths, blobs, index_queue         │
- │                    │ ◄─────────────────────── │ pull the bytes of a blob to index it   │
- │ cafi-client daemon │   gRPC pull (transient   │ (staging, deleted after processing)    │
- │                    │   staging, spec 04)      │ extraction, classification, duplicates │
- └────────┬───────────┘                          │ proposer → `transfer_file` operations  │
-          │                                      │ review (owner only) → approved revision│
-          │      signed revision (JSON) ◄─────── │ (a plan is data, spec 09 I2)           │
-          │                                      └────────────────────────────────────────┘
-          │  v2, opt-in: dry-run, confirm, then   copy → fsync → verify BLAKE3 → receipt → (optional) quarantine
-          └───────────────────────────────────────────────────────────────────────────────────────────────►  new file at the target
-                      the bytes go from the laptop to the NAS volume, never through the server
+ laptop client L                     server                                      NAS client N
+ (source A, owner O)                 (rows; transient bytes only, §3.6)          (source B, owner O)
+ scan: metadata ───────────────────► file_paths, blobs, index_queue
+ ◄────────────── pull request ─────  index: staging (transient) → derived data
+ proposer → `transfer_file` → review (owner) → approved, signed revision (data)
+                                     v2 only, per approved operation:
+ serves the exact file ◄── session ──┤  bounded relay between two OUTBOUND connections ├── session ──► writes, reads back,
+ (hash while reading)    ──── data ──┤  (a window in memory, nothing stored, §4.2)       ├── data ──────► verifies, signs receipt
+ quarantines its copy ◄── receipt ───┤  ◄──────────────── signed receipt ───────────────┤   (its own allowlist, its own disk)
 ```
 
-What stays true, and is tested (§9): the **server never writes** under a source and never keeps an original (it holds rows,
-a transient staging area for extraction, and a transient relay snapshot for a download); a transfer is run by the client that
-has the file, to a destination that client can reach, for a plan the **owner** approved; nothing is ever deleted (the only
-"removal" of a source file is a move to a same-volume quarantine, optional, after the destination is proven); nobody but the
-owner can see, approve or receive a transfer, space members included.
+Both clients only **dial out** to the server; neither the laptop, the NAS nor the server mounts anything of the others, and no NFS or SMB share
+is required anywhere. The NAS client runs where the NAS disk is local to it (on the NAS, or on a host with the volume attached) and is the only
+process that writes there. What stays true (tested, §9): the server writes no file under a source and keeps no original; a transfer runs only
+for a revision the **owner** approved; nothing is deleted (the only removal of a source file is a move to a same-volume quarantine, after the
+destination's signed receipt); nobody but the owner can see, approve or receive a transfer, space members included.
 
 ## 1. Scope and non-goals
 
-In scope: the inbox, discovery, suggestion, review, offline behaviour, isolation (v1); the contract of the executor, its
-approval, its target restrictions, its crash safety and its differential transfer (v2).
+In scope: the inbox, discovery, suggestion, review, offline behaviour and isolation (v1); the contract of the executors, their approval, the
+destination's allowed targets, crash safety, resumption and differential transfer (v2).
 
-Not in scope, and not planned here: mirroring or synchronizing folders (a transfer is one reviewed file, once); the server
-copying or storing originals; moving a file *between owners* (that is a space, [spaces.md](../spaces.md)); writing to a source
-Immich manages (spec 09 I4); a new transport (the bytes use the filesystem the client sees: a mounted NAS share, or a local
-disk); any change to the NAS, its shares, its snapshots or its users now.
+Not in scope: mirroring or synchronizing folders (a transfer is one reviewed file, once); any storage of originals on the server; a direct
+client-to-client channel; a transfer **between owners** — a space is *read-only sharing* ([spaces.md](../spaces.md)) and not a way to move or
+copy a file to someone, and no such move is specified here; writing to a subtree Immich manages (spec 09 I4); any change to the NAS, its shares,
+snapshots or users now.
 
 ## 2. Vocabulary
 
 | Term | Meaning |
 |---|---|
-| **inbox** | a folder (prefix) of a source, declared by its owner as a place where new files arrive. Data, not code: a row per owner, source and folder (proposed table `filing_inboxes`, migration number allocated when F1 is implemented). An inbox is never inside a project, a dependency directory or a protected subtree (spec 09 I4, I8). |
-| **target root** | a folder of another source of the *same owner* that the client's configuration names as writable for transfers (§6.1). |
-| **transfer** | `transfer_file`: copy one file, identified by BLAKE3 and size, from a source path to a target path, then optionally quarantine the source. |
-| **receipt** | the client's signed record that a transfer reached its destination durably and verified (§7.4). |
-| **holder** | the client attached for a source (spec 05 §4, [download-relay.md](../download-relay.md)). |
+| **inbox** | a folder (prefix) of a source, declared by its owner as where new files arrive: data, not code (proposed table `filing_inboxes`, migration number allocated at implementation). Never inside a project, a dependency directory or a protected subtree (spec 09 I4, I8). |
+| **source device**, **destination device** | the `cafi-client` attached for the file's source (L), and the one attached for the target's source (N). Each has its own machine token, bound to its own sources, and its own device key (§4.1). |
+| **transfer session** | one attempt, opened by the server, to move the bytes of one approved operation between exactly these two devices (§4.3). Resumable: an operation may have several sessions. |
+| **receipt** | the destination device's signed record that the file is durably at the target and verified (§7.4). |
+| **local mode** | optional: one client that sees both roots runs the transfer by itself (§4.4). |
 
 ## 3. v1: discovery, suggestion and review (F1, F2)
 
 ### 3.1 Discovery uses what exists
 
-A new file in an inbox is found by the ordinary machinery, with no new protocol:
+1. **Scan.** `cafi-client scan` (or the daemon's schedule, [download-relay.md](../download-relay.md)) sends the laptop's metadata: path, size, mtime,
+   BLAKE3, MIME. A scoped scan (`--only Inbox`, milestone C11) makes an inbox rescan cheap. The BLAKE3 is the identity of the file.
+2. **Queue.** The blob gets an `index_queue` row. A blob whose every live path is in an inbox gets a **higher priority** than the backlog (the queue's
+   `priority`, D250: lower first).
+3. **Pull.** The laptop is a `remote` source: the server asks its client for the bytes over the existing stream (`PullRequest`, spec 04 §2), verifies
+   size and BLAKE3, stages them **transiently**, runs the processors, stores only derived data and deletes the bytes (architecture invariant 5).
+4. **Classify.** The classification worker gives a kind and a theme from the owner's taxonomy (milestone C7).
 
-1. **Scan.** `cafi-client scan` (or the daemon's schedule, [download-relay.md](../download-relay.md)) walks the laptop source
-   and sends metadata: path, size, mtime, BLAKE3, MIME. Scoped scans (`cafi-client scan --only Inbox`, milestone C11) make an inbox rescan
-   cheap and decide deletions inside the scope only. The BLAKE3 is the identity of the file (architecture invariant 4).
-2. **Queue.** The blob gets an `index_queue` row. A blob whose every live path is in an inbox is enqueued with a **higher
-   priority** than the background backlog (the queue's `priority` column, D250: lower is first), so a file dropped now is
-   readable in minutes, not behind 200 000 older rows.
-3. **Pull.** The laptop is a `remote` source: the server asks the client for the bytes over the existing `Indexer` stream
-   (`PullRequest`, spec 04 §2), verifies size and BLAKE3, puts them in the **transient staging area**, runs the processors
-   (text, metadata, magika, previews), stores only derived data, and deletes the bytes (architecture invariant 5).
-4. **Classify.** The classification worker gives the file a kind and a theme from the owner's taxonomy (milestone C7).
-
-This is why the laptop must be **online** to be understood the first time: a file whose bytes were never pulled has a name
-and a hash but no content, and the proposal says so (§3.3).
+A file whose bytes were never pulled has a name and a hash but no content; the proposal says so (§3.4).
 
 ### 3.2 The proposal
 
-A new proposer rule, `inbox`, runs after classification and produces, per inbox file (or per group of siblings that arrived
-together), one operation:
+A proposer rule `inbox` runs after classification and yields one operation per inbox blob (siblings that arrived together are grouped in review):
 
 | field | content |
 |---|---|
-| `kind` | `transfer_file` (new operation kind of spec 09 §2; states, staleness, revisions and conflicts as for every operation) |
-| source | `{source, path, blake3, size, mtime}` of the inbox path (the **basis**, spec 09 I5) |
-| target | `{source, path}`: a folder of the NAS and the file name (the name is kept unless the layout renames it; spec 09 §3.1) |
-| `rationale` | the rule that chose the folder, in order of strength: (1) **a decided sibling**: files of the same kind and theme the owner already filed, or a folder the owner decided for this theme (a human decision, spec 09 I9); (2) **the layout**: the theme's target folder (spec 09 §3.2); (3) **a near neighbour**: the folder holding the files most similar by content (the embedding service, spec 06) or by duplicate cluster (spec 08); (4) **nothing**: no suggestion, the file waits in the inbox card for a manual destination |
-| `confidence` | the verdict's confidence and the agreement of the rules; below `min_confidence` the file is not proposed (spec 09 I9) and goes to triage (spec 10) |
-| `source_disposition` | `keep` (default) or `quarantine`, a proposal like any other, changed by the reviewer (§7.5) |
-| `on_exists` | the conflict policy for the target (§6.3), default `refuse` |
+| `kind` | `transfer_file` (a new operation kind of spec 09 §2; states, staleness, revisions and conflicts as for every operation) |
+| source | `{source, path, blake3, size, mtime}`: the **basis** (spec 09 I5) |
+| target | `{source, path}`: a folder of the NAS source and a file name (kept unless the layout renames it, spec 09 §3.1) |
+| `rationale` | the rule that chose the folder, strongest first: (1) a **decided sibling** (files of this kind and theme the owner already filed, a human decision, spec 09 I9); (2) the **layout** target of the theme (spec 09 §3.2); (3) a **near neighbour** by content (spec 06) or duplicate cluster (spec 08); (4) **nothing**: no suggestion, the card asks for a destination |
+| `confidence` | below `min_confidence` the file is not proposed and goes to triage (spec 09 I9) |
+| `source_disposition`, `on_exists` | `keep` and `refuse` by default; changed only by the reviewer (§6.3, §7.5) |
 
-A file that is already on the NAS (same BLAKE3 live in another path of the owner's sources) is **not** a transfer: it is a
-duplicate, proposed as `delete_copy` of the inbox copy under spec 08/09 §2.5, with the NAS copy as the kept one. Two files in
-the inbox with the same hash are one operation.
+A file whose BLAKE3 is already live elsewhere in the owner's sources is **not** a transfer: it is a duplicate, proposed as `delete_copy` of the inbox
+copy (spec 08, spec 09 §2.5). Two inbox files with one hash are one operation.
 
 ### 3.3 Review
 
-The review is the triage surface of spec 10 with an **Inbox** card: the file (preview, extracted text, metadata), the
-suggested folder with *why* (the rationale above, the three nearest siblings already there), the conflicts of spec 09 §5
-(`dst_exists`, `dst_case_collision`, `dst_in_project`, `protected`, `path_too_long`, `stale_volume`), and one more,
-`dst_shared_by_space` (warning): *this folder is, or is under, a selection of the space "X": a file filed here becomes
-visible to its members*. Keys: accept, edit the folder (the same folder picker as plan edits), reject (the file stays; it is
-not proposed again until it changes), skip. Accepting an operation is **not** approving execution (spec 09 I6); with no
-executor installed (F1–F2) an accepted operation is a reviewed list the person acts on themselves, which is still useful.
-
-Staleness (spec 09 §7) applies as for every operation, with the facts of a transfer: the source path's hash changed or the
-file vanished (the person already filed it by hand), the target folder was removed or became a project, the taxonomy or layout
-version changed. A stale operation cannot be exported.
+The review is the triage surface of spec 10 with an **Inbox** card: the file (preview, text, metadata), the suggested folder with *why* and its three
+nearest siblings there, the conflicts of spec 09 §5, and one more, `dst_shared_by_space` (warning): *this folder is, or is under, a selection of the
+space "X": the file becomes visible to its members*. Actions: accept, edit the folder, reject (not proposed again until the file changes), skip. Accepting
+is **not** approving execution (spec 09 I6); with no executor (F1–F2) an accepted operation is a reviewed list the person acts on by hand. Staleness
+(spec 09 §7) applies: the source hash changed or the file vanished, the target folder disappeared or became a project, the taxonomy or layout changed;
+a stale operation cannot be exported.
 
 ### 3.4 Offline and partial worlds
 
 | Situation | Behaviour |
 |---|---|
-| Laptop offline, never scanned the new file | nothing is known; no operation. The next scan finds it. |
-| Laptop offline after the scan, bytes not yet pulled | the row is `awaiting_source`; the proposal is made from the name, size, MIME and siblings only, flagged *content not read*, with lower confidence. The pull happens at the next session of the holder (`WakeAwaiting`). |
-| Laptop offline when the person reviews | allowed: review is data. The operations stay `accepted`; execution (v2) needs the laptop. |
-| Laptop offline at execution | the executor *is* the laptop client: there is no execution to do. The approved revision waits; nothing on the server retries or pushes. |
-| NAS (target) offline or not mounted when the client runs | the target check fails closed (§6.2): the operation is `blocked: target_unavailable`, nothing is created, a later run resumes. A source offline for more than N days is the `stale_volume` warning of spec 09. |
-| Server unreachable at execution | the client has the signed revision file: it can run, journal and keep receipts locally, and posts them when the server is back (§7.4). It never needs the server to be safe. |
-| Two laptops with the same inbox hash | two paths of one blob; one operation per blob and target (above); the executor transfers from the holder it runs on. |
+| Laptop offline before the scan | nothing is known; the next scan finds the file. |
+| Laptop offline after the scan, bytes not pulled | row `awaiting_source`; a proposal from name, size, MIME and siblings only, flagged *content not read*, lower confidence; the pull happens at the laptop's next session. |
+| Anyone offline during review | allowed: review is data. |
+| **Execution (v2)** | needs **three parties up at the same time**: the server, the laptop client (the bytes) and the NAS client (the destination). No party can finish the transfer without the others: there is no direct client-to-client path and the server writes nothing. When one is missing the operation is `waiting: <party>`, nothing is created at the target, and the work resumes where it stopped when the party returns (§7.3). |
+| Server unreachable during a session | both clients keep their journals; no success is reported; the NAS client may only finish the local steps that follow the last byte it already holds (§7.3). |
+| Two laptops with the same inbox hash | one operation per blob and target; the session uses the holder of the approved path. |
 
 ### 3.5 Isolation
 
-- An inbox, its files, their proposals and every operation belong to **one owner**; the proposer, the API and the executor
-  refuse an operation whose source and target sources are not both owned by the approving user (spec 09 §3.3, D241, D247–D248).
-  A blob is per owner (D240): a digest that exists in another person's inventory is invisible and authorizes nothing.
-- **Space members are read-only and outside this workflow.** They cannot see an inbox (it is not part of a space unless the
-  owner selected that folder, and the review then warns about it), cannot propose, review, approve or receive a transfer, and
-  cannot make a destination of theirs: a transfer never writes into a member's own organization, a received space is not a
-  target, and a space is not a source of a transfer.
-- A transfer changes what a space shows only in the one way a move already does: a dynamic folder selection includes the new
-  file. That is why `dst_shared_by_space` exists. A pinned file selection never follows a transfer (a different path is a
-  different version, [spaces.md](../spaces.md)).
-- A web token narrowed to some sources reaches no plan operation on the others (D245); an agent token is read-only.
+- An inbox, its proposals, its operations and its transfers belong to **one owner**; the server, the proposer and both executors refuse an operation
+  whose source and target sources are not both owned by the approving user (D240–D248). Blobs are per owner: a digest in another inventory is invisible
+  and authorizes nothing.
+- **Space members are read-only and outside this workflow**: they cannot see an inbox (unless the owner selected that folder, and the review then
+  warns), propose, review, approve, serve or receive a transfer; a received space is neither a source nor a target. A transfer changes what a space
+  shows only as a move does (a dynamic folder selection includes the new path; a pinned file never follows it, [spaces.md](../spaces.md)).
+- A web token narrowed to some sources reaches no operation on the others (D245); an agent token is read-only.
+- **Per device** (v2, §4.1): each client has its own token, bound to its own sources, and its own key. The laptop's credentials cannot make it the
+  destination of a NAS write, a NAS device cannot read the laptop's inbox, a device of another owner cannot join a session, and revoking one device
+  ends only its role.
 
-### 3.6 What the server does and does not do
+### 3.6 What the server holds
 
-The server writes **rows**: inbox declarations, operations, revisions, receipts (§7.4). It writes no file under a source, it
-stores no original and no copy of one (staging and relay snapshots are transient, private, size-capped and unlinked at
-creation or after use), it receives the bytes of an inbox file only to index them, and nothing in v2 changes that: the
-transfer bytes go from the file's volume to the target volume through the client.
+The server writes **rows**: inbox declarations, operations, revisions, sessions, receipts. It writes no file under a source and stores **no original**.
+Bytes of user files pass through it only transiently and in three bounded, private places, none of them a store: the **staging area** while a blob is
+indexed (spec 04 §7, deleted after processing); the **download relay snapshot**, unlinked at creation (spec 05 §4, [download-relay.md](../download-relay.md));
+and, in v2, the **transfer relay window** in memory (§4.2). Nothing persists once they end.
 
-## 4. v2: the executor in outline
+## 4. v2: topology, roles and the relay
 
-The executor is **spec 09 §8 with one new operation**, not a second system: `cafi-client tidy apply` runs a signed,
-approved revision; `transfer_file` joins `move_folder` and the others. Everything that spec 09 §8.1–8.6 says holds (journal
-first, dry-run by default, `--revision`, typed count, lock with scans, stop on first failure, undo from the journal, results
-posted to the server) unless this spec says otherwise. It is **opt-in in three ways**: the client binary is built with the
-executor (a build tag, off in the default image), the machine's configuration enables it and lists its allowed targets (§6.1),
-and each revision is approved by the owner and confirmed on the machine (spec 09 §8.2).
+The executor is **spec 09 §8 with one new operation**, not a second system: journal first, dry-run by default, `--revision`, typed count, results
+posted to the server, undo from the journal, no automatic retry. It is opt-in in three ways: the binary is built with it (a build tag, off in the default
+image), the machine's configuration enables a role and lists its allowed paths (§6.1), and each revision is approved by the owner (spec 09 §8.2).
 
-Two differences from a rename are the point of the rest of this spec: a transfer crosses volumes, so it **copies** and must
-be crash-safe and verifiable (§7), and the destination may already hold an earlier version of the file, in which case copying
-everything again may be wasteful (§8).
+### 4.1 Two devices, two roles, two identities
+
+- **Destination device (N)** owns the write. It holds the allowlist (§6.1), creates the `.part`, writes, fsyncs, reads back, verifies, publishes,
+  signs the receipt. The person starts a run on this device: `cafi-client tidy apply --execute --revision <sha>` after the dry run, with the typed
+  count of spec 09 §8.2 (so the human sees what will be written *where it is written*).
+- **Source device (L)** only reads the one approved file and, after a verified receipt, may quarantine its own copy. Its configuration lists the inbox
+  prefixes it may serve for transfers (`[[transfer.source]] source, allow = ["Inbox"], allow_quarantine = false`); anything else is refused, and
+  quarantine needs `allow_quarantine = true` **and** a revision that says `quarantine` (§7.5). It needs no typed confirmation: serving a file the
+  owner approved changes nothing on it.
+- **Tokens.** Each client has its own machine token, bound by `token_sources` to its own sources (identity.md): L cannot attach for the NAS source, N cannot
+  for the laptop's. A transfer session is opened **only by the server** for an approved operation and names exactly one source device and one destination
+  device; a frame on a session the server did not open, from a device not named in it, or after its revocation, is dropped.
+- **Device keys.** Each client has an Ed25519 key generated at `connect`; the server stores the public key with the device. The approved revision names the
+  **destination device's key id** (§5), and the revision is signed by the server (spec 09 §8.2): the laptop verifies a receipt against that key id, so a
+  receipt cannot come from any other device, including a compromised laptop or a replaying server.
+
+### 4.2 The relay
+
+The server connects the two outbound streams of a session. It is a **bounded, transient relay like spec 05's**, with one difference: the download relay is store-and-forward
+(it verifies before releasing), while a transfer streams, because **the verifier is the destination**, which hashes what it wrote and compares it with the approved BLAKE3 before
+publishing.
+
+- Credit-based flow control: N grants the source a window of `W` chunks (default 4 × 512 KiB); the source sends a chunk only against a credit; the server forwards and keeps
+  **at most the window in memory per session**, never on disk, never after the session ends.
+- Limits: `CAFI_TRANSFER_MAX_SESSIONS` (default 2 per server, 1 per device), a stall timeout (60 s) and a total timeout (hours, per `size`), per-session byte cap =
+  the approved size + manifest overhead; a session that exceeds any is ended and the operation waits.
+- The server authorizes at open (owner, both sources, both devices attached and named, revision current and not superseded or revoked, not stale) and re-checks at every
+  resume; it does not read the bytes beyond counting them.
+- Logs carry the operation id, the session id, counts and codes; no path of the file appears in a server error (as in the download relay).
+
+### 4.3 The session
+
+| step | from → to (through the relay) | content |
+|---|---|---|
+| open | server → L, N | session id, operation, revision sha256, the exact `source` and `target` of the approval |
+| hello | N → L | `resume = {offset, blake3 of the .part prefix}` (zero when new), the method wanted (§8) |
+| check | L → N | L re-stats the file (size, mtime equal the approved ones), computes the BLAKE3 of **its own** first `offset` bytes and answers `ok` or `mismatch` (then N restarts at 0) |
+| data | L → N | chunks `(offset, bytes)` against N's credits; L hashes what it reads |
+| end | L → N | `{bytes_read, blake3 of the bytes read, final stat}`: a changed file is reported here and fails the operation |
+| result | N → server → L | the receipt, or the failure (§7) |
+
+The transfer survives the loss of the relay at any point (§7.3): it is a sequence of idempotent, verifiable steps, not a long-lived connection.
+
+### 4.4 Optional local mode
+
+A client that has **both** roots on its own disks (a machine with the NAS volume attached) may run a transfer entirely by itself from the signed revision file, with no
+session and no relay, applying the destination rules of §6–§7 to a local copy; it posts its receipt when the server is reachable. It is an option for such a host,
+not the topology of this spec, and it adds no requirement to any other setup.
 
 ## 5. The approved revision of a transfer
 
-Spec 09 §6.3 and D223 make a revision hash the verification basis of every operation. A revision containing a
-`transfer_file` has **`scope.format = 3`** and each such operation carries, inside the hashed payload:
+A revision containing a `transfer_file` has **`scope.format = 3`**; each such operation carries, inside the hashed payload (spec 09 §6.3, D223):
 
 ```json
 { "kind": "transfer_file", "schema": "transfer/1",
-  "source": {"source": "laptop", "path": "Inbox/facture-edf.pdf", "blake3": "…", "size": 284719, "mtime": 1766000000},
-  "target": {"source": "nas",    "path": "Documents/Factures EDF/2026/facture-edf.pdf",
-             "parent_must_exist": true},
+  "source": {"source": "laptop", "path": "Inbox/facture-edf.pdf", "blake3": "…", "size": 284719, "mtime": 1766000000, "device": "ed25519:L…"},
+  "target": {"source": "nas", "path": "Documents/Factures EDF/2026/facture-edf.pdf", "device": "ed25519:N…"},
   "policy": {"on_exists": "refuse", "source_disposition": "keep", "methods": ["whole"]},
   "approval": {"revision": 7, "approved_by": "vincent", "approved_at": "…"} }
 ```
 
-- **Exact source**: path, BLAKE3, size, mtime. The executor refuses a file whose hash is not the one approved, whatever its name.
-- **Exact target**: source code and normalized path (spec 09 §3.1 rules); the executor never rewrites a target, and a
-  folder that does not exist is created only if the revision says so (a journaled `mkdir`, spec 09 §4.3), never implicitly.
-- **Conflict policy** (§6.3), **source disposition** (§7.5) and **allowed methods** (`whole`, `ranges`, `cdc`: §8) are part of
-  the approval, so changing any of them is a new revision.
-- **Versioning.** `schema` is `transfer/<n>`. A client refuses a revision whose `scope.format` or `schema` it does not know
-  and says which version it supports. Format 2 revisions stay valid for the operations they hold; they cannot contain a
-  transfer. The server never edits a revision (spec 09 §6.3).
+- **Exact source**: path, BLAKE3, size, mtime; **exact target**: source code and normalized path (spec 09 §3.1). A missing folder is created only if the revision says so (a
+  journaled `mkdir`, spec 09 §4.3).
+- **Exact devices**: the key ids of the source and destination devices. A transfer cannot be served or written by another device, and the receipt can be checked by key.
+- **Conflict policy** (§6.3), **source disposition** (§7.5) and **allowed methods** (`whole`, `ranges`, `cdc`: §8) are part of the approval: changing one is a new revision.
+- **Versioning.** `schema` is `transfer/<n>`; a client refuses a `scope.format` or `schema` it does not know and says which it supports. Format 2 revisions stay valid for their operations and contain no transfer.
 
-## 6. Where a transfer may write
+## 6. The destination: where it may write
 
 ### 6.1 Allowed targets
 
-The machine's configuration (not the server, not the plan) lists where the executor may create files. Everything else is
-refused, whatever a signed revision says:
+The destination device's configuration, not the server and not the plan, says where it may create files. Everything else is refused, whatever a signed revision says:
 
 ```toml
 [transfer]
 enabled = true                       # default false; the binary may not even contain the executor
 [[transfer.target]]
-source = "nas"                       # the Cafi source code, owned by the same person as the source of the file
-root   = "/mnt/nas"                  # the mount point on this machine
-allow  = ["Documents", "Archives"]   # prefixes under the source root; a target outside them is refused
+source = "nas"                       # the Cafi source code of this device, owned by the approving user
+root   = "/srv/nas"                  # a LOCAL path on this machine
+allow  = ["Documents", "Archives"]   # prefixes under the source root
 ```
 
-A target is allowed only if **all** hold, checked at every run and again for each operation:
-
-1. its source and the file's source belong to the same owner, and that owner approved the revision (§3.5);
-2. the path is under an `allow` prefix, normalized (`internal/paths`), no `..`, no symlink component (resolved with
-   `openat`/`O_NOFOLLOW` per component, never `realpath` then use), not under a dot-directory, not under `.cafi-quarantine`,
-   not under a spec 09 I4 protected subtree (every `skip_paths` entry, every Immich-imported path), not inside a detected project;
-3. **the mount is the right one.** The root holds a marker file `.cafi-target` written once by the owner with
-   `cafi-client transfer init-target`, containing the source code and a random identifier that the server also knows (read
-   through the revision's scope). The executor checks the marker and that the root is a mount point on another device than
-   `/` (an unmounted NAS share is an *empty directory on the laptop*: without this check the "transfer" would fill the laptop's
-   disk and report success);
-4. the volume has room for the file plus 5 % and the temporary file (`statfs`), else `blocked: no_space`;
-5. a **capability probe** (§6.2) has run on the volume in this run.
+A write is allowed only if **all** hold, at every run and again per operation: (1) the source belongs to the approving owner, who approved this revision, and the device's key id is the
+one in the approval; (2) the normalized path is under an `allow` prefix, has no `..` and no symlink component (resolved per component with `openat`/`O_NOFOLLOW`, never `realpath` then
+use), is not under a dot-directory, `.cafi-quarantine` or `.cafi-xfer`, not under a spec 09 I4 protected subtree, not inside a detected project; (3) the root holds the marker `.cafi-target`
+written by `cafi-client transfer init-target` (source code and a random id the server also knows), which proves the volume is the right one (a volume that is not mounted is an empty directory:
+without the marker a "transfer" would fill the host's system disk); (4) `statfs` shows room for the file plus the `.part` plus 5 %, else `waiting: no_space`; (5) the probe of §6.2 has passed in this run.
 
 ### 6.2 Capability probe
 
-Before the first operation on a target, in the target root's private directory `.cafi-xfer/` (created by `init-target`, mode
-0700 where the filesystem has modes), the executor creates, fsyncs and removes **its own** probe files to learn, and write into
-the journal: atomic no-replace rename available (`renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS,
-`MoveFileEx` without `REPLACE_EXISTING` on Windows) or not; `fsync` honoured on file and directory; copy-on-write clone or
-server-side copy available (`FICLONE`, `copy_file_range` on a filesystem that offloads it, SMB3 `FSCTL_SRV_COPYCHUNK`, NFS 4.2
-`COPY`); case sensitivity; the longest path accepted. A probe that fails leaves nothing behind that it did not itself remove.
-No probe, no transfer. A capability that is absent turns the matching feature off (§7.2, §8), never into a guess.
+Before the first operation on a target the device creates, fsyncs and removes **its own** probe files in the target root's private `.cafi-xfer/` and journals what it learned: atomic
+no-replace rename (`renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS, `MoveFileEx` without replacement on Windows); `fsync` of file and directory honoured; a local
+copy-on-write clone or `copy_file_range` (§8); case sensitivity; longest path. No probe, no write. A missing capability turns the matching feature off (§7.2, §8), never into a guess.
 
 ### 6.3 Conflict policy
 
-Part of the approval, one value per operation; the default and the only one the proposer emits is `refuse`:
+Part of the approval; the proposer emits `refuse`. No policy ever overwrites, truncates or unlinks an existing file.
 
-| `on_exists` | When the target path exists at execution | Result |
+| `on_exists` | The target path exists at execution | Result |
 |---|---|---|
-| `refuse` | whatever it holds | the operation fails `target_exists`, nothing is written |
-| `skip_identical` | a file with the same size and BLAKE3 | success `already_present`, no copy, a receipt with `method: none`; any other file → `refuse` |
-| `suffix` | anything | `name (2).ext`, `name (3).ext`… chosen at execution, journaled, never one that exists |
-| `new_version` | a *different* file (same path, changed hash) | the old file is **moved to the target volume's quarantine** (`.cafi-quarantine/<plan>-r<rev>/…`, same rename semantics as spec 09 §8.3) **after** the new one is durable and verified, then the new one takes its name; if the swap cannot be made atomically the old file stays and the new one is delivered beside it as `suffix` and reported |
-
-No policy ever overwrites, truncates or unlinks an existing file. `new_version` is the "same path, changed hash" case of §8.
+| `refuse` | anything | the operation fails `target_exists`; nothing written |
+| `skip_identical` | same size and BLAKE3 | success `already_present`, no data moved, receipt `method: none`; anything else → `refuse` |
+| `suffix` | anything | `name (2).ext`… chosen at execution, journaled, never one that exists |
+| `new_version` | a **different** file at the path (same path, changed hash) | the old file is moved to the **target volume's quarantine** only **after** the new one is durable and verified, then the new one takes the name; if that swap cannot be atomic the old file stays and the new one is delivered as a `suffix` and reported |
 
 ## 7. Crash safety of one transfer
 
-The unit is one `transfer_file`; spec 09 §8.3's journal-first discipline applies, with these steps. Every line is a journal
-record (JSON Lines, fsynced) *before* the step is taken, and the journal names every temporary file the executor owns, so that
-removing one of **its own journaled temporaries** is the only unlink the executor ever performs (spec 09 I3 and the T5
-acceptance grep are amended accordingly: no `unlink`/`Remove` outside `quarantine purge` **and** the journaled-temporary
-cleanup of §7.3).
+Spec 09 §8.3's journal-first discipline applies on each device, with its own fsynced JSON Lines journal. The destination's journal names every temporary file it owns; removing one of **its own
+journaled temporaries** is the only unlink an executor ever performs (spec 09 I3 and the T5 grep are amended accordingly: no `unlink`/`Remove` outside `quarantine purge` and §7.3's cleanup).
 
-### 7.1 Steps
+### 7.1 The destination's steps
 
 ```
- 1. intent      {op, revision sha256, source{path,blake3,size,mtime}, target, policy, method}
- 2. check       source: stat; open O_RDONLY|O_NOFOLLOW; size and mtime equal the approved ones (else abort `source_changed`)
-                target: allowed (§6.1), parent exists, name free per policy; marker and probe still valid
- 3. reserve     create `<target dir>/.cafi-xfer-<opid>-<nonce>.part` with O_CREAT|O_EXCL, mode of the source; journal its
-                name and dev/inode. It is created in the *target directory*: same filesystem as the final name (rename is atomic)
- 4. copy        stream source → .part, computing BLAKE3 of the bytes read; every R MiB (default 8) fsync the .part and journal
-                `{offset, blake3-of-prefix}` (the resume point); honour --bwlimit; re-stat the source at the end: size, mtime,
-                and the hash of the bytes read must equal the approved ones (else abort `source_changed`, §7.3)
- 5. seal        fsync(.part); close; set mtime to the source's (second precision, spec 09 §8.3); fsync(parent directory)
- 6. verify      re-open the .part *fresh* and read it back whole: BLAKE3 == approved blake3 and size equal. On a network mount
-                the read-back bypasses the client page cache where the platform allows (O_DIRECT, `POSIX_FADV_DONTNEED`, or a
-                new SMB/NFS handle after close); where it cannot, the receipt says `verify: "cached"` and the policy
-                `[transfer] require_uncached_verify` (default true) turns that into a failure
- 7. publish     rename .part → final name with the no-replace primitive (§6.2); `new_version` first moves the old file to
-                quarantine, as §6.3; fsync(parent directory); journal `published`
- 8. confirm     stat + (re-hash if the first verify was `cached`) the final path: BLAKE3 equal, mtime and size preserved
- 9. receipt     write the receipt (§7.4) to the journal and to `receipts/<opid>.json`, fsync both; only now…
-10. quarantine  …and only if `source_disposition = quarantine`: move the source to the source volume's quarantine (same-volume
-                rename + MANIFEST entry, spec 09 §8.3); re-check that its BLAKE3 equals the receipt's first; journal `source_quarantined`
-11. done        journal `done {op, result, bytes_sent, elapsed}`; post the result to the server when reachable (§7.4)
+ 1. intent     {op, revision, source{…}, target, policy, method, session}
+ 2. check      target allowed (§6.1), parent exists, name free per policy, marker and probe valid, room
+ 3. reserve    create `<target dir>/.cafi-xfer-<opid>-<nonce>.part` (O_CREAT|O_EXCL), journal its name and inode; same directory as the final name: rename stays atomic
+ 4. receive    session §4.3: append chunks at their offsets, hashing what is written; every 8 MiB fsync and journal {offset, blake3 of prefix}; honour --bwlimit
+ 5. seal       on `end` with a matching hash: fsync, close, set mtime to the source's (second precision), fsync the directory
+ 6. verify     re-open the .part fresh and read it back whole: size and BLAKE3 equal the approved ones (local disk: O_DIRECT or POSIX_FADV_DONTNEED so the page cache cannot answer for the device)
+ 7. publish    no-replace rename .part → final name (`new_version`: quarantine the old file first, §6.3); fsync the directory; journal `published`
+ 8. confirm    stat the final path: size, mtime, and (re-hash if step 6 was cached) BLAKE3
+ 9. receipt    sign (§7.4), write to the journal and to `receipts/<op>.json`, fsync both; only then send it through the session
+10. done       journal `done {bytes_received, bytes_reused, elapsed}`
 ```
 
-Stopping rules: a failure before step 7 leaves the final path **untouched**: the only residue is the journaled `.part`, removed
-by §7.3. After step 7 the file exists, complete and verified; a failure in 8–11 never removes it (undo is a separate, journaled,
-hash-checked action, §7.6).
+The source device's steps are: check the approved file (path allowed, size and mtime equal), serve it by the opened descriptor with `O_NOFOLLOW`, answer the prefix check, send `end`,
+and **on a verified receipt only** journal it, then (if approved) quarantine (§7.5). A failure before step 7 leaves the final path untouched. The destination is durable and verified before
+its receipt, and the receipt is durable on the destination and verified and journaled on the source before the source moves: at no instant is the only copy the one about to be moved.
 
-The destination is **durable and verified before the receipt**, and **the receipt is durable before the source moves**: there
-is no instant at which the only copy of the bytes is the one that is about to be moved, and none at which Cafi claims a
-success it did not read back.
+### 7.2 No partial file at the final name
 
-### 7.2 No partial file at the final name, ever
+The final path appears only by the atomic rename of step 7, of a complete verified file; a reader of the NAS (its users, Cafi's scans, a space member's download) sees nothing or the whole file.
+`.cafi-xfer-*.part` and `.cafi-xfer-lock` are excluded by the client's default ignore rules and by the marker table, like `.cafi-quarantine`. Without an atomic no-replace rename (the probe says
+so), only `on_exists = refuse` under a directory lock (`O_EXCL` file, steps 2–7) is allowed, journaled as `noreplace: "locked"`, and `[transfer] accept_locked_noreplace` is off by default.
 
-The final path appears only by the atomic rename of step 7, of a file already complete and verified. A reader of the target
-(the NAS's users, Cafi's own scans, a space member's download) sees either nothing or the whole file, never a prefix. `.cafi-xfer-*.part`
-files are excluded by the client's default ignore rules and by the marker table, exactly like `.cafi-quarantine` (never scanned, indexed
-or classified). Where the platform offers no atomic no-replace rename (the probe says so), only `on_exists = refuse` with the
-**target directory lock** is allowed: `.cafi-xfer-lock` created with `O_EXCL` in the directory for the duration of steps 2–7, the
-existence re-checked under it, and the weaker guarantee recorded in the journal and the receipt (`noreplace: "locked"`); a
-concurrent writer that ignores the lock can still race, which is why `[transfer] accept_locked_noreplace` is off by default.
+### 7.3 Interruption and resume
 
-### 7.3 Interrupted, killed, and resumed
+**Resume verifies before it acts** (spec 09 §8.4). `tidy apply --resume` on the destination, and the next session for the operation, continue by the last journal record:
 
-`tidy apply --resume` continues a journal by **verifying state before acting** (spec 09 §8.4). For a transfer, by the last
-journal record:
-
-| last record | state found | resume |
+| last record | found | resume |
 |---|---|---|
-| `intent`, no `.part` named | nothing written | start at step 2 |
-| `reserve`, `.part` exists | partial or empty copy | re-check the source (unchanged); verify the journaled prefix: re-hash the first `offset` bytes of the `.part` against `blake3-of-prefix` **and** against the source's same prefix; equal → append from `offset` (**resume**); different, short, or the inode changed → discard (§below) and restart at step 3 |
-| `reserve`, `.part` missing | removed or never created | restart at step 3 |
-| `seal`/`verify` | complete `.part` | redo step 6 (a read is idempotent) |
-| `publish` | final path may or may not exist | if the final path exists with the approved hash → continue at 8; if it does not and the `.part` exists → redo 7; if something else is there → `target_exists`, stop, report |
-| `receipt` | receipt durable | do step 10 if asked and not done, else `done` |
-| `source_quarantined` | source moved | `done`; if the source is back or the quarantine entry is missing, stop and report |
+| `intent`, no `.part` | nothing | step 2 |
+| `reserve` / receiving | a `.part` of some length | the journaled prefix is re-hashed on N; N sends `{offset, hash}` in `hello`; L hashes its own prefix; equal → append from `offset` (at most 8 MiB re-sent); anything else (short, hash differs, inode changed) → journaled discard and restart at step 3 |
+| `reserve`, `.part` missing | removed | step 3 |
+| `seal` / `verify` | a complete `.part` | redo step 6 (a read) — no session needed |
+| `publish` | final path may or may not exist | exists with the approved hash → step 8; absent and `.part` present → redo 7; something else there → `target_exists`, stop, report |
+| `receipt` | receipt durable | send it again until the server has stored it; the source acts on the verified receipt |
 
-**Cleanup of an abandoned `.part`**: the executor removes a `.part` **only if** its name, directory and inode are in the journal
-as its own and the operation is not `done`; it never matches by pattern and never removes a file it did not create. A source that
-changed during the copy gives `source_changed`: the `.part` is removed (journaled) and the operation fails with the new facts
-reported (hash, mtime), so the proposer can propose again after the next scan. `kill -9` at **any** instruction is an
-accepted case (§9).
+Interruptions by party:
 
-Races, in order of the steps: *source edited during the copy* (step 4's final re-stat and the hash of the bytes read: caught,
-never published); *source replaced by a link* (`O_NOFOLLOW`, and the opened descriptor, not the path, is what is read);
-*target created by someone else between check and publish* (no-replace rename: it fails, nothing is overwritten, `target_exists`);
-*target directory removed or the share unmounted mid-copy* (an I/O error or a failed marker check on the next step: `blocked:
-target_unavailable`, the `.part` stays for the resume); *disk full* (`ENOSPC` at any write or fsync fails the operation and the
-`.part` is removed); *two executors at once* (the lock file of spec 09 §8.3 on the source root, plus the per-directory lock above);
-*a scan running* (shared lock: the executor refuses to start, spec 09 §8.3).
+- **Server down or restarted mid-session**: both clients see the stream end. L stops reading; N keeps `.part` and journal and records `waiting: server`. Sessions are rows; when both reattach, the
+  server opens a new session for the same operation and the resume above applies. If the last byte had already been received, N may finish steps 5–9 locally; the operation is reported `applied`
+  **only when the server has stored the receipt**. No remote transfer is ever reported successful without a stored destination receipt, and none moves a byte without the server.
+- **Laptop offline or asleep**: the session ends; N waits (`waiting: source`); nothing at the target changes. The operation resumes at the laptop's next attachment.
+- **NAS client offline**: L never starts reading (no session opens without both devices attached).
+- **Revision superseded, approval revoked, operation stale or a device revoked**: the server refuses to open sessions and tells a reattaching destination `revoked`; N removes its **journaled** `.part`
+  and records `cancelled`; a published file is never removed (undo is explicit, §7.6).
+- **A destination that never returns**: the `.part` remains (it is excluded from scans); `tidy transfer abort <op>` removes it when it is journaled as the device's own.
+
+Races, in step order: the *source edited during the transfer* (L's re-stat at `end` and the hash of the bytes read: never published, `source_changed`, the `.part` removed); *source replaced by a link*
+(`O_NOFOLLOW`, the descriptor is what is read); *target created by someone else between check and publish* (no-replace rename fails: `target_exists`, nothing overwritten); *volume unavailable mid-write*
+(`waiting: target_unavailable`, the `.part` stays for the resume); *disk full* (the `.part` is removed, the operation fails); *two executors* (the lock file of spec 09 §8.3 and the directory lock); *a scan running on
+the destination* (shared lock: the executor refuses to start, spec 09 §8.3).
 
 ### 7.4 The receipt
 
 ```json
-{ "schema": "receipt/1", "op": 4121, "revision": "sha256…", "client": "laptop-3f2a", "at": "…",
+{ "schema": "receipt/1", "op": 4121, "session": "…", "revision": "sha256…", "at": "…",
+  "device": "ed25519:N…",
   "source": {"source": "laptop", "path": "Inbox/facture-edf.pdf", "blake3": "…", "size": 284719},
   "target": {"source": "nas", "path": "Documents/Factures EDF/2026/facture-edf.pdf", "blake3": "…", "size": 284719, "mtime": 1766000000},
-  "method": "whole", "bytes_read_source": 284719, "bytes_sent": 284719, "bytes_reused": 0,
-  "verify": "uncached", "noreplace": "atomic", "fsync": {"file": true, "dir": true},
-  "source_disposition": "keep", "journal_sha256": "…", "signature": "ed25519:…" }
+  "method": "whole", "bytes_received": 284719, "bytes_reused": 0, "verify": "uncached", "noreplace": "atomic",
+  "fsync": {"file": true, "dir": true}, "journal_sha256": "…", "signature": "ed25519:…" }
 ```
 
-Signed by a per-client key registered at `connect` (like the machine token, never shared). The server stores it with the
-operation; it checks the revision sha256, that the BLAKE3 of the target equals the approved one, and that the client's source
-and target belong to the approving owner; it **does not** accept a receipt as proof of anything about the NAS beyond "this
-machine says so". The server then marks the operation `applied` and re-keys what moved (spec 09 §8.5: `carry_over`). The next scan
-sees the new path with the same BLAKE3: **no re-hash of content on the NAS side beyond the scan's own, no re-extraction** (the
-blob already exists), and the inbox path vanishes (or stays, if `keep`; then it is a duplicate, spec 08, and is proposed for
-`delete_copy` of the inbox copy).
-
-Receipts are queued in `receipts/` and posted when the server is reachable; the server's answer is an acknowledgement, not a
-precondition of anything the client does next.
+Signed by the destination device key named in the approval. The server stores it with the operation after checking the signature, that the revision and operation match, that the target BLAKE3 equals the
+approved one and that both sources belong to the approving owner; it then marks the operation `applied` and re-keys what moved (spec 09 §8.5: `carry_over`). A receipt proves only what that device
+says about its own disk. The next scan finds the new path with the same BLAKE3, with **no re-extraction** (the blob exists). The server passes the receipt to L, which verifies the signature against the key id in the
+signed revision and the fields against its own operation before it does anything to its file. Receipts wait in `receipts/` on N and in the server's rows until delivered.
 
 ### 7.5 Optional source quarantine
 
-`source_disposition = keep` (default): the inbox copy stays. `quarantine`: after step 9, the source is renamed into
-`<source volume root>/.cafi-quarantine/<plan>-r<rev>/<relative path>` with a manifest entry (spec 09 §8.3). It is a rename on the
-source volume (no copy), so it can fail only if the source changed or vanished, and then nothing is lost: the destination
-already holds the verified bytes. It is never an unlink; `tidy quarantine purge --older-than` remains the only deletion in the
-system (spec 09 I3). A source that cannot be quarantined (read-only volume, different volume than the quarantine root) stays
-where it is and the receipt says `source_disposition: keep (quarantine refused: …)`.
+`keep` (default): the inbox copy stays (it is then a duplicate, spec 08, and is proposed for `delete_copy`). `quarantine`: on a **verified receipt that L has durably journaled**, L renames its file into
+`<its volume root>/.cafi-quarantine/<plan>-r<rev>/<relative path>` with a manifest entry (spec 09 §8.3), after re-checking that its BLAKE3 still equals the receipt's. A rename on the source volume: it cannot
+lose data, and never unlinks; a source that cannot be quarantined stays and the operation reports `source_pending`. Waiting for L does not delay `applied` (the destination's receipt does). Purging remains
+the one deletion (`tidy quarantine purge`, spec 09 I3).
 
 ### 7.6 Rollback
 
-`tidy undo <journal>` reverses a transfer in reverse order, each step hash-checked, never forced: the source is renamed back
-from the source quarantine if it was moved (refusing if something now sits at its path); the **target copy is moved to the
-target volume's quarantine** (not deleted), only if its BLAKE3 still equals the receipt's (someone may have edited it on the
-NAS since; then undo reports and stops). Undo of `new_version` restores the old file from quarantine only if the new one is the
-one the receipt describes. A transfer that failed before step 7 has nothing to undo.
+`tidy undo` reverses, hash-checked and never forced, from each device's journal: L renames its source back from quarantine (refusing if something now sits at the path); N moves the **target copy to the target volume's quarantine**
+(never deletes it) only if its BLAKE3 still equals the receipt's (an edited copy is reported and left). Undo of `new_version` restores the old file from quarantine only if the new one is what the receipt describes. A transfer that
+failed before step 7 has nothing to undo.
 
-## 8. Differential transfer
+## 8. Differential transfer: reuse what the destination already has
 
-Copying a 4 GiB file whose previous version already sits at the target is wasteful when only a few megabytes changed. This
-section says exactly when a differential transfer pays, how it is built, and how it stays as safe as §7. It is **an
-optimization of step 4**, never a different safety model: the same `.part`, the same whole-file BLAKE3 at step 6, the same
-publish, the same receipt.
+When the target already holds an earlier version of the file, resending every byte over the link is waste. The destination holds the old bytes **locally**, so it can reuse them without any bytes crossing the
+link: this section is an optimization of steps 4–5 and changes nothing in §7's safety (same `.part`, same whole-file verify, same publish, same receipt).
 
-### 8.1 When the destination has previous bytes
+### 8.1 When there is something to reuse
 
-Only these cases have anything to reuse:
+1. **Same path, changed hash** (`new_version`): the target holds the previous version of this file (a re-exported document, a disk image, a mailbox, a log).
+2. **A near duplicate elsewhere under an allowed root** of the same owner (spec 08 near clusters), used only as a source of pieces, never as the target.
 
-1. **Same path, changed hash** (`on_exists = new_version`): the target holds the previous version of this very file (a document
-   re-exported, a VM disk, a mailbox, a database, a log). The proposer recognizes it when the NAS path of the previous blob
-   is the target path and the inbox file has the same name and a different hash.
-2. **A near duplicate elsewhere** on the target volume, found by the duplicate machinery (spec 08 near clusters): a different path.
-   Reuse is allowed only as a *source of chunks*, never as the target.
+Everything else is `whole`: with nothing alike on the destination the machinery does not run.
 
-Everything else (a new file, nothing alike on the NAS) is a **whole** copy: there is nothing to compare and the differential
-machinery must not run.
+### 8.2 The exchange
 
-### 8.2 What a saving actually requires
+1. N decides eligibility from local facts (an old file readable under its allowlist, `N ≥ 8 MiB` from the approval, the approval allows a method other than `whole`) and says in `hello` which method it wants.
+2. L computes the **manifest** of the new file locally (a disk-speed read, parallel BLAKE3): for `ranges`, `(offset, blake3)` per 1 MiB; for `cdc`, `(offset, length, blake3)` per chunk (§8.3). About 40 bytes per MiB of file crosses the relay.
+3. N computes the same kind of manifest of the **old** file from its own disk, intersects them, and knows `R`, the reusable bytes, **before anything else is sent**.
+4. N applies the rule below. If it pays, N builds the `.part` by copying the reusable pieces from the old file **locally** (a clone or `copy_file_range` where the probe found it, otherwise an ordinary local copy: local I/O only), then sends L the list of **missing** ranges; L sends only those. Otherwise N asks for `whole`.
 
-Two facts decide it, and a transfer that lacks either is a whole copy:
+The rule — all of: `N ≥ 8 MiB`; `R ≥ max(4 MiB, 25 % of N)`; and the estimate beats a whole transfer: `t_hash(old) + t_local_copy(R) + (N − R)/bw + t_manifest < N/bw`, with `bw` measured by N on the manifest
+exchange and the first chunks of the session (unknown `bw`: the size conditions alone). The decision and the failing condition are journaled and in the receipt (`method`, `bytes_received`, `bytes_reused`).
+The server relays the manifest and the missing ranges only, under the same window; it needs no knowledge of the method.
 
-- **The old chunk map must be known without reading the old bytes over the same link.** If the executor must read the whole
-  old file from the share to learn what it contains, it moves `O` bytes in to save at most `R ≤ min(N, O)` bytes out: no gain
-  (full-duplex links aside). The map comes from a **manifest** the executor wrote in the receipt of the previous transfer of that
-  target (`manifest_sha256`, the manifest itself in the client's `receipts/` directory), or from a helper running on the NAS side (a
-  `cafi-client` attached for the NAS source, future, not specified here).
-- **The destination must be able to build the new file from its own old bytes without them crossing the link**: a copy-on-write
-  clone or a server-side copy of the old file into the `.part` (probe, §6.2), after which only the *changed* ranges are written. A
-  share with neither gets a whole copy: writing the new file from scratch costs `N` regardless.
-
-Plus **the old file is the one the manifest describes**: the executor `stat`s the target and compares `(size, mtime, file id)`
-with the receipt's record. A mismatch (someone edited the NAS copy) disables the differential for this operation; verifying
-by reading the old file is an explicit `--verify-dest-by-reading` choice, with its cost reported.
-
-### 8.3 The decision rule
-
-The executor computes the **new** file's manifest locally (a local read at disk speed, parallel BLAKE3), intersects it with the
-old manifest, and knows `R` (bytes reusable) **before sending anything**. It uses the differential only if all of:
-
-- the approval allows a method other than `whole` (§5) and the probe found a clone/server-side copy (§6.2);
-- the old manifest is valid (§8.2);
-- `N ≥ 8 MiB` (below that the manifests cost more than the copy);
-- `R ≥ max(4 MiB, 25 % of N)` — the bytes it will not send must be worth the clone and the bookkeeping;
-- the estimated time with the differential is under the whole copy's (`bytes_to_send / measured_bw + clone_time(N) < N / measured_bw`, with
-  `measured_bw` from the first MiB written and `clone_time` from the probe).
-
-Otherwise `method: whole`, and the journal records which condition failed. The decision is **recorded in the receipt** (`method`,
-`bytes_sent`, `bytes_reused`, `manifest_sha256`).
-
-### 8.4 Two ways to cut, and which to use
+### 8.3 Two ways to cut, and which
 
 | | **fixed verified ranges** (`ranges`) | **content-defined chunks** (`cdc`) |
 |---|---|---|
-| Cut | every 1 MiB at an aligned offset; each has a BLAKE3 | FastCDC with gear hash `cdc/1` (min 256 KiB, average 1 MiB, max 4 MiB, normalization 2, fixed table, versioned) cut at content; each chunk has a BLAKE3 |
-| Manifest | `N/1 MiB` entries | about `N/1 MiB` entries (variable length) |
-| **Overwrite in place**, same length (a changed block of a disk image, a database page) | resends only the changed ranges; precise and predictable | resends the changed chunk(s), up to 4 MiB each |
-| **Append** | reuses everything before the end | same |
-| **Insertion or deletion** of `k` bytes at offset `p` | everything after `p` is shifted by `k`; the ranges after `p` no longer match unless `k` is a multiple of 1 MiB: **reuses about `p`, resends about `N − p`** | the cuts after `p` re-synchronize within about two chunks: **resends about `k + 2×average` (≈ `k` + 2 MiB), reuses the rest** |
-| CPU | one BLAKE3 pass | one gear pass (≈ 1–2 GB/s single core) plus BLAKE3: small next to any network |
-| Predictability | trivial to reason about and to test | depends on content (a long run of equal bytes gives max-size chunks) |
+| Cut | aligned 1 MiB, each with a BLAKE3 | FastCDC, gear hash `cdc/1` (min 256 KiB, average 1 MiB, max 4 MiB, normalization 2, fixed versioned table), each chunk with a BLAKE3 |
+| Overwrite in place, same length (a changed block of an image, a database page) | resends only the changed ranges; precise | resends the changed chunk(s), up to 4 MiB each |
+| Append | reuses everything before the end | same |
+| **Insertion or deletion** of `k` bytes at offset `p` | everything after `p` is shifted by `k`: **reuses about `p`, resends about `N − p`** (unless `k` is a multiple of 1 MiB) | cuts re-synchronize within about two chunks: **resends about `k` + 2 MiB, reuses the rest** |
+| CPU | one BLAKE3 pass | one gear pass (≈ 1–2 GB/s) plus BLAKE3: small next to a network |
 
-Rule: **same size** (an overwrite, an append of nothing) → `ranges`; **size differs** (an insertion, a deletion, an edit that
-shifted bytes) → `cdc`; the approval can force one or forbid both. This is the decision of D255, to be **re-checked by the
-benchmark of §9 (F4)** before the default is set: if `cdc` does not beat `ranges` by at least 2× bytes sent on the
-insertion cases of the acceptance set, `ranges` becomes the only differential method, and the spec is amended.
+Rule: **same size** → `ranges`; **size differs** → `cdc`; the approval may force one or forbid both. This is D262, to be re-checked by the F4 benchmark: if `cdc` does not send at most half the bytes of `ranges` on the
+insertion cases, `ranges` becomes the only method and this section is amended.
 
-### 8.5 How the differential build is verified
+### 8.4 Verification and fallback
 
-The `.part` is made as: clone (or server-side copy) of the old target into `.part`, then for each range or chunk of the **new**
-file that the old manifest does not hold, write the new bytes at its position, then truncate or extend to `N`, fsync. Reused
-pieces never cross the link, so the executor **must not trust them by their manifest**: step 6 re-reads the whole `.part` and
-checks `BLAKE3 == approved blake3`, exactly as for a whole copy. A single wrong byte anywhere (a stale manifest, a clone that
-raced an editor of the old file, a share that lies about copy offload) fails the check.
-
-Fallback, in this order and journaled: (1) any error in the clone, a short copy offload, a probe that stops passing, or a step 6 mismatch
-→ remove the journaled `.part`, run **one** whole copy (§7) in the same operation, mark `method: whole, fallback: <reason>`;
-(2) a mismatch again → `failed: verify_mismatch`, the target untouched, nothing retried (spec 09 §8.6). The differential
-can make a transfer faster, never less safe or less verified.
-
-The old file is not modified by any of it: it is only the source of a clone, and is replaced (renamed aside to quarantine, §6.3
-`new_version`) only after the new file is complete and verified.
-
-### 8.6 Interruption
-
-A differential interrupted in step 4 resumes like §7.3: the journal holds, every R MiB, the offset and the BLAKE3 of the prefix of the
-`.part`; the clone already in place counts as written content and is verified by the same prefix hash against the *expected new content*
-(the new file's manifest says what the first `offset` bytes must be). A resume that cannot establish the prefix restarts with a whole
-copy. The manifest of the previous receipt is only replaced when the new receipt is durable (a crash between the two leaves the
-older, still-true manifest for the *old* file and the new target not yet published).
+Reused pieces never cross the link, so they are **not trusted by their manifest**: step 6 reads the whole `.part` back and requires `BLAKE3 == approved`. A stale or wrong piece, a clone racing an editor of the old file, any error
+fails that check. Fallback, journaled: any error in the local build, a missing piece, or a step 6 mismatch → remove the journaled `.part` and run **one** whole transfer in the same operation (`method: whole, fallback: <reason>`);
+a second mismatch fails `verify_mismatch`, the target untouched, no retry (spec 09 §8.6). The old file is never modified by the build; it is replaced (to quarantine, §6.3) only after the new file is verified.
+An interrupted differential resumes as §7.3: the journaled prefix hash is compared with the new file's manifest on both sides; one that cannot be established restarts as `whole`.
 
 ## 9. Milestones and acceptance criteria
 
-Each criterion is a test that fails without the feature. Tests run on temporary trees, including a second filesystem and a
-case-insensitive one, and never against a real source.
+Each criterion is a test that fails without the feature, on temporary trees (including a second filesystem and a case-insensitive one) and with real clients and a real server, never a real source.
 
 ### F1 — Inbox, discovery, proposer (v1)
-- `filing_inboxes`, the `inbox` proposer rule, `transfer_file` in plans (read-only), higher queue priority for inbox blobs,
-  `dst_shared_by_space`, API and export refusal of `transfer_file` while the executor is not installed.
-- **Accept**: a file dropped in the inbox of a fixture laptop source appears in the index after a scoped scan, is pulled (bytes
-  verified, staged, processed, **deleted**), classified, and yields exactly one `transfer_file` with the rationale of the
-  expected rule on the fixture tree; the same file with the laptop offline after the scan yields a *content not read* proposal; a
-  file whose hash exists elsewhere yields a `delete_copy`, not a transfer; nothing is written under any source (the checksummed
-  trees before and after are equal) and the server holds no file bytes after processing (staging empty, a grep of the server for any
-  write under a source root).
-- **Isolation**: a second owner with a source of the same code and a file of the same hash sees nothing and cannot approve; a space
-  member with `content` access cannot read the inbox, the proposals or the plan, receives `404`, and a receipt posted with a
-  member's token is refused; a narrowed token reaches no operation.
+- `filing_inboxes`, the `inbox` rule, `transfer_file` in plans (read-only), higher priority for inbox blobs, `dst_shared_by_space`, and API/export refusal of `transfer_file` while no executor is installed.
+- **Accept**: a file dropped in a fixture laptop inbox appears after a scoped scan, is pulled (bytes verified, staged, processed, **deleted**), classified, and yields one `transfer_file` with the expected rationale; with the laptop
+  offline after the scan, a *content not read* proposal; a file whose hash exists elsewhere yields `delete_copy`; the checksummed trees before and after are equal and the staging area is empty.
+- **Isolation**: another owner with a same-code source and a same-hash file sees nothing and cannot approve; a space member (content access) gets `404` on the inbox, proposals and plan; a narrowed token reaches no operation.
 
 ### F2 — Review (v1)
-- The Inbox card, edits, `reject`, staleness of a transfer's facts.
-- **Accept**: accepting, editing and rejecting update only Cafi's database; a source hash change makes the operation stale and
-  blocks export; the destination warning appears for a folder selected by a space and the space's membership list is not shown to
-  other users; keyboard-only flow of spec 10 works on a batch of 20 files.
+- **Accept**: accept, edit, reject touch only Cafi's database; a changed source hash makes the operation stale and blocks export; the space warning appears and the member list stays private; the keyboard flow of spec 10 handles a batch of 20.
 
-### F3 — Executor, whole-file transfer (v2, opt-in)
-- `transfer_file` in `tidy plan|apply|undo`, §6 and §7, receipts and their posting, `init-target`, capability probe.
-- **Accept — dry run and approval**: the dry run writes nothing (tree checksums equal before and after); a tampered revision, a wrong
-  `--revision`, an unknown `schema`, an unconfirmed count, and a dry run older than `dry_run_max_age` are refused; a source whose hash differs from the
-  approved one is refused.
-- **Accept — targets**: a target outside every `allow` prefix, under a protected subtree, through a symlink component, in a dot directory,
-  on an unmounted share (marker missing, same device as `/`), on a volume without room, or whose source belongs to another owner, is refused and
-  nothing is created.
-- **Accept — conflict**: for each `on_exists` value on an existing target of the same content, different content, and none: the
-  documented result; no existing file is ever overwritten, truncated or unlinked (a test greps the executor for `unlink`/`Remove`/`O_TRUNC` outside
-  `quarantine purge` and the journaled-temporary cleanup).
-- **Accept — verified and durable before the receipt**: a fault-injecting filesystem that drops unsynced writes and a share that returns
-  stale cached data show that a copy whose bytes are wrong on the device is **not** published (step 6 fails), that the receipt is absent
-  until step 9, and that the source quarantine is never attempted before the receipt is on disk.
-- **Accept — interrupted transfer**: for a 256 MiB random file, `kill -9` is injected at **every journal record of §7.1 and at 20
-  random byte offsets inside step 4**; after each kill `--resume` ends with the final tree **identical** to an uninterrupted run (same
-  bytes, same mtime), exactly one receipt, no `.part`, no `.cafi-xfer-lock`, and **at no moment a file at the final name with fewer
-  bytes than the source** (a watcher polling the target directory every millisecond records none); an interrupted copy resumed from a
-  journaled prefix re-sends at most `R` bytes (8 MiB) more than it had written; a `.part` whose prefix hash no longer matches is
-  discarded and the copy restarts; a `.part` the journal does not name is never removed.
-- **Accept — races**: the source modified between step 2 and step 4's end, or replaced by a link, is never published and fails `source_changed`;
-  a target created between check and publish keeps its content and the operation fails `target_exists`; the share unmounted mid-copy gives
-  `blocked: target_unavailable` and a later run completes; disk full at the target removes the `.part` and fails cleanly; a scan running or a second
-  executor refuses to start.
-- **Accept — quarantine and undo**: with `quarantine`, the source is renamed on its own volume only after the receipt; a failure at that step keeps the verified
-  destination; `undo` after the NAS copy was edited reports and stops, and otherwise restores byte for byte (mtimes included) with nothing unlinked.
-- **Accept — after execution**: after the results are posted and a scan, the new path exists with the approved BLAKE3, the blob is not re-extracted
-  (request and processor-run counters unchanged), the decisions carry over, and an executor run with the **server offline** completes, queues its
-  receipts and posts them later.
+### F3 — Executors and relay, whole-file transfer (v2, opt-in)
+- `transfer_file` in `tidy plan|apply|undo`, the source and destination roles, the transfer relay, device keys, receipts, `init-target`, the probe, `format 3`.
+- **Topology**: with two real `cafi-client` daemons (source L, destination N) and a real server, **no mount of either disk exists on any other host**, both only dial out, and a 256 MiB file goes from L to N byte for byte.
+  The server's memory for the session never exceeds the window (+ constant) and **no file or data store exists on the server afterwards** (the staging and download directories are empty).
+- **Approval and tokens**: a dry run writes nothing; a tampered revision, wrong `--revision`, unknown `schema`, unconfirmed count, or old dry run is refused by N; an approved source hash that differs from L's file is refused by L;
+  L's token cannot attach as the NAS source, cannot receive, cannot open a session; N's token cannot read the laptop's inbox; a device of another owner and a revoked device cannot join; a frame on a session the server did not open is dropped.
+- **Targets**: a path outside `allow`, under a protected subtree, through a symlink, in a dot directory, on a volume without its marker, without room, or with another owner's source is refused by N and nothing is created.
+- **Conflict**: each `on_exists` on existing same content, different content and none gives the documented result; no file is overwritten, truncated or unlinked (a test greps the executor for `unlink`/`Remove`/`O_TRUNC`
+  outside `quarantine purge` and journaled-temporary cleanup).
+- **Verified and durable before the receipt**: a fault-injecting filesystem that drops unsynced writes and reads stale data shows that a wrong copy is not published (step 6 fails), no receipt exists before step 9, and L never moves
+  its source before it holds, verified and journaled, a receipt signed by the key named in the approval (a receipt signed by any other key, or for another operation, is refused).
+- **Interrupted transfer**: for a 256 MiB random file, `kill -9` of N at **every journal record of §7.1 and at 20 random byte offsets**, and of L at 20 random offsets, then restart and resume, always ends with a final tree identical to an
+  uninterrupted run (bytes and mtime), one receipt, no `.part`, no lock, and **at no moment a file at the final name shorter than the source** (a watcher polls the target every millisecond); a resume re-sends at most 8 MiB more than was written; a `.part`
+  whose prefix hash no longer matches is discarded and restarted; a `.part` the journal does not name is never removed.
+- **Server and network interruption**: restarting the server mid-session, cutting its connection to N, to L, or to both, and a laptop that goes offline, never yield `applied` without a stored receipt, create no file at the final name,
+  and complete after reconnection; with the server stopped **no remote transfer moves a byte or is reported as succeeded**; a revoked approval cancels the session and N removes its journaled `.part` and nothing published.
+- **Races**: a source modified or replaced by a link during the transfer is never published (`source_changed`); a target created between check and publish keeps its content (`target_exists`); the volume vanishing gives
+  `waiting: target_unavailable` and a later completion; disk full removes the `.part`; a scan running or a second executor refuses to start.
+- **Quarantine and undo**: with `quarantine`, L renames after the receipt only; a failure keeps the verified destination (`source_pending`); `undo` after the NAS copy was edited reports and stops, otherwise restores byte for byte (mtimes) with nothing unlinked.
+- **After execution**: after a scan the new path exists with the approved BLAKE3 and the blob is not re-extracted (request and processor-run counters unchanged); decisions carry over. **Local mode** (§4.4), when enabled, passes the destination-side cases with no session.
 
 ### F4 — Differential transfer (v2, opt-in)
-- Manifests in receipts, `ranges` and `cdc/1`, clone/server-side copy, the decision rule of §8.3, the fallback of §8.5.
-- **Accept — it pays only when it should**: for a 256 MiB random file already at the target with a valid manifest and a cloning target:
-  (a) 4 KiB overwritten at 100 MiB → `ranges` sends ≤ 1 MiB (+ manifest), `cdc` ≤ 4 MiB; (b) 1 byte inserted at 100 MiB → `cdc` sends ≤ 6 MiB, `ranges` ≥ 150 MiB (and is
-  therefore not chosen for a size change), (c) 10 MiB appended → both send ≤ 11 MiB; (d) an unrelated file of the same size, a target with no clone capability, a target edited
-  since the receipt (`mtime` changed), a file under 8 MiB, or `R` under 25 %: **`whole`**, `bytes_sent = N`, with the failing condition in the journal;
-  (e) no manifest in any receipt: `whole`.
-- **Accept — still verified**: in every case the published file's BLAKE3 equals the approved one; a manifest corrupted on purpose, a clone that returns a different byte, a
-  share that lies about offload, and a reused chunk altered on the old copy after the manifest was made are each caught by step 6, produce one logged fallback to a whole
-  copy, and never a published wrong file; a second mismatch fails without retry and leaves the target untouched.
-- **Accept — interrupted**: the F3 interruption matrix repeated on (a) and (b), plus a `kill -9` right after the clone and right after the first range, ends identical to an
-  uninterrupted run; a crash between the new receipt and the old manifest's replacement leaves a valid manifest.
-- **Accept — CDC against ranges** (the benchmark that fixes the default, §8.4): on the cases (a)–(c) above and on 20 random documents with a few insertions each,
-  the bytes sent, the CPU time and the wall time of both methods are recorded in `docs/testing.md`; `cdc` becomes the default for size-changing edits only if it sends at
-  most half the bytes of `ranges` on the insertion cases without raising total time on the overwrite cases.
+- Manifests, `ranges` and `cdc/1`, local reuse by the destination, the rule of §8.2, the fallback of §8.4.
+- **It pays only when it should**, for a 256 MiB random file already at the target: (a) 4 KiB overwritten at 100 MiB → `ranges` receives ≤ 1 MiB (+ manifest), `cdc` ≤ 4 MiB; (b) 1 byte inserted at 100 MiB → `cdc` receives ≤ 6 MiB,
+  `ranges` ≥ 150 MiB (so `cdc` is chosen for a size change); (c) 10 MiB appended → both ≤ 11 MiB; (d) an unrelated file, a file under 8 MiB, `R` under 25 %, or no old file → **`whole`**, `bytes_received = N`, with the failing condition journaled.
+  In (a)–(c) **no byte of the reused part leaves the laptop or crosses the server** (counted at the relay).
+- **Still verified**: the published file's BLAKE3 equals the approved one in every case; a manifest corrupted on purpose, a clone returning a different byte, and a reused piece altered on the old file after the manifest are each caught at step 6,
+  logged as one fallback to a whole transfer, never published wrong; a second mismatch fails with the target untouched.
+- **Interrupted**: the F3 matrix repeated on (a) and (b), plus `kill -9` right after the local build and right after the first missing range, ends identical to an uninterrupted run.
+- **CDC against ranges** (the benchmark that fixes the default, §8.3): on (a)–(c) and 20 random documents with a few insertions each, bytes received, CPU and wall time of both methods are recorded in `docs/testing.md`; `cdc` becomes the default for
+  size-changing edits only if it receives at most half the bytes of `ranges` on the insertion cases without raising total time on the overwrite cases.
 
 ## 10. Open questions
 
-1. **Several files that belong together** (a scan batch, an invoice and its attachment): one operation per file, reviewed together as a group in the card? Proposed:
-   operations stay per file; the card groups by arrival time and by the same proposed folder.
-2. **A NAS-side helper** (a `cafi-client` attached for the NAS source) would give the destination's chunk map without receipts and local verification, at the price of a
-   second channel between clients. Not specified: this spec is complete without it, and the receipt manifest covers the common case.
-3. **Windows and macOS semantics** (no-replace rename, `fsync` honesty on SMB): the probe (§6.2) reports and the executor degrades, but the supported-platform list for F3 is
-   to be fixed with the first real runs; Linux with a mounted NFS/SMB share is the reference.
-4. **Inbox naming rules** (strip browser suffixes, normalize names): a layout rule (spec 09 §3.1), not an executor feature; out of scope here.
-5. **Retention of receipts and journals** on the client (default: keep, until `tidy journal prune --older-than`).
+1. **Files that belong together** (a scan and its attachment): per-file operations grouped in the card by arrival time and proposed folder.
+2. **Windows and macOS destinations** (no-replace rename, `fsync` honesty): the probe reports and the executor degrades; the supported list for F3 is fixed with the first real runs; Linux is the reference.
+3. **Inbox naming rules** (strip browser suffixes): a layout rule (spec 09 §3.1), out of scope here.
+4. **Retention of journals and receipts** on the devices: keep until `tidy journal prune --older-than`.
+5. **A destination that wants unattended runs**: spec 09 §8.2 requires a person to start each run on the device; a standing, scoped approval would be a new decision.

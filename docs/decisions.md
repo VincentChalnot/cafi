@@ -2462,42 +2462,39 @@ record the design of the three specs; nothing is implemented by them.
 - **Alternatives rejected.** Batching blobs into one `magika` call (the command line takes several paths): it does not fit a worker that handles one blob at a time, and at the rate of the instance a batch would hold one blob; a helper in Go (no ONNX runtime in the dependencies); changing the command line tool (not ours).
 - **Other processors** (`cafi-procbench`, same host and load, CPU per blob): `pdftext` 13-14 ms, `pdf2md` 10-18 ms, `exiftool` 110-120 ms, `ffprobe` 87-93 ms; `plaintext`, `codehead`, `docx` and `odt` are in-process (0 ms). `exiftool` is the one that would pay for a helper (it has a `-stay_open` mode with its own protocol and exit-status semantics, so it is not the same adapter); not done here.
 
-### D253. New files are filed from an inbox by reviewed suggestion; the server only proposes
+### D260. New files are filed from an inbox by reviewed suggestion; the server only proposes
 
-- **Context.** New files land on a laptop; the owner wants them on the NAS, in the right folder, without Cafi ever writing a file or holding an original.
-- **Decision.** An owner declares **inbox** folders on a source. The existing machinery discovers and reads them (client scan, scoped rescan, gRPC pull of the bytes into
-  the transient staging area, extraction, classification; inbox blobs get a higher queue priority). A new proposer rule produces one `transfer_file` operation per
-  file, with the rule that chose the destination (decided siblings, layout, near neighbours, otherwise nothing); the owner reviews it on the triage surface (Inbox card).
-  Isolation is the one-owner rule of D240–D248: space members are read-only and outside the workflow, and a destination under a space selection is a warning, not a block.
-  An offline laptop means no discovery and no execution (the executor is the laptop's client); an offline NAS blocks the operation without creating anything.
-- **Why.** It reuses every existing step and adds one operation kind; v1 (F1–F2) is read-only and useful on its own (a reviewed list the person applies).
-- **Rejected.** Server-side copy or an upload of the file to the server (breaks the invariant that the server writes nothing and keeps no original); a watcher that files
-  without review (spec 09 I6, I9); letting a space member propose or receive a file.
+- **Context.** New files land on a laptop; the owner wants them on the NAS, in the right folder, without Cafi writing a file or keeping an original. The laptop and the NAS are served by **separate
+  clients**, each dialling out to the server; no share is mounted on either, nor on the server.
+- **Decision.** An owner declares **inbox** folders on a source. Existing machinery discovers and reads them (client scan, scoped rescan, gRPC pull into the transient staging area, extraction,
+  classification; inbox blobs get a higher queue priority). A proposer rule yields one `transfer_file` operation per file with the rule that chose the destination (decided siblings, layout, near
+  neighbours, otherwise nothing); the owner reviews it on the triage surface. Isolation is the one-owner rule (D240–D248): space members are read-only and outside the workflow, a destination under a space
+  selection is a warning, and a move **between owners** is not specified (a space is read-only sharing, not a transfer). Execution needs the server, the laptop client and the NAS client all up; if one is
+  missing the operation waits and resumes, and no remote transfer is ever reported successful without a stored destination receipt.
+- **Why.** It reuses every existing step and adds one operation kind; v1 (F1–F2) is read-only and useful alone.
+- **Rejected.** An upload of the file to the server (the server stores no original); a watcher that files without review (spec 09 I6, I9); a mounted share on the laptop or the server as the primary topology.
 - Spec: [12](specs/12-inbox-filing-and-transfer.md) §§0–3.
 
-### D254. A transfer is run by an opt-in client executor under a narrow, versioned contract
+### D261. A transfer runs between two opt-in client executors through a bounded relay, under a narrow versioned contract
 
-- **Decision.** `transfer_file` extends the executor of spec 09 §8 and is off unless the build, the machine configuration and the approval each enable it. The revision
-  (`scope.format` 3, `transfer/1`) fixes the exact source (path, BLAKE3, size, mtime), the exact target, the conflict policy (`refuse` default, `skip_identical`, `suffix`,
-  `new_version`; never overwrite) and the source disposition (`keep` default, `quarantine`). The machine lists its allowed targets (same owner, prefix allowlist, a marker
-  file and a mount check so an unmounted share is never written as local disk, a capability probe). The copy goes to a journaled `.part` in the target directory, is fsynced,
-  read back whole and verified by BLAKE3, published by an atomic no-replace rename, and **a signed receipt is durable before the optional source quarantine**; a source is
-  never unlinked, only renamed into the same-volume quarantine. Resume verifies a journaled prefix hash; `kill -9` at any step ends in the state of an uninterrupted run.
-- **Amends** spec 09 I3/T5: the executor may remove its own journaled temporaries, and nothing else, outside `quarantine purge`.
-- **Rejected.** Trusting a copy because it was written (the read-back is the check); a weaker verification for speed; automatic retry of a failed transfer (a single
-  whole-copy fallback inside one operation is allowed, spec 12 §8.5); a server-held copy as a safety net.
+- **Decision.** `transfer_file` extends the executor of spec 09 §8. The **destination client** owns the write: its local allowlist, `.part`, fsync, whole read-back verified by BLAKE3, atomic no-replace publish and a
+  **receipt signed by its device key**. The **source client** serves exactly the approved file and quarantines its own copy only on a verified, journaled receipt (never an unlink). The server opens a session per approved
+  operation between exactly one source device and one destination device (each with its own machine token bound to its own source, and its own key) and relays the bytes as a **bounded transient window in memory**,
+  with credit flow control, no disk and no storage; unlike the download relay (store-and-forward) the verifier is the destination. The revision (`scope.format` 3, `transfer/1`) fixes the exact source (path, BLAKE3, size, mtime),
+  the exact target, both device key ids, the conflict policy (`refuse` default, `skip_identical`, `suffix`, `new_version`; never overwrite) and the source disposition (`keep` default, `quarantine`). Resume verifies a journaled
+  prefix hash on both sides; server, laptop or NAS interruptions leave journals and resume; `kill -9` at any step ends in the state of an uninterrupted run. A local mode for a client with both roots is optional.
+- **Amends** spec 09 I3/T5: an executor may remove its own journaled temporaries, and nothing else, outside `quarantine purge`.
+- **Rejected.** Trusting a copy because it was written (the read-back is the check); a mounted NFS/SMB share as the topology; a direct client-to-client channel; a receipt that is not tied to a key named in the approval;
+  automatic retry of a failed transfer (one whole-copy fallback inside an operation is allowed).
 - Spec: [12](specs/12-inbox-filing-and-transfer.md) §§4–7, 9 (F3).
 
-### D255. Differential transfer is an optimization of the copy step, taken only when it pays
+### D262. Differential transfer reuses what the destination already holds locally, when it pays
 
-- **Decision.** When the target already holds the previous version of the file (same path, changed hash) the executor may send only what changed, if and only if: the old
-  chunk map is known without reading the old bytes over the same link (a manifest in the previous receipt, the target unchanged since), the target can clone or
-  server-side copy the old file into the `.part`, the file is at least 8 MiB, at least max(4 MiB, 25 %) is reusable, and the estimate beats a whole copy. Same-size edits use
-  fixed 1 MiB verified ranges; size-changing edits use content-defined chunks (`cdc/1`, FastCDC 256 KiB/1 MiB/4 MiB), which re-synchronize after an insertion where fixed ranges
-  lose everything after it. The result is still read back whole and compared to the approved BLAKE3; any mismatch falls back to one whole copy, a second to failure. The F4
-  benchmark can demote `cdc` to non-default if it does not at least halve the bytes sent on insertions.
-- **Why.** Without the two preconditions a differential moves as many bytes as it saves; with them it can save most of a multi-gigabyte re-export.
-- **Rejected.** rsync-style rolling checksums against the remote old bytes (needs a remote helper or reading the old file over the link); trusting the manifest for reused chunks.
+- **Decision.** When the target (or a near duplicate under an allowed root of the same owner) already holds an earlier version, the destination computes its own chunk map of the old file from local disk, the source sends
+  a manifest of the new file (about 40 bytes per MiB), and only the missing ranges cross the relay; the reusable pieces are copied locally into the `.part`. It is used only if the file is at least 8 MiB, at least max(4 MiB, 25 %)
+  is reusable, and the estimate (hashing the old file, local copy, the missing bytes at the measured bandwidth, the manifest) beats a whole transfer. Same-size edits use fixed 1 MiB verified ranges; size-changing edits use
+  content-defined chunks (`cdc/1`, FastCDC 256 KiB/1 MiB/4 MiB), which re-synchronize after an insertion where fixed ranges lose everything after it. The `.part` is still read back whole and compared to the approved BLAKE3; any
+  mismatch falls back to one whole transfer, a second to failure. The F4 benchmark can demote `cdc` if it does not at least halve the bytes on insertions.
+- **Why.** The destination has the old bytes for free; the link is what costs. No remote helper and no stored manifest are needed.
+- **Rejected.** rsync-style checks against remote old bytes (reading them over the link defeats the saving); trusting a manifest for reused pieces; a cached manifest in receipts (the destination can hash locally).
 - Spec: [12](specs/12-inbox-filing-and-transfer.md) §8, §9 (F4).
-
-> D260 and above are reserved for other work.
