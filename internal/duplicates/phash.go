@@ -17,6 +17,7 @@ var hashableMimes = []string{"image/jpeg", "image/png", "image/gif", "image/webp
 
 // PHashOptions configure ComputePHashes.
 type PHashOptions struct {
+	OwnerID int // zero for an operator run over all owners
 	Workers int // concurrent images (default 4)
 	Limit   int // stop after this many blobs (0: no limit)
 	// Retry also tries the blobs that failed before.
@@ -54,7 +55,7 @@ func ComputePHashes(ctx context.Context, pool *pgxpool.Pool, prov Provider, opt 
 	var mu sync.Mutex
 	var after int
 	for {
-		page, err := candidates(ctx, pool, after, 500, opt.Retry)
+		page, err := candidates(ctx, pool, opt.OwnerID, after, 500, opt.Retry)
 		if err != nil {
 			return rep, err
 		}
@@ -156,17 +157,17 @@ ON CONFLICT (blob_id) DO UPDATE SET phash = EXCLUDED.phash, width = EXCLUDED.wid
 }
 
 // candidates lists image blobs with a live path and no hash, by blob id.
-func candidates(ctx context.Context, pool *pgxpool.Pool, after, n int, retry bool) ([]Blob, error) {
+func candidates(ctx context.Context, pool *pgxpool.Pool, owner, after, n int, retry bool) ([]Blob, error) {
 	q := `
 SELECT b.id, b.blake3, b.size, b.mime_type FROM blobs b
- WHERE b.id > $1 AND b.mime_type = ANY($2) AND b.size > 0
+ WHERE b.id > $1 AND b.mime_type = ANY($2) AND b.size > 0 AND ($4::int = 0 OR b.owner_id = $4)
    AND NOT EXISTS (SELECT 1 FROM blob_phash p WHERE p.blob_id = b.id)
    AND EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL)`
 	if !retry {
 		q += ` AND NOT EXISTS (SELECT 1 FROM blob_phash_errors e WHERE e.blob_id = b.id)`
 	}
 	q += ` ORDER BY b.id LIMIT $3`
-	rows, err := pool.Query(ctx, q, after, hashableMimes, n)
+	rows, err := pool.Query(ctx, q, after, hashableMimes, n, owner)
 	if err != nil {
 		return nil, err
 	}

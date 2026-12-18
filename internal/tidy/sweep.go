@@ -10,7 +10,11 @@ import (
 // Sweep flags, for one plan, the operations whose basis no longer matches (spec 09 §7). It is
 // one set-based statement: cheap enough to run whenever a plan is looked at.
 func (s *Store) Sweep(ctx context.Context, planID int64) (int, error) {
-	_, ver, err := s.DB.TidyTaxonomy(ctx)
+	var owner int
+	if err := s.Pool.QueryRow(ctx, `SELECT created_by FROM tidy_plans WHERE id = $1 AND NOT quarantined`, planID).Scan(&owner); err != nil {
+		return 0, err
+	}
+	_, ver, err := s.DB.TidyTaxonomy(ctx, owner)
 	if err != nil {
 		return 0, err
 	}
@@ -21,11 +25,8 @@ func (s *Store) Sweep(ctx context.Context, planID int64) (int, error) {
 // a target may now exist). It is what runs after the folders are rebuilt and periodically; the
 // number of operations that became stale is returned.
 func (s *Store) SweepAll(ctx context.Context) (int, error) {
-	n, err := s.Sweep(ctx, 0)
-	if err != nil {
-		return 0, err
-	}
-	rows, err := s.Pool.Query(ctx, `SELECT id FROM tidy_plans WHERE status <> 'archived' ORDER BY id`)
+	var n int
+	rows, err := s.Pool.Query(ctx, `SELECT id FROM tidy_plans WHERE NOT quarantined AND status <> 'archived' ORDER BY id`)
 	if err != nil {
 		return n, err
 	}
@@ -43,6 +44,11 @@ func (s *Store) SweepAll(ctx context.Context) (int, error) {
 		return n, err
 	}
 	for _, id := range ids {
+		marked, err := s.Sweep(ctx, id)
+		if err != nil {
+			return n, fmt.Errorf("plan %d: %w", id, err)
+		}
+		n += marked
 		if err := s.recompute(ctx, id); err != nil {
 			return n, fmt.Errorf("plan %d: %w", id, err)
 		}

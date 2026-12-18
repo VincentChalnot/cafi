@@ -13,6 +13,7 @@ type dbFacts struct {
 	q         db.Queries
 	s         *Store
 	codes     map[int]string
+	owner     int
 	protected func(code, path string) bool
 	exists    map[PathRef]bool
 	siblings  map[PathRef][]string
@@ -25,16 +26,18 @@ type dbFacts struct {
 }
 
 func (s *Store) newFacts(ctx context.Context, q db.Queries, sourceIDs []int) (*dbFacts, error) {
-	rows, err := q.Conn.Query(ctx, `SELECT id, code FROM sources`)
+	// Every source of the owner: duplicates and protections live beyond the plan's scope.
+	rows, err := q.Conn.Query(ctx, `SELECT id, code, user_id FROM sources WHERE user_id IN (SELECT user_id FROM sources WHERE id = ANY($1))`, sourceIDs)
 	if err != nil {
 		return nil, err
 	}
 	codes := map[int]string{}
+	var owner int
 	var all []int
 	for rows.Next() {
 		var id int
 		var c string
-		if err := rows.Scan(&id, &c); err != nil {
+		if err := rows.Scan(&id, &c, &owner); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -53,7 +56,7 @@ func (s *Store) newFacts(ctx context.Context, q db.Queries, sourceIDs []int) (*d
 	if err != nil {
 		return nil, err
 	}
-	return &dbFacts{q: q, ctx: ctx, s: s, codes: codes, protected: prot, exists: map[PathRef]bool{}, siblings: map[PathRef][]string{}, inProj: map[PathRef]bool{},
+	return &dbFacts{q: q, ctx: ctx, s: s, codes: codes, owner: owner, protected: prot, exists: map[PathRef]bool{}, siblings: map[PathRef][]string{}, inProj: map[PathRef]bool{},
 		srcInProj: map[PathRef]bool{}, maxRel: map[string]int{}, seen: seen, live: map[string][]PathRef{}}, nil
 }
 
@@ -181,7 +184,7 @@ func (f *dbFacts) LivePaths(blake3 string) []PathRef {
 	}
 	rows, err := f.q.Conn.Query(f.ctx, `
 		SELECT fp.source_id, CASE WHEN fp.folder = '' THEN fp.filename ELSE fp.folder || '/' || fp.filename END
-		  FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id WHERE b.blake3 = $1 AND fp.deleted_at IS NULL`, blake3)
+		  FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id WHERE b.blake3 = $1 AND b.owner_id = $2 AND fp.deleted_at IS NULL`, blake3, f.owner)
 	if err != nil {
 		f.fail(err)
 		return nil

@@ -2223,7 +2223,7 @@ record the design of the three specs; nothing is implemented by them.
   in it and the plan needs a new approval, like any change after approval. An executed one is not touched (the executor is a later milestone).
 - **Not done.** No keyboard front (P3 front); bulk is a loop of `PUT` for now.
 
-### D168. Paperless candidates and decisions (V5)
+### D168. Paperless candidates and decisions (V5) — superseded by D249 (removed)
 
 - **The category flag decides, the file decides the rest.** `theme_categories.paperless` marks a validated category; a candidate is a file of a Paperless-taking type
   in or below a folder whose effective verdict is a thematic block of such a category. The exclusions are the spec's (projects, Photos, duplicates beyond the kept path)
@@ -2337,3 +2337,87 @@ record the design of the three specs; nothing is implemented by them.
 - The cause is not lost: every 5xx access-log line (level `error`) carries the request ID, the route, the Go types of the error chain, the PostgreSQL SQLSTATE and constraint name, and whether a
   context was canceled or timed out; never the query, paths, file names, tokens or search bodies. Panics log the ID, route and value type.
 - `CAFI_LOG_SENSITIVE=1` (dangerous, off by default, announced by a warning at startup) also logs the full error text, and the panic value and stack, for debugging.
+
+### D240. One owner per source, one inventory per owner
+
+- **Decision.** A source has exactly one owner (immutable) and a blob belongs to one owner: `blobs.owner_id`, unique with `blake3` (migration 00080), and
+  file paths, imported files and machine tokens can only be bound to the owner's own blobs and sources (triggers). A digest held by two people is two blobs;
+  it is never an authorization and never joins two inventories. A source removed through `cafi-server` is **retired** (`retired_at`), not deleted: audit,
+  decisions and plans keep a valid reference and its code can be reused.
+- **Upgrade.** A single-owner installation keeps every row, derivative and identity; nothing is re-hashed. A digest held by several owners gets one blob per
+  owner and its old derivatives stay on a pathless row that nobody reads (assigning them to the first claimant would be a trust decision nobody made).
+  Down merges the rows again (only on a trusted installation).
+
+### D241. Owner-only authority replaces grants, groups and delegation
+
+- **Decision.** The access list (`grants`, groups and their synchronisation from the provider, decision policy, administrator undo) is removed. The owner of a source
+  is its only administrator, decider and planner; token ceilings and web-token narrowing stay (they can only reduce), and a narrowing or machine binding with
+  no entry means no access, never everything. Migration 00080 deletes the grants and does not restore them on Down.
+- **Why.** Cross-user delegation was the source of the access-control review items (P1-06..09, P1-11, P2-07, P2-10): every private derivative had to be filtered per path
+  for people who were not the owner. Private by construction is simpler to prove than filtered by path.
+
+### D242. Spaces share a selection read-only to individual members
+
+- **Decision.** A space (migration 00081) is owned by one user and has members with `metadata` or `content` access. Selections are a file pinned to its version or a folder
+  included dynamically. Reads go through the views `space_access` and `space_files`, which require the live file, the live source, the enabled owner and the
+  membership. There is no re-sharing and no write by a member. Details in [spaces.md](spaces.md).
+- **Why a file version id.** `file_paths.version_id` changes whenever the path, the blob or the deleted flag changes: a pin cannot follow a replacement, and a file id from an
+  old link stops working instead of opening whatever now sits at the path. The id is an address; every use re-authorizes it.
+
+### D243. Members read public paths only
+
+- **Decision.** A space exposes folders rooted at the name of the selected folder and explicit files at its root; the owner's source and path never leave. The hits of a received
+  file have no hash and no snippet without content access. Search across own and received files is one request (`scope`), personal hits first.
+- **Alternatives rejected.** Merging received files into the blob-grouped personal search (it would expose hashes and private paths); a mirrored copy of the metadata (stale on revocation).
+
+### D244. Previews and downloads are resolved from the file, never from a hash
+
+- **Decision.** `/files/{file_id}/previews/{variant}`, `/availability` and `/download` resolve the file for the caller and pass the exact tuple to the previews service or to
+  `internal/download.Service`, which rechecks it and never uses another holder. `/blobs/{blake3}/preview` resolves the digest among the caller's own blobs only. Renditions
+  made on demand are cached per owner (an Immich thumbnail comes from an inventory claim); renditions made from verified bytes (the artifact store) are keyed by the digest
+  and only served after the access check.
+- **Download.** Content access only, `attachment`, `no-store`, `nosniff`; access is checked again after the transport has opened the file; the rate is limited per user.
+  The transport's errors are told apart (`source_offline`, `original_changed`, `download_busy`, `download_timeout`).
+
+### D245. Spaces need an unrestricted credential
+
+- **Decision.** A web token narrowed to some sources reaches no space (owned or received), search `scope: all` omits received files for it, and `scope: received` is `403`. A space
+  speaks of all of a user's sources, so a partial credential cannot be intersected with it; the safe reading is "no space". `can_manage_spaces` in the session tells the UI.
+
+### D247. Duplicate clusters, builds and decisions belong to one owner
+
+- **Decision.** A source belongs to one user and a blob to one owner (migration 00080). A duplicate build is per owner (`duplicate_builds.owner_id`,
+  migration 00085): two owners with the same content hash or the same source code have separate clusters, scores and histories, and a build for
+  one owner (`cafi-server duplicates build --user`) leaves the other's in place. Every read, decision and count uses the caller's own build.
+- **Upgrade.** A single-owner installation keeps its build. A build over several owners cannot be split (single linkage and the likely original depend on
+  the whole input) and is dropped for a rebuild. Down keeps one build only; the old reader can interpret one.
+- **Operator input.** Directories and Immich credentials given to `duplicates hash` belong to one owner: `--user`, or the only owner when there is one.
+- **Authority.** A cluster decision concerns every copy: the credential needs `decide` on each member, `browse` on each, and `plan` on each copy it
+  removes; otherwise nothing is recorded (a copy it cannot see makes the cluster not found). The decision is the caller's own: a scope cannot decide
+  in another user's name.
+
+### D248. Plans, their history and triage figures are the owner's
+
+- **Decision.** A plan, its operations, events, revisions, the duplicate reviews and the triage figures (decisions per minute, coverage, clusters resolved,
+  quarantined bytes, plan-review counts) are read and written by the user who made them, on the sources they own, through the credential's scope.
+  A legacy plan that reaches another user's source (a delegated plan from before 00080) is `quarantined` (migration 00086): kept for the operator, served to
+  nobody and never assigned by matching a code.
+- **Secondary references.** A `delete_copy` operation and a duplicate review store the source-qualified locations they name (`duplicate_locations`,
+  `locations`, 00086), authorized at read time with the caller's scope. A credential that cannot see every location named by an operation, an
+  event, a revision or a review does not see it; a revision is withheld whole (its checksum covers all of it). History without qualified locations
+  is shown to the unrestricted owner only when the installation has a single owner; ambiguous history is not shown.
+- **Latest word first.** The latest review of a cluster is chosen before the scope is applied, so a credential never reads an older decision the latest one replaced.
+- **Triage.** A card's dependency directories come from the same authorized relation as its other figures: a hidden dependency directory is neither
+  counted nor subtracted twice, and the hidden subtrees inside a visible one come off its weight.
+
+### D249. Paperless is removed from Cafi
+
+- **Decision.** Cafi does not prepare, record or copy documents for Paperless: no `paperless` capability, endpoints, flag on categories, `paperless_decisions`, or
+  `copy_to_paperless` operation (migration 00087). It supersedes D168 and the Paperless choice among the provisional defaults.
+- **Why.** A copy to Paperless is a duplicate of a file Cafi already indexes, a second index of the same documents and a second source of truth for their
+  metadata. Per-document metadata (correspondent, date, type) is a future Cafi extraction by the LLM, kept in Cafi.
+- **Data.** The migration deletes the `copy_to_paperless` operations with their events (none was ever executed), drops the decisions and the category flag, and
+  removes the empty manual "Paperless" plans that were never approved. Approved `tidy_revisions` are immutable and keep the kind they recorded. Down restores the
+  schema (table, column, kind) but not the deleted data.
+- **Consequences.** The review items on Paperless confirmation and send races (P1-07, P1-13) no longer apply. Spec 09 §2.6 and T7 and spec 10 §D and V5 are
+  marked removed and keep their numbers.

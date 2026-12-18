@@ -225,8 +225,7 @@ explicitly approved, separate step run by the client. The specs: `specs/09-tidy-
 | 2 | **T2, T3** conflicts, state machine, staleness | 09 | |
 | 3 | **V3, V4, T4** dedup decisions, project catalogue, approval + revision + dry-run rendering | 10 §B–C, 09 | v1 ends here: *everything proposed and approved, nothing executed* |
 | 3 | **V6** plan review UI | 10 §E | |
-| 3 | **V5** admin documents → Paperless (candidates and decisions) | 10 §D | execution is T7 |
-| 4 (v2) | **T5** executor in the client (dry-run, journal, undo, quarantine, signed revisions), **T6** carry-over/files/cross-source, **T7** Paperless copy | 09 §8 | a separate module with its own approval; only after the review has been used on real plans |
+| 4 (v2) | **T5** executor in the client (dry-run, journal, undo, quarantine, signed revisions), **T6** carry-over/files/cross-source | 09 §8 | a separate module with its own approval; only after the review has been used on real plans |
 | 4 (v2) | **I4–I5** CLI device grant, bearer validation, MCP resource server; **I6** multi-org | 11 | I4/I5 are v1 deliverables of the identity track but land after the UI needs |
 
 Measured by decisions/minute and volume freed (spec 10 §F), not by features shipped.

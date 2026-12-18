@@ -32,10 +32,10 @@ func TestTidyPlanCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cat int
-	if err := pool.QueryRow(ctx, `INSERT INTO theme_categories (canonical, status) VALUES ('Impôts', 'validated') RETURNING id`).Scan(&cat); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO theme_categories (owner_id, canonical, status) VALUES ($1, 'Impôts', 'validated') RETURNING id`, uid).Scan(&cat); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO theme_labels (label, display, category_id) VALUES ('impots', 'impots', $1)`, cat); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO theme_labels (owner_id, label, display, category_id) VALUES ($1, 'impots', 'impots', $2)`, uid, cat); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := d.InsertDecision(ctx, db.Decision{SourceID: src, NodeType: db.NodeFolder, Path: "Downloads/Impots", Kind: db.KindBlock, Theme: "impots", Confidence: 0.9, Source: db.SrcLLM, InputHash: "h"}); err != nil {

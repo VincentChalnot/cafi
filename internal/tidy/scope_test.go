@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/VincentChalnot/cafi/internal/authz"
-	"github.com/VincentChalnot/cafi/internal/db"
 )
 
 // A partner who may browse and plan on home, except Perso, must never learn what is in Perso from
@@ -16,15 +15,7 @@ func TestAPlanNeverShowsWhatTheReaderCannotSee(t *testing.T) {
 	w := household(t)
 	ctx := context.Background()
 	p, _ := w.plan(CreateRequest{})
-	for _, g := range []db.NewGrant{
-		{UserID: &w.partner, SourceID: w.home, Perms: []authz.Perm{authz.Browse, authz.Plan, authz.Approve}},
-		{UserID: &w.partner, SourceID: w.home, Prefix: "Perso", Deny: true, Perms: authz.All},
-	} {
-		if _, err := w.d.AddGrant(ctx, g); err != nil {
-			t.Fatal(err)
-		}
-	}
-	partner := w.scopeOf(w.partner)
+	partner := w.narrowed([]authz.Perm{authz.Browse, authz.Plan, authz.Approve}, "Perso")
 
 	rows, total, err := w.store.ListOps(ctx, partner, p.ID, OpFilter{Limit: 100})
 	if err != nil {
@@ -48,7 +39,7 @@ func TestAPlanNeverShowsWhatTheReaderCannotSee(t *testing.T) {
 	if _, err := w.store.GetOp(ctx, partner, p.ID, hidden.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetOp on a hidden operation: %v", err)
 	}
-	if _, err := w.store.PatchOp(ctx, partner, w.partner, p.ID, hidden.ID, OpPatch{State: str(StateRejected)}); !errors.Is(err, ErrNotFound) {
+	if _, err := w.store.PatchOp(ctx, partner, w.vincent, p.ID, hidden.ID, OpPatch{State: str(StateRejected)}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("PatchOp on a hidden operation: %v", err)
 	}
 	ov, err := w.store.Overview(ctx, partner, p.ID)
@@ -71,7 +62,7 @@ func TestAPlanNeverShowsWhatTheReaderCannotSee(t *testing.T) {
 		}
 	}
 	// A bulk accept by the partner leaves the hidden operation alone.
-	if _, err := w.store.Bulk(ctx, partner, w.partner, p.ID, BulkRequest{Action: "reject"}); err != nil {
+	if _, err := w.store.Bulk(ctx, partner, w.vincent, p.ID, BulkRequest{Action: "reject"}); err != nil {
 		t.Fatal(err)
 	}
 	if o := w.op(p.ID, "Perso/Secret"); o.State != StateProposed {
@@ -104,21 +95,18 @@ func TestPlanPermissions(t *testing.T) {
 	w := household(t)
 	ctx := context.Background()
 	p, _ := w.plan(CreateRequest{})
-	if _, err := w.d.AddGrant(ctx, db.NewGrant{UserID: &w.partner, SourceID: w.home, Perms: []authz.Perm{authz.Browse}}); err != nil {
-		t.Fatal(err)
-	}
-	viewer := w.scopeOf(w.partner)
-	if _, _, err := w.store.CreatePlan(ctx, viewer, w.partner, CreateRequest{Name: "mine"}); !errors.Is(err, ErrForbidden) {
+	viewer := w.narrowed([]authz.Perm{authz.Browse})
+	if _, _, err := w.store.CreatePlan(ctx, viewer, w.vincent, CreateRequest{Name: "mine"}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("a viewer creates a plan: %v", err)
 	}
 	app := w.op(p.ID, "Downloads/myapp")
-	if _, err := w.store.PatchOp(ctx, viewer, w.partner, p.ID, app.ID, OpPatch{State: str(StateAccepted)}); !errors.Is(err, ErrForbidden) {
+	if _, err := w.store.PatchOp(ctx, viewer, w.vincent, p.ID, app.ID, OpPatch{State: str(StateAccepted)}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("a viewer edits: %v", err)
 	}
-	if _, err := w.store.Regenerate(ctx, viewer, w.partner, p.ID); !errors.Is(err, ErrForbidden) {
+	if _, err := w.store.Regenerate(ctx, viewer, w.vincent, p.ID); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("a viewer regenerates: %v", err)
 	}
-	if res, err := w.store.Bulk(ctx, viewer, w.partner, p.ID, BulkRequest{Action: "reject"}); err != nil || res.Changed != 0 {
+	if res, err := w.store.Bulk(ctx, viewer, w.vincent, p.ID, BulkRequest{Action: "reject"}); err != nil || res.Changed != 0 {
 		t.Fatalf("a viewer's bulk changed something: %+v %v", res, err)
 	}
 	if err := w.store.UpdatePlan(ctx, viewer, p.ID, "x", ""); !errors.Is(err, ErrForbidden) {

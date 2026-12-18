@@ -9,9 +9,8 @@ import (
 
 // systemMethods run as the system over whole plans: no caller's view applies to them.
 var systemMethods = map[string]string{
-	"Sweep":      "staleness is a fact of the index, flagged for every plan; reads are filtered by the reader's scope",
-	"SweepAll":   "the same, after a rebuild or periodically",
-	"ClusterKey": "an identifier of a cluster, computed from its members; callers check the cluster is visible first",
+	"Sweep":    "staleness is a fact of the index, flagged for every plan; reads are filtered by the reader's scope",
+	"SweepAll": "the same, after a rebuild or periodically",
 }
 
 // Every Store method that reads or changes a plan takes the caller's authz.Scope: a new one without

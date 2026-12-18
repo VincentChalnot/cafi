@@ -314,7 +314,8 @@ func (s *Store) overview(ctx context.Context, sc authz.Scope, p *Plan) (*PlanOve
 
 // ListPlans returns the plans the caller may see.
 func (s *Store) ListPlans(ctx context.Context, sc authz.Scope) ([]PlanOverview, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT `+planColumns+` FROM tidy_plans p JOIN users u ON u.id = p.created_by ORDER BY p.id DESC`)
+	rows, err := s.Pool.Query(ctx, `SELECT `+planColumns+` FROM tidy_plans p JOIN users u ON u.id = p.created_by
+		WHERE p.created_by = $1 AND NOT p.quarantined ORDER BY p.id DESC`, sc.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -333,11 +334,8 @@ func (s *Store) ListPlans(ctx context.Context, sc authz.Scope) ([]PlanOverview, 
 	}
 	var out []PlanOverview
 	for _, p := range plans {
-		if _, err := s.loadPlan(ctx, sc, p.ID); err != nil {
-			if err == ErrNotFound {
-				continue
-			}
-			return nil, err
+		if !p.readable(sc) {
+			continue
 		}
 		o, err := s.overview(ctx, sc, p)
 		if err != nil {
@@ -425,6 +423,9 @@ func opFolderOf(o OpRow) string {
 // collision. Accepting needs the operation to be neither stale nor blocked; an edit is applied and its
 // conflicts returned even when the accept is refused.
 func (s *Store) PatchOp(ctx context.Context, sc authz.Scope, userID int, planID, opID int64, patch OpPatch) (*PatchResult, error) {
+	if _, err := s.loadPlan(ctx, sc, planID); err != nil {
+		return nil, err
+	}
 	want := ""
 	if patch.State != nil {
 		want = *patch.State

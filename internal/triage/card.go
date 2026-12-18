@@ -160,7 +160,7 @@ func (s *Store) Card(ctx context.Context, sc authz.Scope, userID int, f *db.Fold
 		c.Project = f.Project.Type
 	}
 	// Dependency directories are nobody's work: out of the figures, mentioned with their weight.
-	uses, err := s.DB.DependencyUses(ctx, f)
+	uses, err := s.DB.VisibleDependencyUses(ctx, sc, f)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +218,7 @@ func (s *Store) Card(ctx context.Context, sc authz.Scope, userID int, f *db.Fold
 	if err := s.fillContext(ctx, sc, f, c); err != nil {
 		return nil, err
 	}
-	if c.Proposed, err = s.proposed(ctx, f); err != nil {
+	if c.Proposed, err = s.proposed(ctx, sc.UserID, f); err != nil {
 		return nil, err
 	}
 	if !hasHoleBelow(sc, f) {
@@ -362,14 +362,14 @@ func (s *Store) fillContext(ctx context.Context, sc authz.Scope, f *db.Folder, c
 }
 
 // proposed is where an active plan would put the folder.
-func (s *Store) proposed(ctx context.Context, f *db.Folder) (*Destination, error) {
+func (s *Store) proposed(ctx context.Context, owner int, f *db.Folder) (*Destination, error) {
 	var d Destination
 	err := s.Pool.QueryRow(ctx, `
 		SELECT o.plan_id, o.dst_path, coalesce(o.basis->>'rule', ''), o.state
 		  FROM tidy_ops o JOIN tidy_plans p ON p.id = o.plan_id
-		 WHERE p.status <> 'archived' AND o.src_source_id = $1 AND o.src_path = $2 AND o.node_type = 'folder'
+		 WHERE p.status <> 'archived' AND p.created_by = $3 AND NOT p.quarantined AND o.src_source_id = $1 AND o.src_path = $2 AND o.node_type = 'folder'
 		   AND o.kind IN ('move_folder', 'archive_project', 'merge_folders') AND o.state IN ('proposed', 'accepted', 'edited') AND o.dst_path IS NOT NULL
-		 ORDER BY o.id DESC LIMIT 1`, f.SourceID, f.Path).Scan(&d.PlanID, &d.Path, &d.Rule, &d.State)
+		 ORDER BY o.id DESC LIMIT 1`, f.SourceID, f.Path, owner).Scan(&d.PlanID, &d.Path, &d.Rule, &d.State)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -386,7 +386,7 @@ func (s *Store) alternatives(ctx context.Context, sc authz.Scope, f *db.Folder) 
 	if err != nil || vec == nil {
 		return []Alternative{}, nil // the card stands without them
 	}
-	tax, _, err := s.DB.TidyTaxonomy(ctx)
+	tax, _, err := s.DB.TidyTaxonomy(ctx, sc.UserID)
 	if err != nil {
 		return nil, err
 	}

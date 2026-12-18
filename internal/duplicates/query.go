@@ -30,13 +30,11 @@ func (a *args) add(v any) string {
 	return fmt.Sprintf("$%d", len(a.vals))
 }
 
-const lastBuild = `c.build_id = (SELECT max(id) FROM duplicate_builds)`
-
 // scopedClusters is the SQL prefix "WITH vis AS (...), agg AS (...)": vis are the
 // visible members of the clusters of the last build (optionally of one kind, one
 // cluster, one source code), agg the clusters they make up with their visible figures.
 func scopedClusters(sc authz.Scope, a *args, source, kind string, clusterID int64) string {
-	where := lastBuild
+	where := "c.build_id = (SELECT id FROM duplicate_builds WHERE owner_id = " + a.add(sc.UserID) + ")"
 	if kind != "" {
 		where += " AND c.kind = " + a.add(kind)
 	}
@@ -86,7 +84,7 @@ func (s *Store) Summary(ctx context.Context, sc authz.Scope, source string) (*Su
 	out := &Summary{Kinds: map[string]KindSummary{"exact": {}, "near": {}, "visual": {}}}
 	var built *string
 	var params []byte
-	err := s.Pool.QueryRow(ctx, `SELECT to_char(built_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), params FROM duplicate_builds ORDER BY id DESC LIMIT 1`).Scan(&built, &params)
+	err := s.Pool.QueryRow(ctx, `SELECT to_char(built_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), params FROM duplicate_builds WHERE owner_id = $1`, sc.UserID).Scan(&built, &params)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -326,7 +324,7 @@ func (s *Store) ForBlob(ctx context.Context, sc authz.Scope, blake3 string, thre
 	var blobID int
 	var ba args
 	err := s.Pool.QueryRow(ctx, `
-SELECT b.id FROM blobs b WHERE b.blake3 = `+ba.add(blake3)+` AND EXISTS (
+SELECT b.id FROM blobs b WHERE b.blake3 = `+ba.add(blake3)+` AND b.owner_id = `+ba.add(sc.UserID)+` AND EXISTS (
   SELECT 1 FROM file_paths fp
    WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND `+sc.Cond(authz.Browse, ba.add, "fp.source_id", "fp.folder")+`)`, ba.vals...).Scan(&blobID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -387,7 +385,7 @@ SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int,
 	nrows, err := s.Pool.Query(ctx, `
 SELECT b.blake3, b.size, b.mime_type, p.width, p.height, bit_count((p.phash # `+na.add(h)+`)::bit(64))::int AS dist
   FROM blob_phash p JOIN blobs b ON b.id = p.blob_id
- WHERE p.blob_id <> `+na.add(blobID)+` AND NOT p.flat
+ WHERE p.blob_id <> `+na.add(blobID)+` AND NOT p.flat AND b.owner_id = `+na.add(sc.UserID)+`
    AND (p.band0 = ANY(`+na.add(b0)+`) OR p.band1 = ANY(`+na.add(b1)+`) OR p.band2 = ANY(`+na.add(b2)+`) OR p.band3 = ANY(`+na.add(b3)+`))
    AND bit_count((p.phash # $1)::bit(64)) <= `+na.add(threshold)+`
    AND EXISTS (SELECT 1 FROM file_paths fp

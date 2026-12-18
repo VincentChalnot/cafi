@@ -80,14 +80,14 @@ func TestMarkingAProjectArchivedProposesItAndUnmarkingWithdraws(t *testing.T) {
 	if w1, err := w.store.SyncArchive(ctx, w.sc, w.vincent, f, false); err != nil || w1.Action != ArchiveWithdrawn {
 		t.Fatalf("%+v %v", w1, err)
 	}
-	if live, _ := w.store.liveArchiveOps(ctx, f.SourceID, f.Path); len(live) != 0 {
+	if live, _ := w.store.liveArchiveOps(ctx, w.vincent, f.SourceID, f.Path); len(live) != 0 {
 		t.Fatalf("%v", live)
 	}
 	// A regeneration does not bring it back: the person's word changed.
 	if _, err := w.store.Regenerate(ctx, w.sc, w.vincent, plan.ID); err != nil {
 		t.Fatal(err)
 	}
-	if live, _ := w.store.liveArchiveOps(ctx, f.SourceID, f.Path); len(live) != 0 {
+	if live, _ := w.store.liveArchiveOps(ctx, w.vincent, f.SourceID, f.Path); len(live) != 0 {
 		t.Fatalf("an operation came back: %v", live)
 	}
 }
@@ -113,28 +113,21 @@ func TestArchivingAFolderTheProposerCannotMoveSaysWhy(t *testing.T) {
 func TestArchivingWithoutThePlanPermissionOnlyRecordsTheState(t *testing.T) {
 	w := catalogueWorld(t)
 	ctx := context.Background()
-	for _, g := range []db.NewGrant{
-		{UserID: &w.partner, SourceID: w.home, Perms: []authz.Perm{authz.Browse, authz.Decide}},
-	} {
-		if _, err := w.d.AddGrant(ctx, g); err != nil {
-			t.Fatal(err)
-		}
-	}
-	partner := w.scopeOf(w.partner)
+	partner := w.narrowed([]authz.Perm{authz.Browse, authz.Decide})
 	f, err := w.d.GetFolderByPath(ctx, partner, "home", "Projets/old")
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := w.d.SetProjectState(ctx, partner, w.partner, f, db.ProjectArchived, "")
-	if err != nil || st.DecidedBy == nil || *st.DecidedBy != "partner" {
+	st, err := w.d.SetProjectState(ctx, partner, w.vincent, f, db.ProjectArchived, "")
+	if err != nil || st.DecidedBy == nil || *st.DecidedBy != "vincent" {
 		t.Fatalf("%+v %v", st, err)
 	}
-	out, err := w.store.SyncArchive(ctx, partner, w.partner, f, true)
+	out, err := w.store.SyncArchive(ctx, partner, w.vincent, f, true)
 	if err != nil || out.Action != ArchiveNone || out.Reason != "no_plan_permission" {
 		t.Fatalf("%+v %v", out, err)
 	}
 	// Without decide, not even the state.
-	if _, err := w.d.SetProjectState(ctx, authz.Scope{}, w.partner, f, db.ProjectActive, ""); !errors.Is(err, db.ErrNoPermission) {
+	if _, err := w.d.SetProjectState(ctx, authz.Scope{}, w.vincent, f, db.ProjectActive, ""); !errors.Is(err, db.ErrNoPermission) {
 		t.Fatalf("%v", err)
 	}
 	// Only project roots have a state.

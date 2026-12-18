@@ -57,7 +57,6 @@ work and never resets a person's choice.
 | `mixed` | nothing: a mixed folder is a container, left where it is; its children are proposed on their own verdicts |
 | `file` decisions inside a mixed folder (C7 file batches) | `move_file`, **v2** (T6): v1 reports them but proposes nothing, because moving single files out of a folder breaks the "folders move as blocks" model that makes plans reviewable |
 | a duplicate cluster a person resolved (spec 10 §B) | `delete_copy` (quarantine) for each path that is not kept |
-| admin documents a person selected (spec 10 §D) | `copy_to_paperless` (copy, **v2** execution) |
 | two folders a person said are the same subject | `merge_folders` (§2.4) |
 | `unknown`, below `min_confidence`, `needs_review` | nothing; the node is a triage card |
 
@@ -117,13 +116,9 @@ dependent operation*, never implied.
 - The destination is not a tree path: it is the quarantine location computed by the executor
   (`dst_path` is null; the journal records it).
 
-### 2.6 `copy_to_paperless` (v2, T7)
+### 2.6 Removed: `copy_to_paperless`
 
-*Copy*, never a move: the file stays where it is. Destination is not a path of a Cafi source but
-the consumption directory of a configured Paperless instance (`paperless.consume_dir`, known to
-the executing client). Fields: BLAKE3, suggested title/correspondent/tags from the verdict
-(informational, written to the plan, not interpreted by Paperless unless the API upload variant is
-added later). Reversible only while the file is still in the consume directory.
+There is no copy-to-Paperless operation (D249): a copy to another index is a second source of truth. Operation numbering is kept.
 
 ### 2.7 What is not an operation
 
@@ -468,7 +463,7 @@ CREATE TABLE tidy_ops (
     id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     plan_id       BIGINT NOT NULL REFERENCES tidy_plans(id) ON DELETE CASCADE,
     seq           INT NOT NULL,
-    kind          TEXT NOT NULL CHECK (kind IN ('move_folder','move_file','merge_folders','archive_project','delete_copy','copy_to_paperless')),
+    kind          TEXT NOT NULL CHECK (kind IN ('move_folder','move_file','merge_folders','archive_project','delete_copy')),
     state         TEXT NOT NULL DEFAULT 'proposed' CHECK (state IN ('proposed','accepted','edited','rejected','applied','failed','undone')),
     node_type     TEXT NOT NULL CHECK (node_type IN ('folder','file')),
     src_source_id INT NOT NULL REFERENCES sources(id),
@@ -536,7 +531,7 @@ Also: `rescan_log.tidy_stale INT`, and (spec 10) `dedup_reviews`, `project_state
 
 ## 10. API (proposed, `capability: tidy`)
 
-All under the user's grants (spec 11): reading needs `browse`, editing operations `plan`,
+All of the owner's own plans, through the credential's scope (spec 11, D248): reading needs `browse`, editing operations `plan`,
 approval `approve`. JSON conventions of `docs/api.md`.
 
 | endpoint | content |
@@ -608,9 +603,8 @@ Each milestone: branch + PR, migrations ≥ 00040, decisions after D136, CI gree
 - **Accept**: after apply + scan, no moved folder is reclassified and no moved blob re-extracted (request and
   processor-run counters unchanged); decisions follow with `carry_over`.
 
-### T7 — Paperless copy (v2)
-- `copy_to_paperless` execution into a configured consume directory, journaled, verified, undone while present.
-- **Accept**: file copied once (re-run is a no-op by BLAKE3), source untouched, journal and undo cover it.
+### T7 — removed (D249)
+The Paperless copy no longer exists; the milestone number is kept.
 
 ## 12. Open questions
 

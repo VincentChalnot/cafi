@@ -75,12 +75,12 @@ func TestTheCardCarriesTheEvidence(t *testing.T) {
 func TestACheckedCardSaysWhoDecidedBefore(t *testing.T) {
 	w := household(t)
 	ctx := context.Background()
-	if _, err := w.store.Curator.Correct(ctx, w.partner, w.home, db.NodeFolder, "Downloads/Divers 2021", db.KindBlock, "Vacances", "à la mer"); err != nil {
+	if _, err := w.store.Curator.Correct(ctx, w.vincent, w.home, db.NodeFolder, "Downloads/Divers 2021", db.KindBlock, "Vacances", "à la mer"); err != nil {
 		t.Fatal(err)
 	}
 	w.exec(`INSERT INTO review_flags (source_id, path, reason, change_ratio, flagged_at) VALUES ($1, 'Downloads/Divers 2021', 'content_changed', 0.5, now() + interval '1 second')`, w.home)
 	c := w.card("Downloads/Divers 2021")
-	if c.Previous == nil || c.Previous.By != "partner" || c.Previous.Theme != "Vacances" || c.Previous.Note != "à la mer" {
+	if c.Previous == nil || c.Previous.By != "vincent" || c.Previous.Theme != "Vacances" || c.Previous.Note != "à la mer" {
 		t.Fatalf("%+v", c.Previous)
 	}
 }
@@ -88,15 +88,12 @@ func TestACheckedCardSaysWhoDecidedBefore(t *testing.T) {
 func TestPreviewsAreOfferedOnlyToThoseWhoMayReadContent(t *testing.T) {
 	w := household(t)
 	ctx := context.Background()
-	if _, err := w.d.AddGrant(ctx, db.NewGrant{UserID: &w.partner, SourceID: w.home, Perms: []authz.Perm{authz.Browse}}); err != nil {
-		t.Fatal(err)
-	}
-	partner := w.scopeOf(w.partner)
+	partner := w.narrowed([]authz.Perm{authz.Browse})
 	f, err := w.d.GetFolderByPath(ctx, partner, "home", "Downloads/Divers 2021")
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := w.store.Card(ctx, partner, w.partner, f)
+	c, err := w.store.Card(ctx, partner, w.vincent, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +117,7 @@ func (fakeEmbedder) QueryVector(_ context.Context, q string) ([]float32, error) 
 	}
 	return []float32{0, 0, 1}, nil
 }
-func (fakeEmbedder) LabelVectors(context.Context, []string) (map[string][]float32, error) {
+func (fakeEmbedder) LabelVectors(context.Context, int, []string) (map[string][]float32, error) {
 	return nil, nil
 }
 
@@ -133,7 +130,7 @@ func TestAlternativesAndSimilaritySeeMeaning(t *testing.T) {
 	w.rebuild()
 	w.exec(`INSERT INTO embedding_models (code, dimension, active) VALUES ('fake', 3, true)`)
 	for _, c := range []struct{ canonical, label string }{{"Vacances", "vacances"}, {"Impôts", "impots"}, {"Brouillon", "brouillon"}} {
-		w.exec(`WITH c AS (INSERT INTO theme_categories (canonical, status) VALUES ($1, 'validated') RETURNING id) INSERT INTO theme_labels (label, display, category_id) SELECT $2, $2, id FROM c`, c.canonical, c.label)
+		w.exec(`WITH c AS (INSERT INTO theme_categories (owner_id, canonical, status) VALUES ($3, $1, 'validated') RETURNING id) INSERT INTO theme_labels (owner_id, label, display, category_id) SELECT $3, $2, $2, id FROM c`, c.canonical, c.label, w.vincent)
 	}
 	defaults, _ := aiconfig.Parse(nil, "defaults")
 	cur, err := classify.NewCurator(w.d, fakeEmbedder{}, defaults.Classify, nil)
@@ -161,5 +158,54 @@ func TestAlternativesAndSimilaritySeeMeaning(t *testing.T) {
 	}
 	if len(got) != 1 || got["Trip/CorseBis"] != "[similar_signature] 1" {
 		t.Fatalf("similar %v", got)
+	}
+}
+
+// A hidden subtree must neither show up in a card nor be subtracted from it twice: the card of a visible folder
+// is the card it would have if the hidden folders did not exist, dependency directories included.
+func TestHiddenDependencyDirectoriesDoNotShapeACard(t *testing.T) {
+	ctx := context.Background()
+	build := func(withHidden bool) *world {
+		w := newWorld(t)
+		w.file("Docs/Public", "a.txt", 100, "text/plain")
+		w.file("Docs/app", "main.go", 200, "text/plain")
+		w.file("Docs/app/node_modules/dep", "d.js", 1_000, "text/javascript")
+		if withHidden {
+			w.file("Docs/Private/tool", "main.go", 300, "text/plain")
+			w.file("Docs/Private/tool/node_modules/big", "b.js", 40_000_000, "text/javascript")
+			w.file("Docs/Private/vendor/lib", "l.go", 7_000_000, "text/plain")
+			// A hidden subtree inside a visible dependency directory.
+			w.file("Docs/app/node_modules/secret", "s.js", 5_000_000, "text/javascript")
+		}
+		w.rebuild()
+		return w
+	}
+	card := func(w *world, sc authz.Scope) *Card {
+		f, err := w.d.GetFolderByPath(ctx, sc, "home", "Docs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := w.store.Card(ctx, sc, w.vincent, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	hidden := build(true)
+	got := card(hidden, hidden.narrowed([]authz.Perm{authz.Browse, authz.Content}, "Docs/Private", "Docs/app/node_modules/secret"))
+	want := card(build(false), build(false).sc)
+	if got.Files != want.Files || got.Bytes != want.Bytes || got.DependencyBytes != want.DependencyBytes || got.DependencyDirs != want.DependencyDirs {
+		t.Errorf("hidden data shapes the card: files %d/%d bytes %d/%d dependency bytes %d/%d dirs %d/%d", got.Files, want.Files, got.Bytes, want.Bytes,
+			got.DependencyBytes, want.DependencyBytes, got.DependencyDirs, want.DependencyDirs)
+	}
+	if got.Bytes < 0 || got.Files < 0 || want.DependencyBytes != 1_000 || want.Bytes != 300 {
+		t.Errorf("figures: %+v (reference %+v)", got, want)
+	}
+	if len(got.Types) != len(want.Types) {
+		t.Errorf("types differ: %+v / %+v", got.Types, want.Types)
+	}
+	// The owner sees all of it.
+	if own := card(hidden, hidden.sc); own.DependencyBytes != 45_001_000 || own.DependencyDirs != 2 {
+		t.Errorf("owner: %+v", own)
 	}
 }

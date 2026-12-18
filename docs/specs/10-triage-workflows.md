@@ -15,7 +15,7 @@ do it: the review lists are filters, not a way of working. This spec is written 
 | **A. Triage** | "Tell me which folders I must look at first, and let me settle them quickly." | the bytes of the archive covered by a human decision or a confident verdict grow every session; the queue's top is always the most valuable question |
 | **B. Dedup** | "Free the space the copies take, without losing the good one." | clusters resolved, GB planned then freed; nobody ever lost the last copy |
 | **C. Project catalogue** | "What projects do I have, which are alive, which can go to the archive?" | every project root is `active` / `archived` / `abandoned`; archived ones have a move proposed |
-| **D. Admin documents → Paperless** | "My invoices, taxes, contracts belong in Paperless, not on the NAS." | admin documents selected, copied once, never twice |
+| ~~D. Admin documents → Paperless~~ | removed (D249) | |
 | **E. Plan review** | "Show me what the tidy would do, by area, and let me approve it area by area." | a revision approved for a subtree, every operation looked at or bulk-accepted knowingly |
 
 Common principles:
@@ -188,7 +188,7 @@ Today's view (C12) lists clusters and members. The workflow adds **a decision pe
 - Near clusters: members are different blobs; `K` quarantines the paths of the others. Because they are *different
   files*, `K` on a near cluster asks for confirmation the first time per session (`Enter` to confirm, with the
   sizes freed), and a cluster whose members live in a protected/Immich subtree is read-only ("handled by Immich").
-- A cluster decision is stored in `dedup_reviews` and **survives rebuilds**: the key of a cluster is the sorted
+- A cluster decision is the owner's, stored in `dedup_reviews` with the source-qualified locations it names (D248), and **survives rebuilds**: the key of a cluster is the sorted
   set of its BLAKE3s (near/visual) or the blob (exact), so a rebuild with a moved threshold that yields the same
   set finds the decision; a changed set is a new cluster.
 - API: `POST /api/v1/duplicates/clusters/{id}/decision` `{action: keep|keep_all|not_duplicates, keep: [blake3|path…],
@@ -218,27 +218,10 @@ project_states(source_id, path, state: active | archived | abandoned | unsure, n
 - API: `GET /api/v1/projects?state=&idle_for=` (extends the existing list), `PUT /api/v1/projects/{folder_id}/state`.
 - **Success**: share of project roots with a non-`unsure` state; bytes sitting in archived projects.
 
-## D. Administrative documents → Paperless
+## D. Removed: administrative documents → Paperless
 
-Goal: find the documents that belong in a document manager, select them, and **copy** them (never move) to
-Paperless. Cafi does not run Paperless; it prepares and, v2, copies into its consume directory (spec 09 §2.6).
-
-- **Candidates**: files (PDF, images, `docx/odt`) in folders whose verdict falls in a taxonomy category flagged
-  `paperless: true` (a boolean on `theme_categories`, set in the taxonomy screen: *Impôts*, *Factures*, *Santé*,
-  *Contrats*, *Banque*…), plus any file a person adds. Exclusions: already in Paperless (below), inside projects,
-  Photos, duplicates beyond the kept path (a cluster of identical invoices sends **one** file).
-- **Already in Paperless**: an optional read-only integration (`[paperless] url, token_env`) that lists document
-  checksums; Paperless stores a content hash of the original (SHA-256/MD5 depending on version), Cafi stores
-  BLAKE3. So the comparison needs Cafi to also compute that hash for candidates (a processor, only for candidates:
-  cheap), **open question 1**. Until then, "sent" is tracked in Cafi (`paperless_sent`).
-- **Queue**: card = the document's first page preview (§G), extracted text excerpt, suggested type/title/tags from
-  the folder verdict and the text (informational), the folder context.
-- Keyboard: `p` **send** (adds a `copy_to_paperless` operation, `accepted`), `n` **not an admin document** (remember,
-  per file), `P` send the **whole folder** (every candidate in it, after a count confirmation), `t` edit title/tags,
-  `z`, `j/k`, `?`.
-- API: `GET /api/v1/paperless/candidates?source&path&limit&cursor`, `POST /api/v1/paperless/decisions`
-  `{blake3s|folder_id, action: send|not_admin}`. Needs `content` (to see previews/excerpts) and `plan`.
-- **Success**: documents selected per minute; share of candidate documents settled; duplicates sent = 0.
+Cafi no longer prepares copies for Paperless (D249): a copy is a duplicate, a second index and a second source of truth. Per-document
+metadata (correspondent, date, type) will come from a Cafi LLM extraction, kept in Cafi. Workflow letters are kept.
 
 ## E. Plan review
 
@@ -285,7 +268,6 @@ Computed from existing append-only data plus `triage_batches`, `tidy_op_events`,
 | B dedup | **volume freed** | `reclaimable_bytes` of resolved clusters: *planned* (operations accepted), *approved*, *applied* (v2) |
 |  | clusters/minute, share of recoverable bytes resolved, last-copy refusals (must stay 0 *by construction*: a test, not a hope) | |
 | C catalogue | projects with a state ÷ projects; bytes in `archived` | |
-| D Paperless | documents settled/minute; sent; "not admin" rate | |
 | E plan review | operations/minute; first-approval latency; stale-before-approval rate; bulk share | |
 
 Targets to be **validated on real use**, not promised: triage ≥ 4 decisions/minute single, ≥ 20 folders/minute with
@@ -374,7 +356,7 @@ NAS; cache hit does not re-run the tool; no log line contains a path or a name.
 | **V2 triage queue** | queue, card, decisions with batches and undo, similar siblings, stats, keyboard UI | impact order verified on the fixtures; a decided parent removes children; batch undo restores effective decisions; a second user's decision on the same node follows spec 11 §6; keyboard map tested (component tests on the key handler) |
 | **V3 dedup decisions** | `dedup_reviews`, cluster decision, operations into the plan | spec 09 T4 criteria; resolved clusters survive a rebuild; "not duplicates" survives |
 | **V4 project catalogue** | `project_states`, suggestions, archive operation | states append-only; archive proposal created and withdrawn; idle suggestion deterministic |
-| **V5 admin documents → Paperless** | candidates, `paperless` flag on categories, decisions; execution is spec 09 T7 | candidates exclude projects/Photos/duplicates; decisions idempotent |
+| ~~V5~~ | removed (D249) | |
 | **V6 plan review UI** | spec 09 T2–T4 screens | the keyboard map; approval dialog refuses stale/blocked |
 
 V1 can start now (nothing depends on it). V2 and V6 need spec 11's permission and attribution layers (I2, I3) at
@@ -382,9 +364,7 @@ least in their "single household" form.
 
 ## I. Open questions
 
-1. The hash Paperless uses for already-present documents (§D): compute it for candidates, or call Paperless's
-   upload dedup and accept a rejected duplicate?
-2. Should triage ever auto-accept (≥ 0.95 and "similar siblings all human-confirmed")? Proposed: **no** in v1; a
+1. Should triage ever auto-accept (≥ 0.95 and "similar siblings all human-confirmed")? Proposed: **no** in v1; a
    configured threshold for a later "auto-confirm and show me the sample" mode.
-3. Thumbnails of videos from `remote` sources need the file pulled: acceptable at low priority, or restrict
+2. Thumbnails of videos from `remote` sources need the file pulled: acceptable at low priority, or restrict
    video posters to local sources?

@@ -63,6 +63,22 @@ func (w *world) reload() {
 	w.sc = sc
 }
 
+// narrowed is a credential of vincent restricted to the given permissions of home, with the denied subtrees
+// hidden: the only way someone sees less than the owner (a source belongs to one user).
+func (w *world) narrowed(perms []authz.Perm, hidden ...string) authz.Scope {
+	w.t.Helper()
+	return w.narrowedBy([]authz.Narrow{{SourceID: w.home, Perms: perms}}, hidden...)
+}
+
+func (w *world) narrowedBy(narrow []authz.Narrow, hidden ...string) authz.Scope {
+	w.t.Helper()
+	var denies []authz.Grant
+	for _, h := range hidden {
+		denies = append(denies, authz.Grant{SourceID: w.home, Prefix: h, Deny: true, Perms: authz.All})
+	}
+	return authz.Compile(w.vincent, []int{w.home}, denies, narrow, false)
+}
+
 func (w *world) scopeOf(user int) authz.Scope {
 	w.t.Helper()
 	sc, err := w.d.LoadScope(context.Background(), user, nil, false)

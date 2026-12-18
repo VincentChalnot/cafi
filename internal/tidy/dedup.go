@@ -50,29 +50,37 @@ type ResolveResult struct {
 	Kept       []string       `json:"kept"`
 }
 
-// ClusterKey identifies a duplicate cluster across rebuilds: the sha256 of its sorted BLAKE3s (the blob
-// itself for an exact cluster).
-func (s *Store) ClusterKey(ctx context.Context, clusterID int64) (string, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT b.blake3 FROM duplicate_members m JOIN blobs b ON b.id = m.blob_id WHERE m.cluster_id = $1 ORDER BY 1`, clusterID)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
+// Paths come from a single owner, sorted by digest. Never compute a key
+// from only a visible subset of an otherwise larger cluster.
+func clusterKey(paths []copyPath) string {
 	var hs []string
-	for rows.Next() {
-		var h string
-		if err := rows.Scan(&h); err != nil {
-			return "", err
+	for _, c := range paths {
+		if len(hs) == 0 || hs[len(hs)-1] != c.Blake3 {
+			hs = append(hs, c.Blake3)
 		}
-		hs = append(hs, h)
-	}
-	if len(hs) == 0 {
-		return "", ErrNotFound
 	}
 	if len(hs) == 1 {
-		return hs[0], rows.Err()
+		return hs[0]
 	}
-	return digestStrings(hs), rows.Err()
+	return digestStrings(hs)
+}
+
+type duplicateLocation struct {
+	Source int    `json:"source_id"`
+	Folder string `json:"folder"`
+}
+
+func locations(paths []copyPath) []duplicateLocation {
+	seen := map[duplicateLocation]bool{}
+	out := []duplicateLocation{}
+	for _, c := range paths {
+		loc := duplicateLocation{c.Source, c.Folder}
+		if !seen[loc] {
+			out = append(out, loc)
+			seen[loc] = true
+		}
+	}
+	return out
 }
 
 func digestStrings(hs []string) string {
@@ -92,13 +100,15 @@ type copyPath struct {
 
 func (c copyPath) path() string { return join(c.Folder, c.Filename) }
 
-func (s *Store) clusterPaths(ctx context.Context, clusterID int64) ([]copyPath, error) {
+func (s *Store) clusterPaths(ctx context.Context, sc authz.Scope, clusterID int64) ([]copyPath, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT DISTINCT fp.source_id, s.code, fp.folder, fp.filename, fp.mtime, b.blake3, b.size
 		  FROM duplicate_members m JOIN blobs b ON b.id = m.blob_id
 		  JOIN file_paths fp ON fp.blob_id = m.blob_id AND fp.deleted_at IS NULL
 		  JOIN sources s ON s.id = fp.source_id
-		 WHERE m.cluster_id = $1 ORDER BY b.blake3, fp.mtime, fp.source_id, fp.folder, fp.filename`, clusterID)
+		 WHERE m.cluster_id = $1 AND b.owner_id = $2 AND s.user_id = $2 AND s.retired_at IS NULL
+		   AND (m.file_path_id IS NULL OR fp.id = m.file_path_id)
+		 ORDER BY b.blake3, fp.mtime, fp.source_id, fp.folder, fp.filename`, clusterID, sc.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -109,9 +119,18 @@ func (s *Store) clusterPaths(ctx context.Context, clusterID int64) ([]copyPath, 
 		if err := rows.Scan(&c.Source, &c.Code, &c.Folder, &c.Filename, &c.Mtime, &c.Blake3, &c.Size); err != nil {
 			return nil, err
 		}
+		if !sc.Can(authz.Browse, c.Source, c.Folder) {
+			return nil, ErrNotFound
+		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) < 2 {
+		return nil, ErrNotFound
+	}
+	return out, nil
 }
 
 // ResolveCluster records a person's decision on a duplicate cluster. "keep" creates one accepted
@@ -124,7 +143,7 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 	default:
 		return nil, invalid("action must be keep, keep_all or not_duplicates")
 	}
-	if !sc.CanSomewhere(authz.Decide) {
+	if userID != sc.UserID || !sc.CanSomewhere(authz.Decide) {
 		return nil, fmt.Errorf("%w: resolving a duplicate cluster needs the decide permission", ErrForbidden)
 	}
 	detail, err := dups.Cluster(ctx, sc, clusterID)
@@ -134,32 +153,30 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 		}
 		return nil, err
 	}
-	key, err := s.ClusterKey(ctx, clusterID)
+	all, err := s.clusterPaths(ctx, sc, clusterID)
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.clusterPaths(ctx, clusterID)
-	if err != nil {
-		return nil, err
-	}
-	var visible []copyPath
 	for _, c := range all {
-		if sc.Can(authz.Browse, c.Source, c.Folder) {
-			visible = append(visible, c)
+		if !sc.Can(authz.Decide, c.Source, c.Folder) {
+			return nil, fmt.Errorf("%w: resolving a cluster requires decide on every member", ErrForbidden)
 		}
 	}
+	key := clusterKey(all)
 	res := &ResolveResult{ClusterKey: key, Kind: detail.Kind, Action: req.Action, Skipped: map[string]int{}, Kept: []string{}}
 	var remove []copyPath
 	var keptBlobs []string
 	var keptRef *copyPath
+	var keptLocations []byte
 	if req.Action == DedupKeep {
 		if detail.Kind == "visual" {
 			return nil, invalid("visual duplicates are handled by Immich: this cluster is read-only here")
 		}
-		kept, err := chooseKept(detail.Kind, req.Keep, visible)
+		kept, err := chooseKept(detail.Kind, req.Keep, all)
 		if err != nil {
 			return nil, err
 		}
+		keptLocations = jsonb(locations(kept))
 		keepSet := map[string]bool{}
 		for _, c := range kept {
 			keepSet[fmt.Sprint(c.Source, ":", c.path())] = true
@@ -172,16 +189,18 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 		for _, b := range keptBlobs {
 			keptBlob[b] = true
 		}
-		for _, c := range visible {
+		for _, c := range all {
 			switch {
 			case keepSet[fmt.Sprint(c.Source, ":", c.path())]:
 			case detail.Kind == "exact" || !keptBlob[c.Blake3]:
+				if !sc.Can(authz.Plan, c.Source, c.Folder) {
+					return nil, fmt.Errorf("%w: removing a copy requires plan on its location", ErrForbidden)
+				}
 				remove = append(remove, c)
 			}
 		}
 	} else if len(req.Keep) > 0 {
-		keptList := req.Keep
-		res.Kept = append(res.Kept, keptList...)
+		return nil, invalid("keep is only valid for a keep decision")
 	}
 	// One commit publishes the reviewed choice, its operations and their validation.
 	var planID int64
@@ -220,18 +239,15 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 			case prot(c.Code, c.Folder):
 				res.Skipped["protected"]++
 				continue
-			case !sc.Can(authz.Plan, c.Source, c.Folder):
-				res.Skipped["no_plan_permission"]++
-				continue
 			}
 			rat := map[string]any{"cluster_id": clusterID, "cluster_key": key, "kind": detail.Kind, "kept_path": keptRef.path(), "kept_source": keptRef.Code, "kept_blake3": keptRef.Blake3, "bytes_freed": c.Size}
 			basis := Basis{Blake3: c.Blake3, Kept: res.Kept}
 			var id int64
 			err := tx.QueryRow(ctx, `
-				INSERT INTO tidy_ops (plan_id, seq, kind, state, node_type, src_source_id, src_path, blake3, basis, rationale, impact_bytes, impact_files, state_by, state_at)
-				VALUES ($1, 0, 'delete_copy', 'accepted', 'file', $2, $3, $4, $5, $6, $7, 1, $8, now())
+				INSERT INTO tidy_ops (plan_id, seq, kind, state, node_type, src_source_id, src_path, blake3, basis, rationale, impact_bytes, impact_files, state_by, state_at, duplicate_locations)
+				VALUES ($1, 0, 'delete_copy', 'accepted', 'file', $2, $3, $4, $5, $6, $7, 1, $8, now(), $9)
 				ON CONFLICT (plan_id, kind, src_source_id, src_path) WHERE state <> 'rejected' DO NOTHING RETURNING id`,
-				planID, c.Source, c.path(), c.Blake3, jsonb(basis), jsonb(rat), c.Size, userID).Scan(&id)
+				planID, c.Source, c.path(), c.Blake3, jsonb(basis), jsonb(rat), c.Size, userID, keptLocations).Scan(&id)
 			if errors.Is(err, pgx.ErrNoRows) {
 				res.Skipped["already_planned"]++
 				continue
@@ -260,8 +276,8 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 	if planID != 0 {
 		pid = &planID
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO dedup_reviews (cluster_key, kind, action, keep, plan_id, decided_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-		key, detail.Kind, req.Action, jsonb(res.Kept), pid, userID).Scan(&res.ReviewID); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO dedup_reviews (cluster_key, kind, action, keep, plan_id, decided_by, locations) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+		key, detail.Kind, req.Action, jsonb(res.Kept), pid, userID, jsonb(locations(all))).Scan(&res.ReviewID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -366,7 +382,7 @@ func (s *Store) manualPlanTx(ctx context.Context, tx pgx.Tx, sc authz.Scope, use
 		return 0, err
 	}
 	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM tidy_plans WHERE created_by = $1 AND status <> 'archived' AND scope @> '{"manual": true}' AND name = $2 ORDER BY id DESC LIMIT 1 FOR UPDATE`, userID, name).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM tidy_plans WHERE created_by = $1 AND NOT quarantined AND status <> 'archived' AND scope @> '{"manual": true}' AND name = $2 ORDER BY id DESC LIMIT 1 FOR UPDATE`, userID, name).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.insertPlan(ctx, db.Queries{Conn: tx}, sc, userID, CreateRequest{Name: name, Manual: true})
 	}
@@ -385,7 +401,9 @@ type Review struct {
 	DecidedAt  time.Time `json:"decided_at"`
 }
 
-// Reviews lists the latest decision of each cluster key, newest first. A clusterID narrows it to that
+// Reviews lists the caller's latest decision of each cluster key, newest first. A decision whose locations the
+// credential cannot all see is absent, and so is the earlier one it replaced (the latest word is chosen before
+// the scope is applied, so history never shows a decision that was superseded). A clusterID narrows it to that
 // cluster (when the caller sees it).
 func (s *Store) Reviews(ctx context.Context, sc authz.Scope, dups *duplicates.Store, clusterID int64, limit int) ([]Review, error) {
 	var a sqlArgs
@@ -397,16 +415,23 @@ func (s *Store) Reviews(ctx context.Context, sc authz.Scope, dups *duplicates.St
 			}
 			return nil, err
 		}
-		key, err := s.ClusterKey(ctx, clusterID)
+		paths, err := s.clusterPaths(ctx, sc, clusterID)
 		if err != nil {
 			return nil, err
 		}
-		where = ` WHERE r.cluster_key = ` + a.add(key)
+		where = ` AND r.cluster_key = ` + a.add(clusterKey(paths))
 	} else if !sc.CanSomewhere(authz.Browse) {
 		return nil, nil
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT ON (r.cluster_key) r.id, r.cluster_key, r.kind, r.action, r.keep, r.plan_id, u.username, r.decided_at
-		FROM dedup_reviews r JOIN users u ON u.id = r.decided_by`+where+` ORDER BY r.cluster_key, r.id DESC`, a.vals...)
+	owner := a.add(sc.UserID)
+	page := ""
+	if limit > 0 {
+		page = " LIMIT " + a.add(limit)
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT latest.id, latest.cluster_key, latest.kind, latest.action, latest.keep, latest.plan_id, latest.username, latest.decided_at FROM (
+		SELECT DISTINCT ON (r.cluster_key) r.id, r.cluster_key, r.kind, r.action, r.keep, r.plan_id, u.username, r.decided_at, r.locations
+		  FROM dedup_reviews r JOIN users u ON u.id = r.decided_by WHERE r.decided_by = `+owner+where+` ORDER BY r.cluster_key, r.id DESC) latest
+		WHERE `+db.DuplicateLocationsVisible(sc, a.add, "latest.locations")+` ORDER BY latest.id DESC`+page, a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -420,10 +445,6 @@ func (s *Store) Reviews(ctx context.Context, sc authz.Scope, dups *duplicates.St
 		}
 		_ = json.Unmarshal(keep, &r.Keep)
 		out = append(out, r)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
 	}
 	return out, rows.Err()
 }

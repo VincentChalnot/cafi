@@ -27,10 +27,6 @@ UPDATE file_paths f SET blob_id=n.id FROM sources s, blobs b, blobs n
 UPDATE imported_files f SET blob_id=n.id FROM imports i JOIN sources s ON s.id=i.source_id, blobs b, blobs n
  WHERE f.import_id=i.id AND f.blob_id=b.id AND b.owner_id IS NULL
  AND n.owner_id=s.user_id AND n.blake3=b.blake3;
-ALTER TABLE paperless_decisions DISABLE TRIGGER paperless_decisions_no_update;
-UPDATE paperless_decisions p SET blob_id=n.id FROM blobs b, blobs n
- WHERE p.blob_id=b.id AND b.owner_id IS NULL AND n.owner_id=p.decided_by AND n.blake3=b.blake3;
-ALTER TABLE paperless_decisions ENABLE TRIGGER paperless_decisions_no_update;
 
 ALTER TABLE file_paths ADD COLUMN version_id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE;
 CREATE FUNCTION guard_inventory() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -97,9 +93,6 @@ CREATE TEMP TABLE merge_blobs ON COMMIT DROP AS
 DELETE FROM merge_blobs WHERE id=keep;
 UPDATE file_paths f SET blob_id=m.keep FROM merge_blobs m WHERE f.blob_id=m.id;
 UPDATE imported_files f SET blob_id=m.keep FROM merge_blobs m WHERE f.blob_id=m.id;
-ALTER TABLE paperless_decisions DISABLE TRIGGER paperless_decisions_no_update;
-UPDATE paperless_decisions p SET blob_id=m.keep FROM merge_blobs m WHERE p.blob_id=m.id;
-ALTER TABLE paperless_decisions ENABLE TRIGGER paperless_decisions_no_update;
 DELETE FROM blobs b USING merge_blobs m WHERE b.id=m.id;
 ALTER TABLE blobs DROP COLUMN owner_id, ADD UNIQUE (blake3);
 CREATE OR REPLACE FUNCTION is_source_admin(src int,usr int) RETURNS boolean LANGUAGE sql STABLE AS $$

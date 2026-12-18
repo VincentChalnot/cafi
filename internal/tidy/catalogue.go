@@ -38,7 +38,10 @@ type ArchiveOutcome struct {
 // operation in the user's plan that covers it, or in their "Archive" plan; no longer archived, the operation that was
 // not applied is withdrawn. The person decides afterwards, as for any operation: nothing is moved here.
 func (s *Store) SyncArchive(ctx context.Context, sc authz.Scope, userID int, f *db.Folder, archived bool) (*ArchiveOutcome, error) {
-	live, err := s.liveArchiveOps(ctx, f.SourceID, f.Path)
+	if !sc.Can(authz.Plan, f.SourceID, f.Path) || !sc.Can(authz.Browse, f.SourceID, f.Path) {
+		return &ArchiveOutcome{Action: ArchiveNone, Reason: "no_plan_permission"}, nil
+	}
+	live, err := s.liveArchiveOps(ctx, sc.UserID, f.SourceID, f.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -55,11 +58,8 @@ func (s *Store) SyncArchive(ctx context.Context, sc authz.Scope, userID int, f *
 	if len(live) > 0 {
 		return &ArchiveOutcome{Action: ArchiveExisting, PlanID: live[0].PlanID, OpID: live[0].ID}, nil
 	}
-	if !sc.Can(authz.Plan, f.SourceID, f.Path) {
-		return &ArchiveOutcome{Action: ArchiveNone, Reason: "no_plan_permission"}, nil
-	}
 	// The proposer, on this folder alone, with the person's word as input.
-	plan := &Plan{Scope: Scope{SourceIDs: []int{f.SourceID}, Sources: []string{f.SourceCode}, PathPrefix: f.Path}}
+	plan := &Plan{CreatedBy: sc.UserID, Scope: Scope{SourceIDs: []int{f.SourceID}, Sources: []string{f.SourceCode}, PathPrefix: f.Path}}
 	in, err := s.loadPlanFacts(ctx, plan)
 	if err != nil {
 		return nil, err
@@ -117,10 +117,11 @@ func (s *Store) SyncArchive(ctx context.Context, sc authz.Scope, userID int, f *
 type liveOp struct{ ID, PlanID int64 }
 
 // liveArchiveOps are the archive operations of a project that are still open, in plans that are not archived.
-func (s *Store) liveArchiveOps(ctx context.Context, sourceID int, path string) ([]liveOp, error) {
+func (s *Store) liveArchiveOps(ctx context.Context, owner, sourceID int, path string) ([]liveOp, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT o.id, o.plan_id FROM tidy_ops o JOIN tidy_plans p ON p.id = o.plan_id
 		 WHERE o.kind = $1 AND o.src_source_id = $2 AND o.src_path = $3 AND o.state IN ('proposed', 'accepted', 'edited') AND p.status <> 'archived'
-		 ORDER BY o.id`, KindArchiveProject, sourceID, path)
+		   AND p.created_by = $4 AND NOT p.quarantined
+		 ORDER BY o.id`, KindArchiveProject, sourceID, path, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +162,7 @@ func (s *Store) withdraw(ctx context.Context, o liveOp, userID int) error {
 // planCovering is the plan the archive operation goes to: the person's latest open, proposer-managed plan whose scope holds
 // the project, else their "Archive" plan.
 func (s *Store) planCovering(ctx context.Context, sc authz.Scope, userID int, f *db.Folder) (int64, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT id, scope FROM tidy_plans WHERE created_by = $1 AND status <> 'archived' AND NOT (scope @> '{"manual": true}') ORDER BY id DESC`, userID)
+	rows, err := s.Pool.Query(ctx, `SELECT id, scope FROM tidy_plans WHERE created_by = $1 AND NOT quarantined AND status <> 'archived' AND NOT (scope @> '{"manual": true}') ORDER BY id DESC`, userID)
 	if err != nil {
 		return 0, err
 	}

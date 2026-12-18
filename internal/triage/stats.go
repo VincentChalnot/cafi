@@ -56,23 +56,22 @@ type Stats struct {
 	} `json:"projects"`
 }
 
-// Stats computes the metrics from the append-only data. A person sees their own counts; someone who
-// administers a source sees everyone's (no names, paths or contents are in any figure).
+// Stats computes the metrics from the append-only data of the caller alone: their own decisions, their own
+// plans and reviews, on what their credential shows (no names, paths or contents are in any figure).
 func (s *Store) Stats(ctx context.Context, sc authz.Scope, userID int, source string, since time.Time) (*Stats, error) {
 	ids, err := s.sourceIDs(ctx, sc, source)
 	if err != nil {
 		return nil, err
 	}
 	st := &Stats{Since: since.UTC().Format(time.RFC3339), Users: []UserStats{}}
-	all := sc.CanSomewhere(authz.Admin)
 	rows, err := s.Pool.Query(ctx, `
 		SELECT u.username,
 		       count(*), count(*) FILTER (WHERE a.action = 'accept'), count(*) FILTER (WHERE a.action = 'correct'), count(*) FILTER (WHERE a.action = 'bulk'),
 		       count(DISTINCT a.batch_id), count(DISTINCT date_trunc('minute', a.at)),
 		       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM decision_undos x WHERE x.decision_id = a.decision_id))
 		  FROM triage_actions a JOIN users u ON u.id = a.user_id JOIN decisions d ON d.id = a.decision_id
-		 WHERE a.at >= $1 AND d.source_id = ANY($2) AND ($3 OR a.user_id = $4)
-		 GROUP BY u.username ORDER BY u.username`, since, ids, all, userID)
+		 WHERE a.at >= $1 AND d.source_id = ANY($2) AND a.user_id = $3
+		 GROUP BY u.username ORDER BY u.username`, since, ids, sc.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -105,18 +104,22 @@ func (s *Store) Stats(ctx context.Context, sc authz.Scope, userID int, source st
 		return nil, err
 	}
 	// Duplicates: clusters resolved in the period and the bytes their accepted operations put in quarantine.
-	if err := s.Pool.QueryRow(ctx, `SELECT count(DISTINCT cluster_key) FROM dedup_reviews WHERE decided_at >= $1`, since).Scan(&st.Dedup.ClustersResolved); err != nil {
+	var r sqlArgs
+	if err := s.Pool.QueryRow(ctx, `SELECT count(DISTINCT r.cluster_key) FROM dedup_reviews r
+		 WHERE r.decided_at >= `+r.add(since)+` AND r.decided_by = `+r.add(sc.UserID)+` AND `+db.DuplicateLocationsVisible(sc, r.add, "r.locations"), r.vals...).Scan(&st.Dedup.ClustersResolved); err != nil {
 		return nil, err
 	}
 	var a sqlArgs
-	if err := s.Pool.QueryRow(ctx, `SELECT coalesce(sum(o.impact_bytes), 0)::bigint FROM tidy_ops o
-		 WHERE o.kind = 'delete_copy' AND o.state IN ('accepted', 'edited') AND o.state_at >= `+a.add(since)+` AND `+
+	if err := s.Pool.QueryRow(ctx, `SELECT coalesce(sum(o.impact_bytes), 0)::bigint FROM tidy_ops o JOIN tidy_plans p ON p.id = o.plan_id
+		 WHERE o.kind = 'delete_copy' AND o.state IN ('accepted', 'edited') AND o.state_at >= `+a.add(since)+`
+		   AND p.created_by = `+a.add(sc.UserID)+` AND NOT p.quarantined AND `+db.DuplicateLocationsVisible(sc, a.add, "o.duplicate_locations")+` AND `+
 		sc.Cond(authz.Browse, a.add, "o.src_source_id", `regexp_replace(o.src_path, '/?[^/]*$', '')`), a.vals...).Scan(&st.Dedup.PlannedBytes); err != nil {
 		return nil, err
 	}
 	var b sqlArgs
 	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE e.event IN ('accepted', 'rejected', 'edited')), count(*) FILTER (WHERE e.event = 'approved')
-		  FROM tidy_op_events e JOIN tidy_ops o ON o.id = e.op_id WHERE e.at >= `+b.add(since)+` AND `+
+		  FROM tidy_op_events e JOIN tidy_ops o ON o.id = e.op_id JOIN tidy_plans p ON p.id = o.plan_id
+		 WHERE e.at >= `+b.add(since)+` AND p.created_by = `+b.add(sc.UserID)+` AND NOT p.quarantined AND (o.kind <> 'delete_copy' OR `+db.DuplicateLocationsVisible(sc, b.add, "o.duplicate_locations")+`) AND `+
 		sc.Cond(authz.Browse, b.add, "o.src_source_id", `regexp_replace(o.src_path, '/?[^/]*$', '')`), b.vals...).Scan(&st.PlanReview.OperationsDecided, &st.PlanReview.Approvals); err != nil {
 		return nil, err
 	}

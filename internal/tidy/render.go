@@ -42,7 +42,6 @@ var kindLabel = map[string]string{
 	KindMergeFolders:   "Merge folder into",
 	KindArchiveProject: "Archive project",
 	KindDeleteCopy:     "Quarantine the duplicate",
-	KindCopyPaperless:  "Send to Paperless",
 }
 
 // RenderMarkdown is the dry-run a person reads before anything is executed: what the revision covers,
