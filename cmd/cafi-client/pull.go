@@ -14,7 +14,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/VincentChalnot/cafi/internal/paths"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
+	"github.com/VincentChalnot/cafi/internal/staging"
 	"github.com/zeebo/blake3"
 )
 
@@ -67,6 +69,11 @@ func (p *pullServer) fail(id string, code cafiv1.PullErrorCode, format string, a
 
 // handle starts serving a PullRequest, or refuses it when the client is busy.
 func (p *pullServer) handle(req *cafiv1.PullRequest) {
+	if p.max <= 0 {
+		// The opt-out is the client's own promise, whatever the server asks.
+		p.fail(req.GetRequestId(), cafiv1.PullErrorCode_PULL_ERROR_PERMISSION_DENIED, "this client does not serve file contents")
+		return
+	}
 	p.mu.Lock()
 	if len(p.active) >= p.max {
 		p.mu.Unlock()
@@ -111,33 +118,51 @@ func (p *pullServer) cancelAll() {
 	p.mu.Unlock()
 }
 
-// resolve maps the server's hint to a regular file inside the source.
-func (p *pullServer) resolve(source, hint string) (string, fs.FileInfo, error) {
+// pullAfterOpen is called once the file is open, before anything is read from
+// it. Tests use it to swap the path under the transfer.
+var pullAfterOpen func()
+
+// open maps the server's hint to a descriptor on a regular file inside the
+// source. Every component is opened relative to the previous one without
+// following links (staging.OpenLocal), so a parent replaced by a symlink after
+// the scan, or a path renamed later, cannot redirect the read; the caller then
+// stats and streams this same descriptor.
+func (p *pullServer) open(source, hint string) (*os.File, fs.FileInfo, error) {
 	root, ok := p.roots[source]
 	if !ok {
-		return "", nil, fmt.Errorf("unknown source %q: %w", source, fs.ErrNotExist)
+		return nil, nil, fmt.Errorf("unknown source %q: %w", source, fs.ErrNotExist)
 	}
 	rel := path.Clean(strings.TrimPrefix(hint, "/"))
 	if rel == "." || !filepath.IsLocal(filepath.FromSlash(rel)) {
-		return "", nil, fmt.Errorf("refusing path %q: %w", hint, fs.ErrNotExist)
+		return nil, nil, fmt.Errorf("refusing path %q: %w", hint, fs.ErrNotExist)
 	}
-	full := filepath.Join(root, filepath.FromSlash(rel))
-	info, err := os.Lstat(full)
+	folder, name := paths.SplitPath(rel)
+	f, err := staging.OpenLocal(root, folder, name)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
-	if !info.Mode().IsRegular() { // a symlink could lead out of the source
-		return "", nil, fmt.Errorf("%q is not a regular file: %w", hint, fs.ErrNotExist)
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
 	}
-	return full, info, nil
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%q is not a regular file: %w", hint, fs.ErrNotExist)
+	}
+	return f, info, nil
 }
 
 func (p *pullServer) serve(ctx context.Context, req *cafiv1.PullRequest) {
 	id := req.GetRequestId()
-	full, info, err := p.resolve(req.GetSourceCode(), req.GetPathHint())
+	f, info, err := p.open(req.GetSourceCode(), req.GetPathHint())
 	if err != nil {
-		p.fail(id, errorCode(err), "%v", err)
+		p.fail(id, errorCode(err), "%s", pullErrorText(err))
 		return
+	}
+	defer f.Close()
+	if pullAfterOpen != nil {
+		pullAfterOpen()
 	}
 	if p.maxBlob > 0 && uint64(info.Size()) > p.maxBlob {
 		p.fail(id, cafiv1.PullErrorCode_PULL_ERROR_TOO_LARGE, "%d bytes exceeds the client limit of %d", info.Size(), p.maxBlob)
@@ -147,12 +172,6 @@ func (p *pullServer) serve(ctx context.Context, req *cafiv1.PullRequest) {
 		p.fail(id, cafiv1.PullErrorCode_PULL_ERROR_CHANGED, "the file is %d bytes, the index says %d", info.Size(), want)
 		return
 	}
-	f, err := os.Open(full)
-	if err != nil {
-		p.fail(id, errorCode(err), "%v", err)
-		return
-	}
-	defer f.Close()
 
 	chunk := int(req.GetChunkSize())
 	if chunk <= 0 {
@@ -204,10 +223,26 @@ func (p *pullServer) serve(ctx context.Context, req *cafiv1.PullRequest) {
 
 func errorCode(err error) cafiv1.PullErrorCode {
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, staging.ErrUnsafePath), errors.Is(err, fs.ErrNotExist):
 		return cafiv1.PullErrorCode_PULL_ERROR_NOT_FOUND
 	case errors.Is(err, fs.ErrPermission):
 		return cafiv1.PullErrorCode_PULL_ERROR_PERMISSION_DENIED
 	}
 	return cafiv1.PullErrorCode_PULL_ERROR_IO
+}
+
+// pullErrorText is what the server is told of a failure to open: never the
+// client's absolute paths.
+func pullErrorText(err error) string {
+	switch {
+	case errors.Is(err, staging.ErrUnsafePath):
+		return "the path contains a link or leaves the source"
+	case errors.Is(err, staging.ErrSourceOffline):
+		return "the source is not available"
+	case errors.Is(err, fs.ErrNotExist):
+		return "not found"
+	case errors.Is(err, fs.ErrPermission):
+		return "permission denied"
+	}
+	return "cannot be opened"
 }
