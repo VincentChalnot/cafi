@@ -191,19 +191,17 @@ func TestAReplacementWithTheSameSizeAndMtimeNeverReachesTheSharedBlob(t *testing
 	if other := e.index(second); other != blob {
 		t.Fatalf("copies are two blobs: %d %d", blob, other)
 	}
-	for _, rel := range []string{first, second} {
-		p := filepath.Join(e.root, rel)
-		info, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("REPLACED content\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
-			t.Fatal(err)
-		}
-		break // only one copy is replaced
+	// Only the first copy is replaced.
+	p := filepath.Join(e.root, first)
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("REPLACED content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
 	}
 	e.run()
 	for _, block := range e.content(blob) {
