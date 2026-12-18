@@ -44,6 +44,11 @@ type pullServer struct {
 	max     int
 	maxBlob uint64
 	verbose bool
+	// downloads makes this the server of the daemon's Attach stream: it
+	// answers requests flagged as downloads and nothing else, where the server
+	// of a scan session answers everything but those. The two have separate
+	// limits, so a download never spends the pull opt-out and vice versa.
+	downloads bool
 
 	mu     sync.Mutex
 	active map[string]context.CancelFunc
@@ -69,6 +74,10 @@ func (p *pullServer) fail(id string, code cafiv1.PullErrorCode, format string, a
 
 // handle starts serving a PullRequest, or refuses it when the client is busy.
 func (p *pullServer) handle(req *cafiv1.PullRequest) {
+	if req.GetDownload() != p.downloads {
+		p.fail(req.GetRequestId(), cafiv1.PullErrorCode_PULL_ERROR_PERMISSION_DENIED, "this request does not belong to this channel")
+		return
+	}
 	if p.max <= 0 {
 		// The opt-out is the client's own promise, whatever the server asks.
 		p.fail(req.GetRequestId(), cafiv1.PullErrorCode_PULL_ERROR_PERMISSION_DENIED, "this client does not serve file contents")

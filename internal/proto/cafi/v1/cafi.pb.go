@@ -334,6 +334,7 @@ type ClientMessage struct {
 	//	*ClientMessage_BlobChunk
 	//	*ClientMessage_BlobEnd
 	//	*ClientMessage_BlobError
+	//	*ClientMessage_Heartbeat
 	Message       isClientMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -430,6 +431,15 @@ func (x *ClientMessage) GetBlobError() *BlobError {
 	return nil
 }
 
+func (x *ClientMessage) GetHeartbeat() *Heartbeat {
+	if x != nil {
+		if x, ok := x.Message.(*ClientMessage_Heartbeat); ok {
+			return x.Heartbeat
+		}
+	}
+	return nil
+}
+
 type isClientMessage_Message interface {
 	isClientMessage_Message()
 }
@@ -458,6 +468,11 @@ type ClientMessage_BlobError struct {
 	BlobError *BlobError `protobuf:"bytes,6,opt,name=blob_error,json=blobError,proto3,oneof"`
 }
 
+type ClientMessage_Heartbeat struct {
+	// Proves the client loop is alive on an Attach stream.
+	Heartbeat *Heartbeat `protobuf:"bytes,7,opt,name=heartbeat,proto3,oneof"`
+}
+
 func (*ClientMessage_Handshake) isClientMessage_Message() {}
 
 func (*ClientMessage_FileEvent) isClientMessage_Message() {}
@@ -469,6 +484,8 @@ func (*ClientMessage_BlobChunk) isClientMessage_Message() {}
 func (*ClientMessage_BlobEnd) isClientMessage_Message() {}
 
 func (*ClientMessage_BlobError) isClientMessage_Message() {}
+
+func (*ClientMessage_Heartbeat) isClientMessage_Message() {}
 
 // EndOfQueue is sent by the client to signal it has no more events for now.
 type EndOfQueue struct {
@@ -585,7 +602,11 @@ type PullRequest struct {
 	ChunkSize uint32 `protobuf:"varint,5,opt,name=chunk_size,json=chunkSize,proto3" json:"chunk_size,omitempty"`
 	// The size the index records for the blob: a client whose file has another
 	// size answers PULL_ERROR_CHANGED without reading it.
-	Size          uint64 `protobuf:"varint,6,opt,name=size,proto3" json:"size,omitempty"`
+	Size uint64 `protobuf:"varint,6,opt,name=size,proto3" json:"size,omitempty"`
+	// The request serves a user's download of the original, not indexation: the
+	// client answers it under its download limit, never under its pull limit, and
+	// a pull request never reaches the download limit.
+	Download      bool `protobuf:"varint,7,opt,name=download,proto3" json:"download,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -660,6 +681,13 @@ func (x *PullRequest) GetSize() uint64 {
 		return x.Size
 	}
 	return 0
+}
+
+func (x *PullRequest) GetDownload() bool {
+	if x != nil {
+		return x.Download
+	}
+	return false
 }
 
 // CancelPull: stop sending, discard this transfer.
@@ -1262,7 +1290,7 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\n" +
 	"event_type\x18\x06 \x01(\x0e2\x12.cafi.v1.EventTypeR\teventType\x12\x1f\n" +
 	"\vsource_code\x18\a \x01(\tR\n" +
-	"sourceCode\"\xd5\x02\n" +
+	"sourceCode\"\x89\x03\n" +
 	"\rClientMessage\x122\n" +
 	"\thandshake\x18\x01 \x01(\v2\x12.cafi.v1.HandshakeH\x00R\thandshake\x123\n" +
 	"\n" +
@@ -1273,7 +1301,8 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"blob_chunk\x18\x04 \x01(\v2\x12.cafi.v1.BlobChunkH\x00R\tblobChunk\x12-\n" +
 	"\bblob_end\x18\x05 \x01(\v2\x10.cafi.v1.BlobEndH\x00R\ablobEnd\x123\n" +
 	"\n" +
-	"blob_error\x18\x06 \x01(\v2\x12.cafi.v1.BlobErrorH\x00R\tblobErrorB\t\n" +
+	"blob_error\x18\x06 \x01(\v2\x12.cafi.v1.BlobErrorH\x00R\tblobError\x122\n" +
+	"\theartbeat\x18\a \x01(\v2\x12.cafi.v1.HeartbeatH\x00R\theartbeatB\t\n" +
 	"\amessage\"\f\n" +
 	"\n" +
 	"EndOfQueue\"W\n" +
@@ -1281,7 +1310,7 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\x06blake3\x18\x01 \x01(\tR\x06blake3\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1f\n" +
 	"\vsource_code\x18\x03 \x01(\tR\n" +
-	"sourceCode\"\xb5\x01\n" +
+	"sourceCode\"\xd1\x01\n" +
 	"\vPullRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x16\n" +
@@ -1291,7 +1320,8 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\tpath_hint\x18\x04 \x01(\tR\bpathHint\x12\x1d\n" +
 	"\n" +
 	"chunk_size\x18\x05 \x01(\rR\tchunkSize\x12\x12\n" +
-	"\x04size\x18\x06 \x01(\x04R\x04size\"+\n" +
+	"\x04size\x18\x06 \x01(\x04R\x04size\x12\x1a\n" +
+	"\bdownload\x18\a \x01(\bR\bdownload\"+\n" +
 	"\n" +
 	"CancelPull\x12\x1d\n" +
 	"\n" +
@@ -1341,9 +1371,10 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\rPULL_ERROR_IO\x10\x04\x12\x18\n" +
 	"\x14PULL_ERROR_TOO_LARGE\x10\x05\x12\x18\n" +
 	"\x14PULL_ERROR_CANCELLED\x10\x06\x12\x13\n" +
-	"\x0fPULL_ERROR_BUSY\x10\a2~\n" +
+	"\x0fPULL_ERROR_BUSY\x10\a2\xbe\x01\n" +
 	"\aIndexer\x12<\n" +
-	"\x04Sync\x12\x16.cafi.v1.ClientMessage\x1a\x16.cafi.v1.ServerMessage\"\x00(\x010\x01\x125\n" +
+	"\x04Sync\x12\x16.cafi.v1.ClientMessage\x1a\x16.cafi.v1.ServerMessage\"\x00(\x010\x01\x12>\n" +
+	"\x06Attach\x12\x16.cafi.v1.ClientMessage\x1a\x16.cafi.v1.ServerMessage\"\x00(\x010\x01\x125\n" +
 	"\x04Ping\x12\x14.cafi.v1.PingRequest\x1a\x15.cafi.v1.PingResponse\"\x00B>Z<github.com/VincentChalnot/cafi/internal/proto/cafi/v1;cafiv1b\x06proto3"
 
 var (
@@ -1388,22 +1419,25 @@ var file_cafi_v1_cafi_proto_depIdxs = []int32{
 	9,  // 4: cafi.v1.ClientMessage.blob_chunk:type_name -> cafi.v1.BlobChunk
 	10, // 5: cafi.v1.ClientMessage.blob_end:type_name -> cafi.v1.BlobEnd
 	11, // 6: cafi.v1.ClientMessage.blob_error:type_name -> cafi.v1.BlobError
-	1,  // 7: cafi.v1.BlobError.code:type_name -> cafi.v1.PullErrorCode
-	6,  // 8: cafi.v1.ServerMessage.event_ack:type_name -> cafi.v1.EventAck
-	7,  // 9: cafi.v1.ServerMessage.pull_request:type_name -> cafi.v1.PullRequest
-	14, // 10: cafi.v1.ServerMessage.sync_error:type_name -> cafi.v1.SyncError
-	12, // 11: cafi.v1.ServerMessage.stop:type_name -> cafi.v1.Stop
-	8,  // 12: cafi.v1.ServerMessage.cancel_pull:type_name -> cafi.v1.CancelPull
-	13, // 13: cafi.v1.ServerMessage.heartbeat:type_name -> cafi.v1.Heartbeat
-	4,  // 14: cafi.v1.Indexer.Sync:input_type -> cafi.v1.ClientMessage
-	16, // 15: cafi.v1.Indexer.Ping:input_type -> cafi.v1.PingRequest
-	15, // 16: cafi.v1.Indexer.Sync:output_type -> cafi.v1.ServerMessage
-	17, // 17: cafi.v1.Indexer.Ping:output_type -> cafi.v1.PingResponse
-	16, // [16:18] is the sub-list for method output_type
-	14, // [14:16] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	13, // 7: cafi.v1.ClientMessage.heartbeat:type_name -> cafi.v1.Heartbeat
+	1,  // 8: cafi.v1.BlobError.code:type_name -> cafi.v1.PullErrorCode
+	6,  // 9: cafi.v1.ServerMessage.event_ack:type_name -> cafi.v1.EventAck
+	7,  // 10: cafi.v1.ServerMessage.pull_request:type_name -> cafi.v1.PullRequest
+	14, // 11: cafi.v1.ServerMessage.sync_error:type_name -> cafi.v1.SyncError
+	12, // 12: cafi.v1.ServerMessage.stop:type_name -> cafi.v1.Stop
+	8,  // 13: cafi.v1.ServerMessage.cancel_pull:type_name -> cafi.v1.CancelPull
+	13, // 14: cafi.v1.ServerMessage.heartbeat:type_name -> cafi.v1.Heartbeat
+	4,  // 15: cafi.v1.Indexer.Sync:input_type -> cafi.v1.ClientMessage
+	4,  // 16: cafi.v1.Indexer.Attach:input_type -> cafi.v1.ClientMessage
+	16, // 17: cafi.v1.Indexer.Ping:input_type -> cafi.v1.PingRequest
+	15, // 18: cafi.v1.Indexer.Sync:output_type -> cafi.v1.ServerMessage
+	15, // 19: cafi.v1.Indexer.Attach:output_type -> cafi.v1.ServerMessage
+	17, // 20: cafi.v1.Indexer.Ping:output_type -> cafi.v1.PingResponse
+	18, // [18:21] is the sub-list for method output_type
+	15, // [15:18] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_cafi_v1_cafi_proto_init() }
@@ -1418,6 +1452,7 @@ func file_cafi_v1_cafi_proto_init() {
 		(*ClientMessage_BlobChunk)(nil),
 		(*ClientMessage_BlobEnd)(nil),
 		(*ClientMessage_BlobError)(nil),
+		(*ClientMessage_Heartbeat)(nil),
 	}
 	file_cafi_v1_cafi_proto_msgTypes[13].OneofWrappers = []any{
 		(*ServerMessage_EventAck)(nil),

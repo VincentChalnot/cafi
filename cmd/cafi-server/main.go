@@ -16,6 +16,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/config"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/download"
 	"github.com/VincentChalnot/cafi/internal/folders"
 	"github.com/VincentChalnot/cafi/internal/indexer"
 	"github.com/VincentChalnot/cafi/internal/markers"
@@ -186,6 +187,12 @@ func serveCmd() *cobra.Command {
 			)
 			grpcIndexer := server.NewIndexerServer(database, verbose)
 			grpcIndexer.Folders = folderWorker
+			// Clients attached between scans serve downloads of originals; nothing
+			// depends on content indexation. The HTTP layer reaches originals
+			// through internal/download.Service only, with a target resolved
+			// under the caller's authorization.
+			downloads := download.NewRelay(download.Options{TempDir: cfg.DownloadDir, MaxBytes: cfg.DownloadMaxBytes})
+			grpcIndexer.Relay = downloads
 
 			// Content indexation: queue, workers, staging (CAFI_PROCESSORS_FILE).
 			var pv indexer.PreviewMaker

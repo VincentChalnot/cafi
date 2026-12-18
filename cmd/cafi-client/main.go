@@ -156,6 +156,7 @@ func main() {
 	rootCmd.AddCommand(connectCmd())
 	rootCmd.AddCommand(sourceCmd())
 	rootCmd.AddCommand(scanCmd())
+	rootCmd.AddCommand(daemonCmd())
 	rootCmd.AddCommand(searchCmd())
 
 	if err := rootCmd.Execute(); err != nil {

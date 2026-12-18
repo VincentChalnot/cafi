@@ -19,8 +19,9 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Indexer_Sync_FullMethodName = "/cafi.v1.Indexer/Sync"
-	Indexer_Ping_FullMethodName = "/cafi.v1.Indexer/Ping"
+	Indexer_Sync_FullMethodName   = "/cafi.v1.Indexer/Sync"
+	Indexer_Attach_FullMethodName = "/cafi.v1.Indexer/Attach"
+	Indexer_Ping_FullMethodName   = "/cafi.v1.Indexer/Ping"
 )
 
 // IndexerClient is the client API for Indexer service.
@@ -31,6 +32,13 @@ const (
 type IndexerClient interface {
 	// Sync is a bidirectional streaming RPC for synchronizing file events.
 	Sync(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ClientMessage, ServerMessage], error)
+	// Attach keeps a client reachable between scans so the server can relay a
+	// download of an original from it. The client sends a Handshake (source_codes,
+	// capability "download", max_concurrent_pulls = downloads served at once,
+	// max_blob_size) and then only Heartbeat and the Blob* answers to PullRequests
+	// flagged download. The server answers with PullRequest, CancelPull, Heartbeat
+	// and Stop (a newer attachment of the same source replaced this one).
+	Attach(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ClientMessage, ServerMessage], error)
 	// Ping checks the connection and token validity.
 	Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingResponse, error)
 }
@@ -56,6 +64,19 @@ func (c *indexerClient) Sync(ctx context.Context, opts ...grpc.CallOption) (grpc
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Indexer_SyncClient = grpc.BidiStreamingClient[ClientMessage, ServerMessage]
 
+func (c *indexerClient) Attach(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ClientMessage, ServerMessage], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Indexer_ServiceDesc.Streams[1], Indexer_Attach_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[ClientMessage, ServerMessage]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Indexer_AttachClient = grpc.BidiStreamingClient[ClientMessage, ServerMessage]
+
 func (c *indexerClient) Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PingResponse)
@@ -74,6 +95,13 @@ func (c *indexerClient) Ping(ctx context.Context, in *PingRequest, opts ...grpc.
 type IndexerServer interface {
 	// Sync is a bidirectional streaming RPC for synchronizing file events.
 	Sync(grpc.BidiStreamingServer[ClientMessage, ServerMessage]) error
+	// Attach keeps a client reachable between scans so the server can relay a
+	// download of an original from it. The client sends a Handshake (source_codes,
+	// capability "download", max_concurrent_pulls = downloads served at once,
+	// max_blob_size) and then only Heartbeat and the Blob* answers to PullRequests
+	// flagged download. The server answers with PullRequest, CancelPull, Heartbeat
+	// and Stop (a newer attachment of the same source replaced this one).
+	Attach(grpc.BidiStreamingServer[ClientMessage, ServerMessage]) error
 	// Ping checks the connection and token validity.
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
 	mustEmbedUnimplementedIndexerServer()
@@ -88,6 +116,9 @@ type UnimplementedIndexerServer struct{}
 
 func (UnimplementedIndexerServer) Sync(grpc.BidiStreamingServer[ClientMessage, ServerMessage]) error {
 	return status.Error(codes.Unimplemented, "method Sync not implemented")
+}
+func (UnimplementedIndexerServer) Attach(grpc.BidiStreamingServer[ClientMessage, ServerMessage]) error {
+	return status.Error(codes.Unimplemented, "method Attach not implemented")
 }
 func (UnimplementedIndexerServer) Ping(context.Context, *PingRequest) (*PingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Ping not implemented")
@@ -119,6 +150,13 @@ func _Indexer_Sync_Handler(srv interface{}, stream grpc.ServerStream) error {
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Indexer_SyncServer = grpc.BidiStreamingServer[ClientMessage, ServerMessage]
+
+func _Indexer_Attach_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(IndexerServer).Attach(&grpc.GenericServerStream[ClientMessage, ServerMessage]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Indexer_AttachServer = grpc.BidiStreamingServer[ClientMessage, ServerMessage]
 
 func _Indexer_Ping_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PingRequest)
@@ -154,6 +192,12 @@ var Indexer_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "Sync",
 			Handler:       _Indexer_Sync_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "Attach",
+			Handler:       _Indexer_Attach_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
 		},

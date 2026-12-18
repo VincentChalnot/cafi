@@ -46,6 +46,8 @@ message ClientMessage {
     BlobChunk blob_chunk = 4;
     BlobEnd blob_end = 5;
     BlobError blob_error = 6;
+    // Proves the client loop is alive on an Attach stream.
+    Heartbeat heartbeat = 7;
   }
 }
 
@@ -76,6 +78,10 @@ message PullRequest {
   // The size the index records for the blob: a client whose file has another
   // size answers PULL_ERROR_CHANGED without reading it.
   uint64 size = 6;
+  // The request serves a user's download of the original, not indexation: the
+  // client answers it under its download limit, never under its pull limit, and
+  // a pull request never reaches the download limit.
+  bool download = 7;
 }
 
 // CancelPull: stop sending, discard this transfer.
@@ -152,6 +158,14 @@ message ServerMessage {
 service Indexer {
   // Sync is a bidirectional streaming RPC for synchronizing file events.
   rpc Sync(stream ClientMessage) returns (stream ServerMessage) {}
+
+  // Attach keeps a client reachable between scans so the server can relay a
+  // download of an original from it. The client sends a Handshake (source_codes,
+  // capability "download", max_concurrent_pulls = downloads served at once,
+  // max_blob_size) and then only Heartbeat and the Blob* answers to PullRequests
+  // flagged download. The server answers with PullRequest, CancelPull, Heartbeat
+  // and Stop (a newer attachment of the same source replaced this one).
+  rpc Attach(stream ClientMessage) returns (stream ServerMessage) {}
 
   // Ping checks the connection and token validity.
   rpc Ping(PingRequest) returns (PingResponse) {}

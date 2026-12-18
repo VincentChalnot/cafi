@@ -60,6 +60,13 @@ type Config struct {
 	StagingDir      string
 	StagingMaxBytes int64
 	MaxBlobSize     int64
+	// DownloadDir is where an original being downloaded is verified, as a
+	// private file unlinked at creation (CAFI_DOWNLOAD_DIR; empty: the system
+	// temporary directory). DownloadMaxBytes bounds what all running downloads
+	// hold at once (CAFI_DOWNLOAD_MAX_BYTES) and so the largest file that can
+	// be downloaded.
+	DownloadDir      string
+	DownloadMaxBytes int64
 	// AIFile is the configuration of the embedding service and, later, the LLM
 	// (CAFI_AI_FILE). Unset: no embeddings, no semantic search.
 	AIFile string
@@ -88,6 +95,7 @@ func load(requireDB bool) (*Config, error) {
 	v.SetDefault("CAFI_STAGING_DIR", "/var/lib/cafi/staging")
 	v.SetDefault("CAFI_STAGING_MAX_BYTES", "10GiB")
 	v.SetDefault("CAFI_MAX_BLOB_SIZE", "2GiB")
+	v.SetDefault("CAFI_DOWNLOAD_MAX_BYTES", "4GiB")
 	v.SetDefault("CAFI_INDEX_WORKERS", 2)
 
 	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_LOG_SENSITIVE", "CAFI_MARKERS_FILE", "CAFI_TIDY_FILE", "CAFI_PREVIEWS_DIR", "CAFI_PREVIEWS_CACHE_SIZE", "CAFI_PREVIEWS_ARTIFACT_SIZE", "CAFI_IMMICH_URL", "CAFI_IMMICH_API_KEY",
@@ -113,7 +121,11 @@ func load(requireDB bool) (*Config, error) {
 	cfg.AuthFile = v.GetString("CAFI_AUTH_FILE")
 	cfg.StagingDir = v.GetString("CAFI_STAGING_DIR")
 	cfg.IndexWorkers = v.GetInt("CAFI_INDEX_WORKERS")
+	cfg.DownloadDir = v.GetString("CAFI_DOWNLOAD_DIR")
 	var err error
+	if cfg.DownloadMaxBytes, err = parseBytes(v.GetString("CAFI_DOWNLOAD_MAX_BYTES")); err != nil {
+		return nil, fmt.Errorf("CAFI_DOWNLOAD_MAX_BYTES: %w", err)
+	}
 	if cfg.StagingMaxBytes, err = parseBytes(v.GetString("CAFI_STAGING_MAX_BYTES")); err != nil {
 		return nil, fmt.Errorf("CAFI_STAGING_MAX_BYTES: %w", err)
 	}

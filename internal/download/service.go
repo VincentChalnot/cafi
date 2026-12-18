@@ -28,4 +28,7 @@ var (
 	ErrChanged = errors.New("original changed")
 	ErrBusy    = errors.New("download capacity exceeded")
 	ErrTimeout = errors.New("download timed out")
+	// ErrRefused is the holder's own refusal: downloads switched off, a file
+	// above its limit, a path it will not read.
+	ErrRefused = errors.New("the holder refused the download")
 )

@@ -10,6 +10,7 @@ import (
 
 	"github.com/VincentChalnot/cafi/internal/auth"
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/download"
 	"github.com/VincentChalnot/cafi/internal/indexer"
 	"github.com/VincentChalnot/cafi/internal/paths"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
@@ -34,6 +35,9 @@ type IndexerServer struct {
 	// client that can serve pulls is drained of the blobs the server wants
 	// after its EndOfQueue.
 	Content *indexer.Service
+	// Relay, when set, accepts Attach streams: clients that stay reachable
+	// between scans so an original can be downloaded from them.
+	Relay *download.Relay
 }
 
 // FolderScheduler asks for the folders of a source to be recomputed.
@@ -382,6 +386,22 @@ func (s *IndexerServer) pullSession(ctx context.Context, hs *cafiv1.Handshake, s
 func (s *IndexerServer) handleDelete(ctx context.Context, sourceID int, fe *cafiv1.FileEvent) error {
 	folder, filename := paths.SplitPath(fe.GetPath())
 	return db.RetryTransient(ctx, func() error { return s.DB.MarkFileDeleted(ctx, sourceID, folder, filename) })
+}
+
+// Attach registers the client as the holder of its sources for downloads until
+// its stream ends. It needs no content indexation and no scan session.
+func (s *IndexerServer) Attach(stream cafiv1.Indexer_AttachServer) error {
+	if s.Relay == nil {
+		return status.Error(codes.Unimplemented, "downloads are not enabled on this server")
+	}
+	if _, ok := auth.UserIDFromContext(stream.Context()); !ok {
+		return status.Error(codes.Internal, "user_id not found in context")
+	}
+	sourceMap, ok := auth.SourceMapFromContext(stream.Context())
+	if !ok {
+		return status.Error(codes.Internal, "source_map not found in context")
+	}
+	return s.Relay.Attach(stream.Context(), stream, sourceMap)
 }
 
 // Ping verifies connectivity and authentication.

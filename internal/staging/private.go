@@ -4,8 +4,11 @@ import "os"
 
 // PrivateFile creates a request-local descriptor. Unlink it before writing
 // any bytes so even process death cannot leave a recoverable original.
-func PrivateFile() (*os.File, error) {
-	f, err := os.CreateTemp("", "cafi-transfer-*")
+func PrivateFile() (*os.File, error) { return PrivateFileIn("") }
+
+// PrivateFileIn is PrivateFile in dir ("" for the system temporary directory).
+func PrivateFileIn(dir string) (*os.File, error) {
+	f, err := os.CreateTemp(dir, "cafi-transfer-*")
 	if err != nil {
 		return nil, err
 	}
