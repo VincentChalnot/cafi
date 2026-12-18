@@ -38,7 +38,7 @@ func triageError(err error) *apiError {
 		var st *triage.StaleCardError
 		e := errf(http.StatusConflict, CodeStaleCard, err.Error()).with("recorded", 0)
 		if errors.As(err, &st) {
-			e.with("folder_id", st.FolderID)
+			_ = e.with("folder_id", st.FolderID)
 		}
 		return e
 	case isErr(err, triage.ErrNothingToAccept):
