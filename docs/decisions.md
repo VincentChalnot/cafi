@@ -2461,3 +2461,43 @@ record the design of the three specs; nothing is implemented by them.
 - **Bounds and failure.** Same sandbox as every processor (own process group, `max_memory` as RLIMIT_AS, `max_file_size`, 1024 files, private directory, minimal environment, `Pdeathsig`); no CPU rlimit, which would count the life of the process, so the per-request `timeout` is enforced by killing the helper. It reads the one link it is given in its own directory. At most `service_workers` helpers run; one request at a time each. A helper is replaced when it dies (the request is asked once more of a new one), after `service_recycle` requests, or when it holds more than `service_max_rss` after a request. `Runner.Close` (server shutdown, after the workers) closes its input and kills it after two seconds.
 - **Alternatives rejected.** Batching blobs into one `magika` call (the command line takes several paths): it does not fit a worker that handles one blob at a time, and at the rate of the instance a batch would hold one blob; a helper in Go (no ONNX runtime in the dependencies); changing the command line tool (not ours).
 - **Other processors** (`cafi-procbench`, same host and load, CPU per blob): `pdftext` 13-14 ms, `pdf2md` 10-18 ms, `exiftool` 110-120 ms, `ffprobe` 87-93 ms; `plaintext`, `codehead`, `docx` and `odt` are in-process (0 ms). `exiftool` is the one that would pay for a helper (it has a `-stay_open` mode with its own protocol and exit-status semantics, so it is not the same adapter); not done here.
+
+### D253. New files are filed from an inbox by reviewed suggestion; the server only proposes
+
+- **Context.** New files land on a laptop; the owner wants them on the NAS, in the right folder, without Cafi ever writing a file or holding an original.
+- **Decision.** An owner declares **inbox** folders on a source. The existing machinery discovers and reads them (client scan, scoped rescan, gRPC pull of the bytes into
+  the transient staging area, extraction, classification; inbox blobs get a higher queue priority). A new proposer rule produces one `transfer_file` operation per
+  file, with the rule that chose the destination (decided siblings, layout, near neighbours, otherwise nothing); the owner reviews it on the triage surface (Inbox card).
+  Isolation is the one-owner rule of D240–D248: space members are read-only and outside the workflow, and a destination under a space selection is a warning, not a block.
+  An offline laptop means no discovery and no execution (the executor is the laptop's client); an offline NAS blocks the operation without creating anything.
+- **Why.** It reuses every existing step and adds one operation kind; v1 (F1–F2) is read-only and useful on its own (a reviewed list the person applies).
+- **Rejected.** Server-side copy or an upload of the file to the server (breaks the invariant that the server writes nothing and keeps no original); a watcher that files
+  without review (spec 09 I6, I9); letting a space member propose or receive a file.
+- Spec: [12](specs/12-inbox-filing-and-transfer.md) §§0–3.
+
+### D254. A transfer is run by an opt-in client executor under a narrow, versioned contract
+
+- **Decision.** `transfer_file` extends the executor of spec 09 §8 and is off unless the build, the machine configuration and the approval each enable it. The revision
+  (`scope.format` 3, `transfer/1`) fixes the exact source (path, BLAKE3, size, mtime), the exact target, the conflict policy (`refuse` default, `skip_identical`, `suffix`,
+  `new_version`; never overwrite) and the source disposition (`keep` default, `quarantine`). The machine lists its allowed targets (same owner, prefix allowlist, a marker
+  file and a mount check so an unmounted share is never written as local disk, a capability probe). The copy goes to a journaled `.part` in the target directory, is fsynced,
+  read back whole and verified by BLAKE3, published by an atomic no-replace rename, and **a signed receipt is durable before the optional source quarantine**; a source is
+  never unlinked, only renamed into the same-volume quarantine. Resume verifies a journaled prefix hash; `kill -9` at any step ends in the state of an uninterrupted run.
+- **Amends** spec 09 I3/T5: the executor may remove its own journaled temporaries, and nothing else, outside `quarantine purge`.
+- **Rejected.** Trusting a copy because it was written (the read-back is the check); a weaker verification for speed; automatic retry of a failed transfer (a single
+  whole-copy fallback inside one operation is allowed, spec 12 §8.5); a server-held copy as a safety net.
+- Spec: [12](specs/12-inbox-filing-and-transfer.md) §§4–7, 9 (F3).
+
+### D255. Differential transfer is an optimization of the copy step, taken only when it pays
+
+- **Decision.** When the target already holds the previous version of the file (same path, changed hash) the executor may send only what changed, if and only if: the old
+  chunk map is known without reading the old bytes over the same link (a manifest in the previous receipt, the target unchanged since), the target can clone or
+  server-side copy the old file into the `.part`, the file is at least 8 MiB, at least max(4 MiB, 25 %) is reusable, and the estimate beats a whole copy. Same-size edits use
+  fixed 1 MiB verified ranges; size-changing edits use content-defined chunks (`cdc/1`, FastCDC 256 KiB/1 MiB/4 MiB), which re-synchronize after an insertion where fixed ranges
+  lose everything after it. The result is still read back whole and compared to the approved BLAKE3; any mismatch falls back to one whole copy, a second to failure. The F4
+  benchmark can demote `cdc` to non-default if it does not at least halve the bytes sent on insertions.
+- **Why.** Without the two preconditions a differential moves as many bytes as it saves; with them it can save most of a multi-gigabyte re-export.
+- **Rejected.** rsync-style rolling checksums against the remote old bytes (needs a remote helper or reading the old file over the link); trusting the manifest for reused chunks.
+- Spec: [12](specs/12-inbox-filing-and-transfer.md) §8, §9 (F4).
+
+> D260 and above are reserved for other work.

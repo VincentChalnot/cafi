@@ -20,6 +20,9 @@ others a **space**, never by giving them a part of their organization.
   `owner`, `space_id` and `access`).
 - Spaces are managed with an unrestricted credential of the `admin` scope. A narrowed token reaches no space.
 
+A member is also outside the filing workflow ([spec 12](specs/12-inbox-filing-and-transfer.md)): inboxes, suggested destinations and transfers
+are the owner's alone, and a received space is never a source or a target of a transfer.
+
 ## What a member never receives
 
 The owner's source names and paths, the hash of a file, extracted metadata, GPS, classification, previews of files shared

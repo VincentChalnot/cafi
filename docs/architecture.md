@@ -116,6 +116,9 @@ sources; `sources.path` is stored and forgotten.
    edited and never updated by the ingestion hot path. They may lag a sync by a
    few seconds; the API says so (`stale`).
 
+9. **The server never writes a user's file and never keeps an original.** Moving or copying a file is done by `cafi-client` for a plan the owner
+   approved (spec 09 §8, spec 12), to a destination that client can reach; the bytes of a transfer never pass through the server.
+
 ## 3. Phase map
 
 Each phase is independently shippable and leaves the system in a working state.
@@ -210,7 +213,7 @@ Product direction (decisions D134–D146): **users** are a household first (two 
 **priority** is *tidying* (triage, deduplication, a proposed tidy plan), then *search* (finding a lost document in the
 archives); Cafi **never moves or deletes a file by itself**: it proposes, people validate, and execution is a later,
 explicitly approved, separate step run by the client. The specs: `specs/09-tidy-plan.md`, `specs/10-triage-workflows.md`,
-`specs/11-identity-and-multi-user.md`.
+`specs/11-identity-and-multi-user.md`, and `specs/12-inbox-filing-and-transfer.md` (a new file on a laptop, a reviewed suggestion of its place on the NAS, and the later opt-in copy by the client: the server writes no file and keeps no original).
 
 ### P1 — Tidy: plan, triage, previews, identity
 
@@ -226,6 +229,8 @@ explicitly approved, separate step run by the client. The specs: `specs/09-tidy-
 | 3 | **V3, V4, T4** dedup decisions, project catalogue, approval + revision + dry-run rendering | 10 §B–C, 09 | v1 ends here: *everything proposed and approved, nothing executed* |
 | 3 | **V6** plan review UI | 10 §E | |
 | 4 (v2) | **T5** executor in the client (dry-run, journal, undo, quarantine, signed revisions), **T6** carry-over/files/cross-source | 09 §8 | a separate module with its own approval; only after the review has been used on real plans |
+| 3 (v1) | **F1–F2** inbox discovery, `transfer_file` proposals and their review (read-only) | 12 | uses the scan, the pull, the classification and the triage surface that exist |
+| 4 (v2) | **F3–F4** client executor for transfers: allowed targets, crash-safe verified copy, receipts, optional source quarantine, differential transfer | 12 | opt-in, after T5; the bytes never pass through the server |
 | 4 (v2) | **I4–I5** CLI device grant, bearer validation, MCP resource server; **I6** multi-org | 11 | I4/I5 are v1 deliverables of the identity track but land after the UI needs |
 
 Measured by decisions/minute and volume freed (spec 10 §F), not by features shipped.

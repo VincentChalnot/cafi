@@ -3,6 +3,8 @@
 Status: specification, nothing here is implemented. Milestones are numbered `T1`…`T7`;
 `T1`–`T4` are **v1** (they read and propose, never touch a file), `T5`–`T7` are **v2**
 (execution, behind a separate approval). Decisions D134–D136 in `docs/decisions.md`.
+The inbox workflow (a new file on a laptop, suggested a place on the NAS, reviewed, much later copied by an opt-in executor) and its
+`transfer_file` operation, crash-safe copy and differential transfer are specified in [spec 12](12-inbox-filing-and-transfer.md) (D253–D255).
 
 The plan of the project says: classify first, *then propose a tidying to be validated
 step by step*. The classification (C7/C8), the projects (C2, C13) and the duplicates (C5)
@@ -179,6 +181,8 @@ between the theme work and the tidying: consolidating themes is what unlocks pro
 
 ### 3.3 Multiple sources
 
+> The cross-source case that matters first (a new file from a laptop inbox to the NAS, both sources of one owner) is specified in [spec 12](12-inbox-filing-and-transfer.md).
+
 A plan lives in one **org** (spec 11) and may involve several sources, but an operation's source
 and destination are in the **same source** in v1. A cross-source move (`src_source_id ≠
 dst_source_id`) is a copy to another machine/volume followed by a quarantine: allowed only when both
@@ -347,6 +351,11 @@ own acceptance criteria, shipped only after the review has been used on real pla
 **explicit approval of each revision**. Why the client: it has the files (sources are mounted on the
 machine that runs `cafi-client`; the server may see nothing), it already hashes with BLAKE3 and reads
 without trusting names, and keeping writes out of the server keeps I1 true by construction.
+
+> **Transfers across volumes.** `transfer_file` (a copy between two sources of one owner, spec 12) extends this executor; its
+> temporary files (`.cafi-xfer-*.part`, named in the journal) are the only files the executor may remove other than through
+> `quarantine purge`: the T5 grep for `unlink`/`Remove` accepts exactly that cleanup (spec 12 §7). Revisions that contain a
+> transfer use `scope.format` 3 (spec 12 §5).
 
 ### 8.1 Pieces
 
@@ -599,6 +608,7 @@ Each milestone: branch + PR, migrations ≥ 00040, decisions after D136, CI gree
   outside `quarantine purge`); a tampered file or a wrong `--revision` is refused.
 
 ### T6 — Carry-over, files, cross-source (v2)
+- The inbox → NAS copy, its approval, receipts and differential transfer are milestones F3–F4 of [spec 12](12-inbox-filing-and-transfer.md); this milestone keeps carry-over and same-client moves.
 - Re-keying after results (§8.5), `move_file` from file decisions, cross-source moves on a shared client.
 - **Accept**: after apply + scan, no moved folder is reclassified and no moved blob re-extracted (request and
   processor-run counters unchanged); decisions follow with `carry_over`.
