@@ -1,13 +1,14 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"github.com/VincentChalnot/cafi/internal/authn"
 	"net/http"
 	"sort"
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/db"
-	"github.com/VincentChalnot/cafi/internal/webauth"
 )
 
 // rfc3339 renders a Unix-seconds mtime the way the API does (spec 02 §3).
@@ -41,20 +42,38 @@ func strategyName(s int) string {
 }
 
 // GET /api/v1/session
-func (s *Server) session(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) session(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
+	user := map[string]any{"id": p.UserID, "username": p.Username, "display_name": p.DisplayName}
+	if p.Email != "" {
+		user["email"] = p.Email
+	}
+	auth := map[string]any{"via": p.Via, "methods": s.authMethods(r.Context())}
+	if p.Session {
+		auth["csrf_token"] = p.CSRF
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":       map[string]any{"id": p.UserID, "username": p.Username},
+		"user":       user,
 		"scope":      p.Scope,
 		"expires_at": p.ExpiresAt.UTC().Format(time.RFC3339),
+		"auth":       auth,
 		"server": map[string]any{
 			"version":      Version,
 			"capabilities": s.capabilities(),
 		},
 	})
 	return nil
+}
+
+// authMethods lists the ways to authenticate this server offers.
+func (s *Server) authMethods(ctx context.Context) []string {
+	m := []string{"web_token"}
+	if s.cfg.Auth.Enabled() {
+		m = append(m, "oidc")
+	}
+	return m
 }
 
 type sourceDTO struct {
@@ -72,7 +91,7 @@ type sourceDTO struct {
 }
 
 // GET /api/v1/sources
-func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
@@ -95,7 +114,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *webauth.Prin
 }
 
 // GET /api/v1/stats
-func (s *Server) stats(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) stats(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
@@ -138,7 +157,7 @@ func pathDTO(p db.BlobPath) blobPathDTO {
 }
 
 // GET /api/v1/blobs/{blake3}
-func (s *Server) blob(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) blob(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}

@@ -16,6 +16,7 @@ security:
 tags:
   - name: probes
   - name: session
+  - name: auth
   - name: sources
   - name: folders
   - name: projects
@@ -41,10 +42,66 @@ paths:
       responses:
         "200": { description: Ready, content: { application/json: { schema: { $ref: "#/components/schemas/Status" } } } }
         "503": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/config:
+    get:
+      tags: [auth]
+      summary: How a user can sign in (public, before any credential)
+      security: []
+      responses:
+        "200": { description: The methods, content: { application/json: { schema: { $ref: "#/components/schemas/AuthConfig" } } } }
+  /auth/login:
+    get:
+      tags: [auth]
+      summary: Start an OIDC login (authorization code with PKCE, run by the server)
+      description: |
+        Redirects to the identity provider and sets the flow cookie that binds the
+        login to this browser. `return` is a same-origin path to come back to.
+      security: []
+      parameters:
+        - { name: return, in: query, schema: { type: string }, description: Path to return to after the login (same origin only) }
+      responses:
+        "302": { description: Redirect to the identity provider }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /auth/callback:
+    get:
+      tags: [auth]
+      summary: Return of the identity provider (code flow)
+      description: |
+        Checks `state` against the flow cookie, exchanges the code (PKCE), validates
+        the ID token, maps the user and sets the `HttpOnly` session cookie, then
+        redirects to the page the login started from.
+      security: []
+      parameters:
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        "302": { description: Signed in; redirect to the return path }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: End the session; returns the provider's RP-initiated logout URL
+      description: Needs the session cookie and the `X-Cafi-CSRF` header.
+      security: []
+      responses:
+        "200": { description: Session ended, content: { application/json: { schema: { type: object, required: [end_session_url], properties: { end_session_url: { type: string, nullable: true } } } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /auth/logout/callback:
+    get:
+      tags: [auth]
+      summary: Where the identity provider sends the browser back after logout
+      security: []
+      responses:
+        "302": { description: Redirect to the application }
   /api/v1/session:
     get:
       tags: [session]
-      summary: Validate the token and negotiate capabilities
+      summary: Validate the credential (session, identity-provider token or web token) and negotiate capabilities
       responses:
         "200": { description: The caller and what the server supports, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
         "401": { $ref: "#/components/responses/Error" }
@@ -380,7 +437,7 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
-    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: "A Cafi web token or an access token of the configured OIDC provider. A browser session (cookie) is accepted too, with the CSRF rules of /api/v1/session." }
   parameters:
     FolderID: { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
   responses:
@@ -402,15 +459,36 @@ components:
             details: { type: object, additionalProperties: true }
     Session:
       type: object
-      required: [user, scope, expires_at, server]
+      required: [user, scope, expires_at, auth, server]
       properties:
-        user: { type: object, required: [id, username], properties: { id: { type: integer }, username: { type: string } } }
+        user:
+          type: object
+          required: [id, username, display_name]
+          properties: { id: { type: integer }, username: { type: string }, display_name: { type: string }, email: { type: string } }
         scope: { type: string }
         expires_at: { type: string, format: date-time }
+        auth:
+          type: object
+          required: [via, methods]
+          properties:
+            via: { type: string, enum: [session, idp_token, web_token], description: Which credential this request used }
+            methods: { type: array, items: { type: string, enum: [web_token, oidc] } }
+            csrf_token: { type: string, description: "Sessions only: send it as `X-Cafi-CSRF` (with an `Origin` equal to the public URL) on every POST, PUT, PATCH and DELETE" }
         server:
           type: object
           required: [version, capabilities]
           properties: { version: { type: string }, capabilities: { type: array, items: { type: string } } }
+    AuthConfig:
+      type: object
+      required: [methods]
+      properties:
+        methods: { type: array, items: { type: string, enum: [web_token, oidc] } }
+        oidc:
+          type: object
+          required: [login_url, status]
+          properties:
+            login_url: { type: string }
+            status: { type: string, enum: [ok, unavailable], description: "`unavailable` while the identity provider cannot be discovered; web tokens keep working" }
     Source:
       type: object
       required: [code, strategy, path, file_count, total_size, last_seen_at, online, folders_built_at, folders_stale]

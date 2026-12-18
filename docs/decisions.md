@@ -1915,3 +1915,62 @@ record the design of the three specs; nothing is implemented by them.
   deployment itself, not by Cloudflare or another third-party edge**: the bundle handles the session and sees the archive; the
   supply-chain and account-compromise risk is disproportionate) and an **email/mbox processor**. **Not planned**: Nextcloud-like
   sharing and synchronisation, Immich-like photo features (`Photos/` stays Immich's), any server-side file execution.
+
+## Identity implementation (I1)
+
+### D147. OIDC login is a server-side session; the protocol work is go-oidc and x/oauth2
+
+- **Choices.** The server runs the authorization-code flow with PKCE (S256), `state` and `nonce`; the browser keeps only an
+  opaque `HttpOnly` cookie (`__Host-cafi_session`, `Secure`, `SameSite=Lax`, no `Domain`; `cafi_session` without `Secure` when the
+  public URL is http, for a development machine). The session row holds the **hash** of the cookie value and the refresh and ID
+  tokens **encrypted** (AES-256-GCM, `CAFI_SESSION_KEY`). Lifetimes: absolute 168 h, idle 24 h, revalidation every 15 min by
+  refreshing the token and re-checking `login_groups` (`invalid_grant` or a disabled user ends the session, an unreachable
+  provider does not). The CSRF token is an HMAC of the cookie value (nothing stored) sent as `X-Cafi-CSRF`, plus an `Origin` equal
+  to the public URL, on every non-GET request that relies on the cookie; bearer credentials are exempt. Logout is RP-initiated
+  (`id_token_hint`, `post_logout_redirect_uri`, `state`). **Discovery, the JWKS key set and the JWS verification are
+  `github.com/coreos/go-oidc/v3`** (verifiers restricted to RS256, PS256, ES256 and EdDSA; `none` and HS* are refused by the
+  parser), **the code flow, PKCE, refresh and token requests are `golang.org/x/oauth2`**; ours are the configuration, the
+  claims-to-user mapping, sessions, cookies and CSRF, the extra checks the libraries leave (authorized party, `iat`, `exp`/`nbf`
+  with `clock_skew`, the accepted audiences and scopes of access tokens, nonce, `at_hash`) and the failure classes for the logs.
+  The server starts with the provider down and discovers it lazily (5 s retry). Versions are the newest that build with the
+  repository's Go (`oauth2` v0.36, `go-oidc` v3.17).
+- **Key rotation behaviour (go-oidc's, not reimplemented).** `RemoteKeySet` caches keys until a signature fails to verify with
+  them, then refetches the JWKS (concurrent fetches are shared; no lock is held during the HTTP call). So a rotation is followed
+  on the first token of the new key; a key withdrawn at the provider keeps verifying until the next refetch; and a token with an
+  unknown `kid` costs one JWKS request each. The last point is the cost of not owning the cache: unauthenticated traffic to the API
+  should be rate-limited at the reverse proxy (documented in `docs/identity.md`).
+- **Why.** The archive's browser must hold no token a script can read; JWS/JWK handling is security-critical code that is better
+  maintained and audited by many users than by this project; what is left to us is policy, which the fake provider's forged tokens
+  test.
+- **Rejected.** A token in `localStorage` (readable by any script of the page); a stateless signed cookie (no revocation); a
+  hand-written JWT/JWKS implementation (written first, replaced on review: more code to audit forever for no gain).
+- **Later.** The device authorization grant of the CLI (I4) uses `oauth2.Config.DeviceAuth` / `DeviceAccessToken`.
+
+### D148. Mapping a login to a user, and adopting the existing one
+
+- **Choices.** A login resolves, in order: a known `(issuer, subject)` identity; a pending adoption link (`cafi-server auth adopt
+  --user U --email|--sub`, consumed once; the e-mail counts only if `email_verified` or `trust_email`); the optional bootstrap
+  `link_by_email` (verified e-mail, logged); else a new user (`jit`) or a refusal (`pre_provisioned_only`). `login_groups` gates
+  every login and every revalidation; a disabled user is refused and loses their sessions. The username is made unique at creation
+  and then **frozen**; the display name and e-mail follow the provider. Access tokens presented as bearers need the scope
+  `cafi:api` and an accepted audience, and the user they resolve to is re-resolved every 5 minutes.
+- **Why.** An e-mail is not an identity unless the provider says it is verified; the owner of the sources must be reachable
+  without editing the database; a changing username would rewrite history in logs and URLs.
+
+### D149. Until grants exist, a signed-in user has the rights of a web token
+
+- **Choices.** I1 gives sessions and provider tokens the legacy scope `admin` on the user's own rows (what `webtoken create`
+  does today); a user with no source sees nothing. The access rules (`authz.Scope`, grants, deny holes) are the next milestone and
+  replace this; single-user deployments without `[auth.oidc]` are unchanged.
+- **Why.** The identity layer can be reviewed and shipped on its own; the rights model touches every data function and deserves
+  its own review.
+
+### D150. Open questions of specs 09–11: the defaults are taken, **provisional pending Vincent**
+
+- **Choices** (each can be reversed with a migration of policy, not of data):
+  1. The partner **cannot see hidden subtrees at all**, and the totals shown to them are adjusted (no hint that something is hidden).
+  2. Tidy plans are **household-owned**, with per-operation attribution (who proposed, who reviewed).
+  3. **No auto-accept** in triage: every decision is a user action, however bulk.
+  4. Paperless in v1: **send the file and accept a rejected duplicate** (no pre-check, no custom matching).
+- **Why.** These are the specs' proposed defaults, the least permissive or the simplest; Vincent has not answered yet, so they are
+  recorded as provisional and nothing built so far depends on the other choice.

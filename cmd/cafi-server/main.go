@@ -38,6 +38,7 @@ func main() {
 	rootCmd.AddCommand(migrateCmd())
 	rootCmd.AddCommand(secretCmd())
 	rootCmd.AddCommand(webtokenCmd())
+	rootCmd.AddCommand(authCmd())
 	rootCmd.AddCommand(foldersCmd())
 	rootCmd.AddCommand(processorsCmd())
 	rootCmd.AddCommand(indexCmd())
@@ -127,6 +128,22 @@ func serveCmd() *cobra.Command {
 			if err != nil {
 				log.Fatal(err)
 			}
+
+			// Expired sessions and unfinished logins are swept every hour.
+			go func() {
+				t := time.NewTicker(time.Hour)
+				defer t.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-t.C:
+						if _, err := database.PurgeSessions(ctx, time.Now()); err != nil {
+							log.Printf("Purging sessions: %v", err)
+						}
+					}
+				}
+			}()
 
 			// Folder statistics are recomputed in the background after sync
 			// sessions; a database populated before they existed is backfilled now.

@@ -41,6 +41,22 @@ below answers `403 forbidden` to it. Put a `read` token in a shared browser.
 Revocation takes effect within 60 s, without a restart (the verdict on a token
 is cached for 60 s). The server stores only the token's `jti`.
 
+With `CAFI_AUTH_FILE` configured (an OIDC provider, [docs/identity.md](identity.md)) two more
+credentials are accepted, resolved in this order: an access token issued by the provider
+(`Authorization: Bearer`, validated against its published keys: signature, issuer, audience,
+expiry, scope `cafi:api`), then the browser session cookie. The cookie is `HttpOnly`,
+`SameSite=Lax` and, over https, `__Host-` prefixed and `Secure`; **a request that relies on it
+and is not a GET must carry the `X-Cafi-CSRF` header** (the token `GET /api/v1/session`
+returns in `auth.csrf_token`) and an `Origin` equal to the public URL, otherwise `403 forbidden`.
+Bearer credentials need neither. Without `[auth.oidc]` a cookie is ignored and everything works
+as described above.
+
+Browser login (all outside the bearer scheme, never cached): `GET /auth/login[?return=/path]`
+starts the authorization-code flow with PKCE, `GET /auth/callback` finishes it and sets the
+session, `POST /auth/logout` ends it and returns the provider's logout URL,
+`GET /auth/logout/callback` is where the provider sends the browser back, and the public
+`GET /api/v1/auth/config` tells a client which methods the server offers.
+
 Requests are rate limited per token (20 requests/s, burst 50): `429` with
 `Retry-After`.
 
@@ -60,8 +76,9 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 |---|---|---|
 | 400 | `bad_request` | Malformed request: unknown parameter or field, invalid JSON, non-numeric id |
 | 401 | `missing_token` | No `Authorization: Bearer` header |
-| 401 | `invalid_token` | Bad signature, expired, unknown, revoked, or a machine token |
-| 403 | `forbidden` | Valid token without the scope: actions need `admin` |
+| 401 | `invalid_token` | Bad signature, expired, unknown, revoked, or a machine token; for a browser session: the session ended (expired, or the user is no longer allowed) |
+| 403 | `forbidden` | Valid token without the scope: actions need `admin`; or a session request without a valid CSRF token / `Origin` |
+| 403 | `login_denied` | The provider authenticated the user and Cafi refuses the login (not in `login_groups`, disabled, not pre-provisioned); `message` says which |
 | 404 | `not_found` | No such endpoint |
 | 404 | `source_not_found`, `folder_not_found`, `blob_not_found` | The resource does not exist (or belongs to another user) |
 | 405 | `method_not_allowed` | `Allow` header lists the methods |
@@ -76,6 +93,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | 429 | `rate_limited` | `Retry-After` in seconds |
 | 500 | `internal` | |
 | 503 | `not_ready` | `/readyz`: the database does not answer |
+| 503 | `auth_unavailable` | The identity provider cannot be reached (login only: web tokens and live sessions keep working) |
 | 503 | `embedder_unavailable` | `mode: semantic` and the embedding service does not answer (`hybrid` degrades instead) |
 
 ## Endpoints

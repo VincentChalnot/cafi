@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/VincentChalnot/cafi/internal/authn"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/db"
-	"github.com/VincentChalnot/cafi/internal/webauth"
 )
 
 const (
@@ -71,7 +71,7 @@ func parseTime(s *string, field string) (*int64, *apiError) {
 }
 
 // POST /api/v1/search
-func (s *Server) search(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) search(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
@@ -240,7 +240,7 @@ type hitDTO struct {
 }
 
 // searchFused answers the content, semantic and hybrid modes (spec 06).
-func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *webauth.Principal, req searchRequest, mode, text, prefix string, from, to *int64, limit, offset int, start time.Time) *apiError {
+func (s *Server) searchFused(w http.ResponseWriter, r *http.Request, p *authn.Principal, req searchRequest, mode, text, prefix string, from, to *int64, limit, offset int, start time.Time) *apiError {
 	fp := db.FusedParams{
 		SearchParams: db.SearchParams{
 			Q: text, Sources: req.Filters.Sources, MimePrefixes: req.Filters.MimePrefixes, PathPrefix: prefix,

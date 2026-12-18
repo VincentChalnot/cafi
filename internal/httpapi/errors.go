@@ -28,6 +28,8 @@ const (
 	CodeInternal          = "internal"               // 500
 	CodeNotReady          = "not_ready"              // 503 /readyz
 	CodeEmbedderDown      = "embedder_unavailable"   // 503 the embedding service is not reachable (semantic search)
+	CodeAuthUnavailable   = "auth_unavailable"       // 503 the identity provider cannot be reached
+	CodeLoginDenied       = "login_denied"           // 403 the provider authenticated the user, Cafi refuses the login
 	codeRequestTooLarge   = "request_too_large"      // 413
 )
 

@@ -1,0 +1,170 @@
+package authn_test
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/VincentChalnot/cafi/internal/authn"
+	"github.com/VincentChalnot/cafi/internal/oidctest"
+)
+
+const key32 = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestParseConfig(t *testing.T) {
+	ok := `
+[auth]
+public_url = "https://cafi.example.net"
+[auth.oidc]
+issuer = "https://auth.example.net/application/o/cafi/"
+client_id = "cafi"
+client_secret_env = "S"
+login_groups = ["cafi-users"]
+[auth.session]
+idle_ttl = "12h"
+[[auth.group_map]]
+claim_group = "cafi-admins"
+group = "admins"
+`
+	st, err := authn.ParseConfig([]byte(ok), "t", env(map[string]string{"S": "sec", "CAFI_SESSION_KEY": key32}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Enabled || !st.Secure || st.IdleTTL != 12*time.Hour || st.AbsoluteTTL != 168*time.Hour || st.RevalidateAfter != 15*time.Minute ||
+		st.OIDC.Audiences[0] != "cafi" || st.OIDC.GroupsClaim != "groups" || len(st.GroupMap) != 1 || st.ClientSecret != "sec" {
+		t.Errorf("settings: %+v", st)
+	}
+
+	// No [auth.oidc]: web tokens only.
+	st, err = authn.ParseConfig([]byte("[auth]\npublic_url = \"https://x.example\"\n"), "t", env(nil))
+	if err != nil || st.Enabled {
+		t.Errorf("no oidc: %v %+v", err, st)
+	}
+
+	bad := map[string]struct{ text, want string }{
+		"unknown key":      {strings.Replace(ok, `client_id = "cafi"`, "client_id = \"cafi\"\nclient_idd = \"x\"", 1), "client_idd"},
+		"no public url":    {strings.Replace(ok, `public_url = "https://cafi.example.net"`, "", 1), "public_url"},
+		"public url path":  {strings.Replace(ok, "https://cafi.example.net", "https://cafi.example.net/app", 1), "origin"},
+		"no issuer":        {strings.Replace(ok, `issuer = "https://auth.example.net/application/o/cafi/"`, "", 1), "issuer"},
+		"bad duration":     {strings.Replace(ok, "12h", "tomorrow", 1), "idle_ttl"},
+		"bad provisioning": {strings.Replace(ok, `login_groups`, "provisioning = \"always\"\nlogin_groups", 1), "provisioning"},
+		"group map":        {strings.Replace(ok, `claim_group = "cafi-admins"`, "", 1), "group_map"},
+		"no openid":        {strings.Replace(ok, `login_groups`, "scopes = [\"profile\"]\nlogin_groups", 1), "openid"},
+	}
+	for name, c := range bad {
+		if _, err := authn.ParseConfig([]byte(c.text), "t", env(map[string]string{"S": "sec", "CAFI_SESSION_KEY": key32})); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want an error mentioning %q", name, err, c.want)
+		}
+	}
+	// The secrets come from the environment: a missing one is an error, and its value is never in the message.
+	if _, err := authn.ParseConfig([]byte(ok), "t", env(map[string]string{"CAFI_SESSION_KEY": key32})); err == nil || !strings.Contains(err.Error(), "client_secret_env") {
+		t.Errorf("missing client secret: %v", err)
+	}
+	for name, key := range map[string]string{"empty": "", "short": "c2hvcnQ=", "not base64": "!!!"} {
+		_, err := authn.ParseConfig([]byte(ok), "t", env(map[string]string{"S": "sec", "CAFI_SESSION_KEY": key}))
+		if err == nil || strings.Contains(err.Error(), key+"\"") && key != "" {
+			t.Errorf("session key %s: %v", name, err)
+		}
+	}
+}
+
+func TestCookiesAreHostPrefixedOnHTTPS(t *testing.T) {
+	text := func(url string) *authn.Settings {
+		st, err := authn.ParseConfig([]byte("[auth]\npublic_url = \""+url+"\"\n[auth.oidc]\nissuer = \"https://i.example\"\nclient_id = \"c\"\n"), "t",
+			env(map[string]string{"CAFI_SESSION_KEY": key32}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	s := authn.NewService(text("https://cafi.example.net"), nil, nil)
+	c := s.SessionCookie("v", 3600)
+	if c.Name != "__Host-cafi_session" || !c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 3600 {
+		t.Errorf("session cookie: %+v", c)
+	}
+	if f := s.FlowCookie("v", 600); f.Name != "__Host-cafi_flow" || !f.Secure || !f.HttpOnly {
+		t.Errorf("flow cookie: %+v", f)
+	}
+	dev := authn.NewService(text("http://localhost:8080"), nil, nil)
+	if c := dev.SessionCookie("v", 1); c.Name != "cafi_session" || c.Secure || !c.HttpOnly {
+		t.Errorf("dev cookie: %+v", c)
+	}
+}
+
+func TestIDTokenValidation(t *testing.T) {
+	idp := oidctest.New(t)
+	st, err := authn.ParseConfig([]byte("[auth]\npublic_url = \"http://localhost\"\n[auth.oidc]\nissuer = \""+idp.Issuer+"\"\nclient_id = \""+idp.ClientID+"\"\nclient_secret_env = \"S\"\n"), "t",
+		env(map[string]string{"S": idp.ClientSecret, "CAFI_SESSION_KEY": key32}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	p, err := authn.Discover(ctx, st, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	claims := func(mod func(map[string]any)) map[string]any {
+		c := map[string]any{"iss": idp.Issuer, "sub": "s", "aud": idp.ClientID, "nonce": "n1", "iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix()}
+		if mod != nil {
+			mod(c)
+		}
+		return c
+	}
+	if _, err := p.VerifyIDToken(ctx, idp.Sign(nil, nil, claims(nil)), "n1", ""); err != nil {
+		t.Fatalf("a valid token: %v", err)
+	}
+	// Every signing algorithm Cafi accepts.
+	for _, alg := range []string{"RS256", "PS256"} {
+		kid := idp.AddKey(alg)
+		idp.SetActive(kid)
+		p2, _ := authn.Discover(ctx, st, nil, nil)
+		if _, err := p2.VerifyIDToken(ctx, idp.Sign(nil, nil, claims(nil)), "n1", ""); err != nil {
+			t.Errorf("%s: %v", alg, err)
+		}
+	}
+	idp.SetActive("k1")
+	p, _ = authn.Discover(ctx, st, nil, nil)
+	cases := map[string]struct {
+		tok   string
+		nonce string
+		class string
+	}{
+		"wrong nonce":      {idp.Sign(nil, nil, claims(nil)), "other", authn.ClassBadNonce},
+		"wrong audience":   {idp.Sign(nil, nil, claims(func(c map[string]any) { c["aud"] = "someone-else" })), "n1", authn.ClassWrongAudience},
+		"wrong azp":        {idp.Sign(nil, nil, claims(func(c map[string]any) { c["aud"] = []string{idp.ClientID, "x"}; c["azp"] = "x" })), "n1", authn.ClassWrongAudience},
+		"wrong issuer":     {idp.Sign(nil, nil, claims(func(c map[string]any) { c["iss"] = "https://evil.example" })), "n1", authn.ClassWrongIssuer},
+		"expired":          {idp.Sign(nil, nil, claims(func(c map[string]any) { c["exp"] = now.Add(-time.Hour).Unix() })), "n1", authn.ClassExpired},
+		"no exp":           {idp.Sign(nil, nil, claims(func(c map[string]any) { delete(c, "exp") })), "n1", authn.ClassBadClaims},
+		"issued in future": {idp.Sign(nil, nil, claims(func(c map[string]any) { c["iat"] = now.Add(time.Hour).Unix() })), "n1", authn.ClassNotYetValid},
+		"alg none":         {idp.Sign(nil, map[string]any{"alg": "none"}, claims(nil)), "n1", authn.ClassBadAlg},
+		"alg HS256":        {idp.Sign(nil, map[string]any{"alg": "HS256"}, claims(nil)), "n1", authn.ClassBadAlg},
+		"alg confusion":    {idp.Sign(idp.KeyByKid("k1"), map[string]any{"alg": "ES256"}, claims(nil)), "n1", ""},
+		"no kid, no key":   {idp.Sign(nil, map[string]any{"kid": "nope"}, claims(nil)), "n1", authn.ClassBadSignature},
+	}
+	for name, c := range cases {
+		_, err := p.VerifyIDToken(ctx, c.tok, c.nonce, "")
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if got := authn.ClassOf(err); c.class != "" && got != c.class {
+			t.Errorf("%s: class %q, want %q (%v)", name, got, c.class, err)
+		}
+	}
+	// at_hash is checked against the access token that came with it.
+	tok := idp.Sign(nil, nil, claims(func(c map[string]any) { c["at_hash"] = "AAAAAAAAAAAAAAAAAAAAAA" }))
+	if _, err := p.VerifyIDToken(ctx, tok, "n1", "an-access-token"); err == nil {
+		t.Error("at_hash mismatch accepted")
+	}
+	// An issuer that is not the configured one is not discovered.
+	st2 := *st
+	st2.OIDC.Issuer = idp.Issuer + "/other"
+	if _, err := authn.Discover(ctx, &st2, nil, nil); err == nil {
+		t.Error("discovery accepted a document of another issuer")
+	}
+}

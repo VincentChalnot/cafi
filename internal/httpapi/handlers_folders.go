@@ -2,14 +2,14 @@ package httpapi
 
 import (
 	"errors"
+	"github.com/VincentChalnot/cafi/internal/authn"
 	"net/http"
 	"strconv"
 
 	"github.com/VincentChalnot/cafi/internal/db"
-	"github.com/VincentChalnot/cafi/internal/webauth"
 )
 
-func (s *Server) folderFromID(r *http.Request, p *webauth.Principal) (*db.Folder, *apiError) {
+func (s *Server) folderFromID(r *http.Request, p *authn.Principal) (*db.Folder, *apiError) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id < 1 {
 		return nil, errf(http.StatusBadRequest, CodeBadRequest, "folder id must be a positive integer")
@@ -27,7 +27,7 @@ func (s *Server) folderFromID(r *http.Request, p *webauth.Principal) (*db.Folder
 // GET /api/v1/sources/{code}/folder?path=
 //
 // Resolves a path to its folder (the source root when path is empty).
-func (s *Server) sourceFolder(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) sourceFolder(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	q := newQuery(r, "path")
 	if q.err != nil {
 		return q.err
@@ -60,7 +60,7 @@ func (s *Server) sourceFolder(w http.ResponseWriter, r *http.Request, p *webauth
 }
 
 // GET /api/v1/folders/{id}
-func (s *Server) folderByID(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) folderByID(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if q := newQuery(r); q.err != nil {
 		return q.err
 	}
@@ -75,7 +75,7 @@ func (s *Server) folderByID(w http.ResponseWriter, r *http.Request, p *webauth.P
 // GET /api/v1/folders/{id}/children?order=&limit=&offset=
 //
 // The direct sub-folders, with their statistics.
-func (s *Server) folderChildren(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) folderChildren(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	q := newQuery(r, "order", "limit", "offset")
 	order := q.enum("order", "name", "name", "-size", "-file_count", "-mtime")
 	limit := q.integer("limit", 100, 1, 500)
@@ -102,7 +102,7 @@ func (s *Server) folderChildren(w http.ResponseWriter, r *http.Request, p *webau
 // GET /api/v1/folders/{id}/files?limit=&offset=
 //
 // The files directly inside a folder, ordered by filename (byte order).
-func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	q := newQuery(r, "limit", "offset")
 	limit := q.integer("limit", 100, 1, 500)
 	offset := q.integer("offset", 0, 0, 1_000_000)
@@ -135,7 +135,7 @@ func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *webauth.
 // GET /api/v1/folders?q=&source=&limit=&offset=
 //
 // Folders whose name contains q (case-insensitive), the biggest first.
-func (s *Server) folderSearch(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) folderSearch(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	q := newQuery(r, "q", "source", "limit", "offset")
 	limit := q.integer("limit", 50, 1, 200)
 	offset := q.integer("offset", 0, 0, 10_000)
@@ -164,7 +164,7 @@ func (s *Server) folderSearch(w http.ResponseWriter, r *http.Request, p *webauth
 // contains), type, category, confidence, role (root | subproject | any),
 // root_id (the subprojects of one root), review (only those flagged for
 // review). Facets count the source's projects by type, category and confidence.
-func (s *Server) projects(w http.ResponseWriter, r *http.Request, p *webauth.Principal) *apiError {
+func (s *Server) projects(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	q := newQuery(r, "source", "q", "type", "category", "confidence", "role", "root_id", "review", "order", "limit", "offset")
 	order := q.enum("order", "path", "path", "-size", "-file_count", "-mtime", "type", "-subprojects")
 	role := q.enum("role", "root", "root", "subproject", "any")

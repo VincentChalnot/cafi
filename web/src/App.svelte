@@ -20,7 +20,7 @@
 
 {#if !app.ready}
   <p class="loading">Loading…</p>
-{:else if !app.token || !app.session}
+{:else if !app.session}
   <Setup />
 {:else}
   <header>
