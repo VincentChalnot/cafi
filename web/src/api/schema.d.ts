@@ -470,6 +470,54 @@ export interface paths {
         };
         trace?: never;
     };
+    "/api/v1/spaces/{id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List one level of a space (owner or member)
+         * @description Names of the folders under the selected roots and the files directly in the folder. Paths are the space's own, rooted at the name of each selected folder; an explicitly selected file sits at the root. Never the owner's paths.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Public folder path; empty is the root of the space */
+                    folder?: string;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description One level of the space */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SpaceFolder"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/spaces/{id}/members": {
         parameters: {
             query?: never;
@@ -712,6 +760,7 @@ export interface paths {
                 404: components["responses"]["Error"];
                 409: components["responses"]["Error"];
                 429: components["responses"]["Error"];
+                503: components["responses"]["Error"];
                 504: components["responses"]["Error"];
             };
         };
@@ -1673,7 +1722,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Theme categories with their synonyms, the labels in use that belong to none, and the vocabulary offered to the model */
+        /** The caller's theme categories with their synonyms, the labels in use that belong to none, and the vocabulary offered to the model */
         get: {
             parameters: {
                 query?: never;
@@ -1711,7 +1760,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Group the theme labels in use into pending categories by the meaning of their embeddings */
+        /**
+         * Group the caller's theme labels in use into pending categories by the meaning of their embeddings
+         * @description Needs a credential that is not narrowed to part of the archive (403 otherwise).
+         */
         post: {
             parameters: {
                 query?: never;
@@ -3581,11 +3633,36 @@ export interface components {
             /** @enum {string} */
             access: "metadata" | "content";
         };
+        SpaceFolder: {
+            folder: string;
+            folders: string[];
+            /** @description Files directly in the folder */
+            total: number;
+            files: components["schemas"]["SpaceFile"][];
+        };
+        /** @description A file of a space as a member reads it. No hash, no private path, no extracted data. */
+        SpaceFile: {
+            /** Format: uuid */
+            file_id: string;
+            folder: string;
+            filename: string;
+            /** Format: int64 */
+            size: number;
+            mime_type: string | null;
+            /** Format: date-time */
+            mtime: string;
+            owner: string;
+            /** Format: uuid */
+            space_id: string;
+            /** @enum {string} */
+            access: "owner" | "metadata" | "content";
+        };
         SpaceItem: {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
             kind: "file" | "folder";
+            source_id: number;
             source: string;
             path: string;
             active: boolean;
