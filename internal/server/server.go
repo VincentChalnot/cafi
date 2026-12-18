@@ -266,7 +266,7 @@ func (s *IndexerServer) refreshFolders(ctx context.Context, stream cafiv1.Indexe
 			case <-beat.C:
 				if sendErr := stream.Send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Heartbeat{Heartbeat: &cafiv1.Heartbeat{}}}); sendErr != nil {
 					beat.Stop()
-					<-done
+					<-done //nolint:errcheck // only waits for the pull loop to end; sendErr is the error to report
 					return sendErr
 				}
 			}

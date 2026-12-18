@@ -363,7 +363,7 @@ func TestDaemonScansAndServesThroughTheRealServer(t *testing.T) {
 	defer func() {
 		cancel()
 		select {
-		case <-exited:
+		case <-exited: //nolint:errcheck // the daemon ends with the context it was given
 		case <-time.After(15 * time.Second):
 			t.Error("the daemon did not stop")
 		}

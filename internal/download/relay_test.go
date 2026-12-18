@@ -297,7 +297,7 @@ func TestOpenBoundsCancellationsAndLoss(t *testing.T) {
 			t.Fatalf("lost client: %v", o.err)
 		}
 	}
-	<-done
+	<-done //nolint:errcheck // only waits for the attachment to end
 	if r.used != 0 {
 		t.Fatalf("budget leaked: %d", r.used)
 	}
@@ -340,7 +340,7 @@ func TestANewerAttachmentReplacesTheOlder(t *testing.T) {
 		t.Fatalf("download of the replaced client: %v", o.err)
 	}
 	select {
-	case <-oldDone:
+	case <-oldDone: //nolint:errcheck // only waits for the attachment to end
 	case <-time.After(5 * time.Second):
 		t.Fatal("the replaced attachment was not ended")
 	}
