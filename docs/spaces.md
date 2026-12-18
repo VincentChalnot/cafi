@@ -59,7 +59,8 @@ owner). Results of a scope `all` list personal hits first; paging and `total` ad
 transport (`internal/download.Service`), which re-checks it against the machine that holds it and never falls back to another
 holder. The server then re-checks the caller's access before the bytes leave (a fetch can be long), and answers with
 `Content-Disposition: attachment`, `Cache-Control: private, no-store`, `nosniff` and a sandboxing CSP. Downloads are audited on
-the owner's source with the downloader's name (`file_downloaded`).
+the owner's source with the downloader's name (`file_downloaded`). `cafi-server serve` wires the relay to both sides: the gRPC `Attach`
+stream of the owner's `cafi-client daemon` and these two routes; without an attached client a download is `503 source_offline`.
 
 ## Upgrade
 

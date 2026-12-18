@@ -57,3 +57,8 @@ transfer. Cancelling the caller's context sends `CancelPull` and frees the slot.
 streams, cancellation, stall, limits, replacement, silence), and
 `cmd/cafi-client/download_acceptance_test.go` (a real client against the relay and the real
 server: exact files, same-size replacements, links, traversal, other sources, reconnection).
+`cmd/cafi-client/space_download_acceptance_test.go` runs the whole path: the real client (scan, then daemon), the real gRPC
+server, the HTTP API with the same relay (`cafi-server` gives `httpapi.Config.Downloads` the relay the gRPC server attaches
+clients to) and a space: a member with content access downloads a fixture file byte for byte, a metadata member gets
+`403 content_forbidden`, a file changed since the scan gets `409 original_changed`, a source whose client is gone gets
+`503 source_offline` (and `available: false`), a revoked membership reaches nothing (`404`).
