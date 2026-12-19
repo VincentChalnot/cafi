@@ -383,7 +383,10 @@ type ClassifyClaim struct {
 
 // ClaimClassification leases the next folder: priority first, then the deepest
 // (children before their parents), and only when no folder below it is still
-// waiting or being worked on.
+// waiting or being worked on: no direct child (depth + 1, same source, parent
+// path equal to its own path) pending, delayed or processing. The parent of a
+// path is compared by equality, not by prefix, so the anti join is hashed on
+// (source, depth, parent) instead of testing every pair of one depth (D271).
 func (d *DB) ClaimClassification(ctx context.Context, instance string) (*ClassifyClaim, error) {
 	var c ClassifyClaim
 	err := d.Pool.QueryRow(ctx, `
@@ -393,7 +396,8 @@ func (d *DB) ClaimClassification(ctx context.Context, instance string) (*Classif
 		    WHERE s.retired_at IS NULL AND q.status = 'pending' AND q.available_after <= now()
 		      AND NOT EXISTS (SELECT 1 FROM classify_queue c
 		                       WHERE c.source_id = q.source_id AND c.depth = q.depth + 1 AND c.status IN ('pending', 'processing')
-		                         AND (q.path = '' OR left(c.path, length(q.path) + 1) = q.path || '/'))
+		                         AND CASE WHEN strpos(c.path, '/') = 0 THEN ''
+		                                  ELSE left(c.path, length(c.path) - strpos(reverse(c.path), '/')) END = q.path)
 		    ORDER BY q.priority, q.depth DESC, q.path COLLATE "C"
 		      FOR UPDATE OF q SKIP LOCKED LIMIT 1) AS chosen
 		 WHERE job.source_id = chosen.source_id AND job.path = chosen.path
