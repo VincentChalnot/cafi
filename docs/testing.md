@@ -503,6 +503,8 @@ needs no Authentik.
   on those removed; a kept copy the credential cannot see keeps the review, operations, events and revision out of its reach), `internal/triage/card_test.go`
   (hidden dependency directories do not shape a visible card) and `internal/db/paperless_removal_test.go` (an instance with 00067 applied upgrades past the
   removal of Paperless).
+- Presence (`cafi-client daemon --presence`): `internal/download/presence_test.go`, `internal/httpapi/sources_online_test.go`
+  (needs PostgreSQL) and `cmd/cafi-client/presence_acceptance_test.go`; see `docs/download-relay.md`.
 - Space downloads end to end: `cmd/cafi-client/space_download_acceptance_test.go` (real client daemon, real gRPC server, HTTP API and relay on a fixture
   file: a content member gets the exact bytes, a metadata member `403`, a changed file `409`, an offline source `503`, a revoked membership `404`).
 - `internal/httpapi/previews_test.go`: the route over HTTP (headers, ETag, a reading token, every error code, no name or path in the

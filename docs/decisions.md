@@ -2468,3 +2468,24 @@ record the design of the three specs; nothing is implemented by them.
 - **Decision.** The child is matched by equality with its immediate parent: `CASE WHEN strpos(c.path, '/') = 0 THEN '' ELSE left(c.path, length(c.path) - strpos(reverse(c.path), '/')) END = q.path`. All three conditions are equalities, so the anti join is hashed on (source, depth, parent) and costs one pass over the waiting rows. `depth + 1` is kept, the root (`''`, whose children have no `/`) needs no special case, and the string functions count characters, so multi-byte names are cut at the last `/` like any other. No existing SQL function or column gave the parent of a queue row (`folders.parent_id` is not on the queue; the `parent_path` of the folder rebuild is a temporary column), so the expression stays in the claim, with no migration. Claim order, eligibility (retired sources, delay, `SKIP LOCKED`) and the rows that block are unchanged.
 - **Measured** on a generated queue in a private schema of the test database (one source, three depths, 1 row at the root, 40 + 1,600 + 4,800 folders pending): 1.24 s before, 7.5 ms after (`EXPLAIN ANALYZE`, same data). The same claim on 36k pending folders (40 + 4,000 + 32,000): 44 ms. Old and new conditions were also compared on random queues (three sources, one retired, all statuses, delayed rows, missing intermediate folders, names that look alike: `a`, `a b`, `ab`, `é`, `日本`), with the same set of claimable folders every time.
 - **Alternatives rejected.** A stored `parent_path` column on `classify_queue` (a migration and a backfill for what one expression gives); a recursive or index range probe (the queue is indexed by `(source_id, path)` in the database collation, not in `C`, so a prefix range cannot use it).
+
+### D272. `online` is the presence of a client; `daemon --presence` keeps it without serving files
+
+- **Context.** `GET /api/v1/sources` always said `online: false` and the web UI printed "(offline)" for every source, although the relay already knew
+  which sources have an attached client. A deployment that keeps `--max-downloads 0 --max-pulls 0` by policy (the NAS only scans) had no way to
+  be seen as connected between two scans, since only a download attachment opened a stream.
+- **Decision.** (1) `online` is `true` while a client holds an `Indexer.Attach` stream for the source id, authorized by its token. (2) A new client
+  option, `cafi-client daemon --presence`, attaches when downloads are off: handshake with the capability `presence` alone (no `download`, no
+  slot, no size limit), then heartbeats. The existing `Attach` RPC and messages are used: capabilities are strings, no proto change. (3) The relay
+  accepts `presence` only alone and strictly, keeps a per-source count apart from the download sessions, and never lets it reach `Available`/`Open`
+  nor replace or be replaced by a holder. (4) The client builds no pull server in this mode: requests for files get a refusal and nothing is read.
+  (5) `online` is not widened: a `strategy=local` source has no client and stays `false`,
+  and `availability.online_sources` and `/files/{id}/availability` keep meaning "an original can be served".
+- **Why.** The flag has to mean what a user reads into it, and the policy "no content leaves the machine" has to be enforceable on the client whatever
+  the server asks. Reusing `Attach` keeps the transport, the heartbeats (30 s, dropped after 90 s) and the reconnection backoff.
+- **Alternatives rejected.** Deriving `online` from `last_seen_at` (it only moves at a scan: a stale, false positive); a new RPC or a status message
+  (proto and generated code for what a capability string says); letting a presence be `download` with zero slots (the relay would list it as a holder
+  and the client would still need a pull server); replacing the older presence of a source like downloads do (two live clients are both online; a
+  count is simpler and cannot take a live client offline).
+- **Operator.** `--presence` changes nothing unless `--max-downloads 0`; a server older than this change refuses the handshake
+  (`FailedPrecondition`) and the client retries with its backoff, so the flag is safe to set before the server is upgraded.

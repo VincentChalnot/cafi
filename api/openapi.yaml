@@ -1217,7 +1217,7 @@ components:
         file_count: { type: integer, format: int64 }
         total_size: { type: integer, format: int64 }
         last_seen_at: { type: string, format: date-time, nullable: true }
-        online: { type: boolean }
+        online: { type: boolean, description: "A client is attached for this source right now, serving downloads or only present (`cafi-client daemon --presence`). About the client, not the originals: availability is per file; a `local` source has no client and is false." }
         folders_built_at: { type: string, format: date-time, nullable: true }
         folders_stale: { type: boolean }
         owner: { type: string, description: The user the source belongs to }
