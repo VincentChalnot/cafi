@@ -9,7 +9,8 @@
 
   // All of the screen's state is in the URL.
   const p = $derived(app.route.params);
-  const source = $derived(p.get('source') ?? '');
+  const sourceID = $derived(p.get('source_id') ?? '');
+  const source = $derived(app.personalSources.find((s) => String(s.id) === sourceID));
   const q = $derived(p.get('q') ?? '');
   const type = $derived(p.get('type') ?? '');
   const category = $derived(p.get('category') ?? '');
@@ -33,13 +34,19 @@
 
   $effect(() => {
     const ctrl = new AbortController();
+    list = null;
+    if (sourceID && !source) {
+      error = 'This source is unavailable.';
+      loading = false;
+      return;
+    }
     loading = true;
     error = '';
     app.api
       .GET('/api/v1/projects', {
         params: {
           query: {
-            source: source || undefined,
+            source: source?.code,
             q: q || undefined,
             type: type || undefined,
             category: (category || undefined) as 'code' | 'creative' | 'other' | undefined,
@@ -84,9 +91,9 @@
 <section class="projects">
   <form class="filters" onsubmit={(e) => e.preventDefault()}>
     <label>Source
-      <select value={source} onchange={(e) => set({ source: e.currentTarget.value })}>
+      <select value={sourceID} onchange={(e) => set({ source_id: e.currentTarget.value })}>
         <option value="">all</option>
-        {#each app.sources as s (s.code)}<option value={s.code}>{s.code}</option>{/each}
+        {#each app.personalSources as s (s.id)}<option value={String(s.id)}>{s.owner} / {s.code}</option>{/each}
       </select>
     </label>
     <label>Path contains
@@ -137,7 +144,7 @@
       {#each list?.projects ?? [] as f (f.id)}
         <tr>
           <td>
-            <a href="#/tree?source={encodeURIComponent(f.source)}&path={encodeURIComponent(f.path)}">{f.source}:{f.path}</a>
+            <a href={app.folderHref(f.source, f.path)}>{f.source}:{f.path}</a>
           </td>
           <td><Badges folder={f} compact /></td>
           <td>{f.project?.markers.join(', ')}</td>

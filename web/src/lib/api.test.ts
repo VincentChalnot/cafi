@@ -37,3 +37,18 @@ describe('credentials', () => {
     expect(unauthorized).toBe(1);
   });
 });
+
+describe('errors', () => {
+  it('keeps the request ID of a failed request, from the body or else the header', async () => {
+    const { apiError } = await import('./api');
+    expect(apiError(409, { error: { code: 'stale_card', message: 'Changed.', request_id: 'r-1' } }, 'h-1')).toMatchObject({ status: 409, code: 'stale_card', message: 'Changed.', requestId: 'r-1' });
+    expect(apiError(502, null, 'h-2')).toMatchObject({ code: 'unknown', message: 'HTTP 502', requestId: 'h-2' });
+  });
+
+  it('quotes the reference when an error is shown to the user', async () => {
+    const { ApiError } = await import('./api');
+    const { messageOf } = await import('./state.svelte');
+    expect(messageOf(new ApiError(500, 'internal', 'Something failed.', 'r-9'))).toBe('Something failed. (ref. r-9)');
+    expect(messageOf(new ApiError(500, 'internal', 'Something failed.'))).toBe('Something failed.');
+  });
+});

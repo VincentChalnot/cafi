@@ -8,7 +8,8 @@
 
   // The state of the screen is in the URL, like the other lists.
   const p = $derived(app.route.params);
-  const source = $derived(p.get('source') ?? '');
+  const sourceID = $derived(p.get('source_id') ?? '');
+  const source = $derived(app.personalSources.find((s) => String(s.id) === sourceID));
   const path = $derived(p.get('path') ?? '');
   const filter = $derived(isReviewFilter(p.get('filter')) ? (p.get('filter') as (typeof REVIEW_FILTERS)[number]['key']) : 'unclassified');
   const kind = $derived(p.get('kind') ?? '');
@@ -32,13 +33,19 @@
   $effect(() => {
     const ctrl = new AbortController();
     reload; // a validation refetches the page
+    list = null;
+    if (sourceID && !source) {
+      error = 'This source is unavailable.';
+      loading = false;
+      return;
+    }
     loading = true;
     error = '';
     app.api
       .GET('/api/v1/classification/review', {
         params: {
           query: {
-            source: source || undefined,
+            source: source?.code,
             path: path || undefined,
             filter,
             kind: (kind || undefined) as 'project' | undefined,
@@ -83,9 +90,9 @@
   <h2>Review</h2>
   <form class="filters" onsubmit={(e) => e.preventDefault()}>
     <label>Source
-      <select value={source} onchange={(e) => set({ source: e.currentTarget.value })}>
+      <select value={sourceID} onchange={(e) => set({ source_id: e.currentTarget.value })}>
         <option value="">all</option>
-        {#each app.sources as s (s.code)}<option value={s.code}>{s.code}</option>{/each}
+        {#each app.personalSources as s (s.id)}<option value={String(s.id)}>{s.owner} / {s.code}</option>{/each}
       </select>
     </label>
     <label>Under
@@ -123,7 +130,7 @@
         {@const c = f.classification}
         <tr>
           <td><span class={markerClass(c)} title={markerTitle(c)}></span></td>
-          <td><a href="#/tree?source={encodeURIComponent(f.source)}&path={encodeURIComponent(f.path)}">{f.source}:{f.path || '/'}</a></td>
+          <td><a href={app.folderHref(f.source, f.path)}>{f.source}:{f.path || '/'}</a></td>
           <td>
             {#if c}{KIND_LABEL[c.kind] ?? c.kind}
               {#if c.review_reason === 'content_changed'}<span class="badge review" title="Your decision stands; its folder changed a lot since">changed since you decided</span>

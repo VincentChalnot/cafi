@@ -10,7 +10,8 @@
 
   // The state of the screen is in the URL, like the other lists.
   const p = $derived(app.route.params);
-  const source = $derived(p.get('source') ?? '');
+  const sourceID = $derived(p.get('source_id') ?? '');
+  const source = $derived(app.personalSources.find((s) => String(s.id) === sourceID));
   const kind = $derived(isDuplicateKind(p.get('kind')) ? (p.get('kind') as (typeof KINDS)[number]) : '');
   const order = $derived(isDuplicateOrder(p.get('order')) ? (p.get('order') as (typeof ORDERS)[number]['key']) : 'reclaimable');
   const offset = $derived(Math.max(0, Number(p.get('offset') ?? '0') || 0));
@@ -42,8 +43,10 @@
 
   $effect(() => {
     const ctrl = new AbortController();
+    summary = null;
+    if (sourceID && !source) return;
     app.api
-      .GET('/api/v1/duplicates', { params: { query: { source: source || undefined } }, signal: ctrl.signal })
+      .GET('/api/v1/duplicates', { params: { query: { source: source?.code } }, signal: ctrl.signal })
       .then((res) => (summary = unwrap(res)))
       .catch((e) => {
         const m = messageOf(e);
@@ -55,11 +58,17 @@
   $effect(() => {
     if (clusterId) return;
     const ctrl = new AbortController();
+    list = null;
+    if (sourceID && !source) {
+      error = 'This source is unavailable.';
+      loading = false;
+      return;
+    }
     loading = true;
     error = '';
     app.api
       .GET('/api/v1/duplicates/clusters', {
-        params: { query: { kind: kind || undefined, source: source || undefined, order, limit: PAGE, offset } },
+        params: { query: { kind: kind || undefined, source: source?.code, order, limit: PAGE, offset } },
         signal: ctrl.signal,
       })
       .then((res) => {
@@ -89,9 +98,9 @@
   {:else}
     <form class="filters" onsubmit={(e) => e.preventDefault()}>
       <label>Source
-        <select value={source} onchange={(e) => set({ source: e.currentTarget.value })}>
+        <select value={sourceID} onchange={(e) => set({ source_id: e.currentTarget.value })}>
           <option value="">all</option>
-          {#each app.sources as s (s.code)}<option value={s.code}>{s.code}</option>{/each}
+          {#each app.personalSources as s (s.id)}<option value={String(s.id)}>{s.owner} / {s.code}</option>{/each}
         </select>
       </label>
       <label>Sort by

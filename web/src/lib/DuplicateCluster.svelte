@@ -72,7 +72,7 @@
         <ul class="paths">
           {#each m.paths as pth, j (j)}
             <li>
-              <a href="#/tree?source={encodeURIComponent(pth.source)}&path={encodeURIComponent(pth.folder)}" title="Open the folder in the tree">{pathLabel(pth)}</a>
+              <a href={app.folderHref(pth.source, pth.folder)} title="Open the folder in the tree">{pathLabel(pth)}</a>
               <span class="stats">{formatDate(new Date(pth.mtime * 1000).toISOString())}</span>
             </li>
           {/each}

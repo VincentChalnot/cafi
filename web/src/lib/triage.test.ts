@@ -34,14 +34,16 @@ describe('the triage keyboard map', () => {
   });
 
   it('turns a key on a card into the decision it sends', () => {
-    const alts = [{ theme: 'Vacances' }, { theme: 'Voyages' }];
-    expect(decisionBody(7, { type: 'accept' }, alts)).toEqual({ actions: [{ folder_id: 7, action: 'accept' }] });
-    expect(decisionBody(7, { type: 'kind', kind: 'mixed' }, alts)).toEqual({ actions: [{ folder_id: 7, action: 'correct', kind: 'mixed' }] });
-    expect(decisionBody(7, { type: 'alternative', index: 1 }, alts)).toEqual({ actions: [{ folder_id: 7, action: 'correct', theme: 'Voyages' }] });
-    expect(decisionBody(7, { type: 'alternative', index: 5 }, alts)).toBeNull();
-    expect(decisionBody(7, { type: 'correct' }, alts, '  ')).toBeNull();
-    expect(decisionBody(7, { type: 'correct' }, alts, ' Impôts ')).toEqual({ actions: [{ folder_id: 7, action: 'correct', theme: 'Impôts' }] });
-    expect(decisionBody(7, { type: 'accept' }, alts, '', [8, 9])).toEqual({ actions: [{ folder_id: 7, action: 'accept' }], apply_to_similar_of: 7, apply_to: [8, 9] });
-    expect(decisionBody(7, { type: 'skip' }, alts)).toBeNull();
+    const card = { folder_id: 7, verdict: { decision_id: 32 }, alternatives: [{ theme: 'Vacances' }, { theme: 'Voyages' }] };
+    const accepted = { folder_id: 7, action: 'accept', expected_decision_id: 32 };
+    expect(decisionBody(card, { type: 'accept' })).toEqual({ actions: [accepted] });
+    expect(decisionBody({ ...card, verdict: null }, { type: 'accept' })).toBeNull();
+    expect(decisionBody(card, { type: 'kind', kind: 'mixed' })).toEqual({ actions: [{ folder_id: 7, action: 'correct', kind: 'mixed', expected_decision_id: 32 }] });
+    expect(decisionBody(card, { type: 'alternative', index: 1 })).toEqual({ actions: [{ folder_id: 7, action: 'correct', theme: 'Voyages', expected_decision_id: 32 }] });
+    expect(decisionBody(card, { type: 'alternative', index: 5 })).toBeNull();
+    expect(decisionBody(card, { type: 'correct' }, '  ')).toBeNull();
+    expect(decisionBody(card, { type: 'correct' }, ' Impôts ')).toEqual({ actions: [{ folder_id: 7, action: 'correct', theme: 'Impôts', expected_decision_id: 32 }] });
+    expect(decisionBody(card, { type: 'accept' }, '', [8, 9])).toEqual({ actions: [accepted], apply_to_similar_of: 7, apply_to: [8, 9] });
+    expect(decisionBody(card, { type: 'skip' })).toBeNull();
   });
 });
