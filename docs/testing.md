@@ -510,6 +510,10 @@ needs no Authentik.
   removal of Paperless).
 - Space downloads end to end: `cmd/cafi-client/space_download_acceptance_test.go` (real client daemon, real gRPC server, HTTP API and relay on a fixture
   file: a content member gets the exact bytes, a metadata member `403`, a changed file `409`, an offline source `503`, a revoked membership `404`).
+- Chunked transfers (D253-D259): `internal/transfer`, `internal/staging/partial_test.go`, `internal/download/{chunked,local}_test.go`,
+  `cmd/cafi-client/{chunked_acceptance,chunked_pull,range_acceptance}_test.go` (list and what each asserts: `docs/download-relay.md`). Fault injection
+  is a TCP proxy between the real client and the real server that counts the bytes the client sends and can cut the connection, and a hook in the client
+  (`chunkFault`) that corrupts, drops or delays a slice; the assertions are on the bytes that crossed the link and on an empty staging directory.
 - `internal/httpapi/previews_test.go`: the route over HTTP (headers, ETag, a reading token, every error code, no name or path in the
   log), signed links used with no credential (and refused when forged, for another user, expired, or when the user is disabled),
   previews off by default, the per-user rate limit.

@@ -17,6 +17,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/paths"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"github.com/VincentChalnot/cafi/internal/staging"
+	"github.com/VincentChalnot/cafi/internal/transfer"
 	"github.com/zeebo/blake3"
 )
 
@@ -52,6 +53,8 @@ type pullServer struct {
 
 	mu     sync.Mutex
 	active map[string]context.CancelFunc
+	chunks map[string]*chunkSession
+	trees  *transfer.TreeCache
 	wg     sync.WaitGroup
 }
 
@@ -60,7 +63,8 @@ func newPullServer(sources []sourceEntry, send func(*cafiv1.ClientMessage) error
 	for _, s := range sources {
 		roots[s.Code] = s.Path
 	}
-	return &pullServer{roots: roots, send: send, max: max, maxBlob: maxBlob, verbose: verbose, active: map[string]context.CancelFunc{}}
+	return &pullServer{roots: roots, send: send, max: max, maxBlob: maxBlob, verbose: verbose, active: map[string]context.CancelFunc{},
+		chunks: map[string]*chunkSession{}, trees: transfer.NewTreeCache(treeCacheBytes)}
 }
 
 func (p *pullServer) fail(id string, code cafiv1.PullErrorCode, format string, args ...any) {
@@ -182,6 +186,10 @@ func (p *pullServer) serve(ctx context.Context, req *cafiv1.PullRequest) {
 		return
 	}
 
+	if req.GetChunked() {
+		p.serveChunked(ctx, req, f, info)
+		return
+	}
 	chunk := int(req.GetChunkSize())
 	if chunk <= 0 {
 		chunk = defaultPullChunk

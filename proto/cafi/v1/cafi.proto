@@ -48,6 +48,11 @@ message ClientMessage {
     BlobError blob_error = 6;
     // Proves the client loop is alive on an Attach stream.
     Heartbeat heartbeat = 7;
+    // Chunked transfers (capability "chunked-transfer"): the answers to a
+    // PullRequest with chunked = true and to its ReadRanges.
+    BlobOpened blob_opened = 8;
+    BlobSlice blob_slice = 9;
+    BlobProgress blob_progress = 10;
   }
 }
 
@@ -82,6 +87,59 @@ message PullRequest {
   // client answers it under its download limit, never under its pull limit, and
   // a pull request never reaches the download limit.
   bool download = 7;
+  // Chunked, verifiable transfer (only sent to a client announcing the
+  // capability "chunked-transfer"): the client answers with BlobOpened once it
+  // knows the BLAKE3 tree of the file, then serves ReadRange requests with
+  // BlobSlice answers until CloseTransfer or CancelPull. Nothing is streamed
+  // unasked, and every slice verifies against the blake3 above on its own.
+  bool chunked = 8;
+  // log2 of the chunk-group size in KiB: a group is (1 KiB << group_log2) bytes
+  // (10 = 1 MiB). The client refuses values above 11 (2 MiB: messages are
+  // limited to 4 MiB).
+  uint32 group_log2 = 9;
+}
+
+// ReadRange asks for one or more whole groups of an opened chunked transfer.
+message ReadRange {
+  string request_id = 1;
+  // Echoed in the BlobSlice answering this request.
+  uint64 seq = 2;
+  // Group-aligned offset and a length that is a whole number of groups (or
+  // runs to the end of the file).
+  uint64 offset = 3;
+  uint64 length = 4;
+}
+
+// CloseTransfer ends a chunked transfer the server has all it needs from. It
+// needs no answer.
+message CloseTransfer {
+  string request_id = 1;
+}
+
+// BlobOpened answers a chunked PullRequest: the file is open, its size is the
+// one asked for and the root of its BLAKE3 tree is the requested blake3.
+message BlobOpened {
+  string request_id = 1;
+  uint64 size = 2;
+  uint32 group_log2 = 3;
+}
+
+// BlobSlice answers a ReadRange with a Bao slice encoding (8-byte length,
+// then the tree nodes on the path from the root and the raw bytes of the
+// groups, pre-order): the server verifies it against the BLAKE3 of the file
+// without trusting the sender.
+message BlobSlice {
+  string request_id = 1;
+  uint64 seq = 2;
+  uint64 offset = 3;
+  bytes data = 4;
+}
+
+// BlobProgress tells the server a chunked transfer is alive while the client
+// reads the whole file to build its tree (it can take minutes for a big file).
+message BlobProgress {
+  string request_id = 1;
+  uint64 bytes_read = 2;
 }
 
 // CancelPull: stop sending, discard this transfer.
@@ -151,6 +209,9 @@ message ServerMessage {
     Stop stop = 4;
     CancelPull cancel_pull = 5;
     Heartbeat heartbeat = 6;
+    // Chunked transfers (see PullRequest.chunked).
+    ReadRange read_range = 7;
+    CloseTransfer close_transfer = 8;
   }
 }
 

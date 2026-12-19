@@ -11,6 +11,7 @@ import (
 	"time"
 
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
+	"github.com/VincentChalnot/cafi/internal/transfer"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -202,7 +203,7 @@ func attachOnce(ctx context.Context, verbose bool) error {
 	}
 	if err := send(&cafiv1.ClientMessage{Message: &cafiv1.ClientMessage_Handshake{Handshake: &cafiv1.Handshake{
 		ClientVersion: "v1.0.0", SourceCode: sources[0].Code, SourceCodes: codesList,
-		Capabilities:       []string{"download"},
+		Capabilities:       []string{"download", transfer.Capability},
 		MaxConcurrentPulls: uint32(downloadOptions.MaxConcurrent), MaxBlobSize: downloadOptions.MaxFileSize,
 	}}}); err != nil {
 		return fmt.Errorf("sending handshake: %w", err)
@@ -260,6 +261,10 @@ func attachOnce(ctx context.Context, verbose bool) error {
 			downloads.handle(m.PullRequest)
 		case *cafiv1.ServerMessage_CancelPull:
 			downloads.cancel(m.CancelPull.GetRequestId())
+		case *cafiv1.ServerMessage_ReadRange:
+			downloads.readRange(m.ReadRange)
+		case *cafiv1.ServerMessage_CloseTransfer:
+			downloads.cancel(m.CloseTransfer.GetRequestId())
 		case *cafiv1.ServerMessage_Stop:
 			return errReplaced
 		}

@@ -798,6 +798,20 @@ func (d *DB) RecordRun(ctx context.Context, c *Claim, code, hash, status string,
 }
 
 // SourceStrategies returns the strategy of each of the sources.
+// LocalSourceRoot is the root directory of a source the server reads from its
+// own disk; ok is false for any other source (remote, retired, unknown).
+func (d *DB) LocalSourceRoot(ctx context.Context, id int) (root string, ok bool, err error) {
+	var p *string
+	err = d.Pool.QueryRow(ctx, `SELECT path FROM sources WHERE id = $1 AND strategy = $2 AND retired_at IS NULL`, id, StrategyLocal).Scan(&p)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (p == nil || *p == "")) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return *p, true, nil
+}
+
 func (d *DB) SourceStrategies(ctx context.Context, ids []int) (map[int]int, error) {
 	rows, err := d.Pool.Query(ctx, `SELECT id, strategy FROM sources WHERE id = ANY($1)`, ids)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/httpapi"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"github.com/VincentChalnot/cafi/internal/server"
+	"github.com/VincentChalnot/cafi/internal/staging"
 	"github.com/VincentChalnot/cafi/internal/testdb"
 	"github.com/VincentChalnot/cafi/internal/webauth"
 	"google.golang.org/grpc"
@@ -31,15 +33,28 @@ import (
 // attached to the real gRPC server, the relay it feeds, and the HTTP API that
 // opens downloads on that same relay for the members of a space.
 type spaceStack struct {
-	t        *testing.T
-	base     string
-	relay    *download.Relay
-	source   int
-	owner    string
-	content  string // web token of a member with content access
-	metadata string // web token of a member with metadata access
-	grpcAddr string
-	token    string
+	t          *testing.T
+	base       string
+	relay      *download.Relay
+	source     int
+	owner      string
+	content    string // web token of a member with content access
+	metadata   string // web token of a member with metadata access
+	grpcAddr   string
+	token      string
+	chunkStore *staging.Transient
+	// skew moves the server's clock forward: the per-user download budget (30 a minute) refills.
+	skew *atomic.Int64
+	// localSource is a source the server reads from its own disk (chunked stacks with a localRoot).
+	localSource int
+}
+
+// spaceOpts selects what the stack serves downloads with: by default the
+// whole-file path of the relay; chunked, a staging store, the chunked relay
+// and the server's own disk for a local source.
+type spaceOpts struct {
+	chunked   bool
+	localRoot string
 }
 
 type apiResponse struct {
@@ -85,6 +100,10 @@ func (s *spaceStack) expect(r apiResponse, status int, code string) {
 }
 
 func startSpaceStack(t *testing.T) (*spaceStack, *db.DB, int) {
+	return startSpaceStackWith(t, spaceOpts{})
+}
+
+func startSpaceStackWith(t *testing.T, so spaceOpts) (*spaceStack, *db.DB, int) {
 	t.Helper()
 	ctx := context.Background()
 	database := db.New(testdb.Pool(t))
@@ -111,11 +130,32 @@ func startSpaceStack(t *testing.T) (*spaceStack, *db.DB, int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := database.AddTokenSources(ctx, tokenID, []int{source}); err != nil {
+	granted := []int{source}
+	localSource := 0
+	if so.localRoot != "" {
+		if localSource, err = database.CreateSource(ctx, ids[0], "lcl", db.StrategyLocal, &so.localRoot); err != nil {
+			t.Fatal(err)
+		}
+		granted = append(granted, localSource)
+	}
+	if err := database.AddTokenSources(ctx, tokenID, granted); err != nil {
 		t.Fatal(err)
 	}
 
-	relay := download.NewRelay(download.Options{MaxBytes: 8 << 20, Stall: 5 * time.Second, Timeout: 20 * time.Second})
+	ropts := download.Options{MaxBytes: 8 << 20, Stall: 5 * time.Second, Timeout: 20 * time.Second}
+	var store *staging.Transient
+	if so.chunked {
+		if store, err = staging.Open(filepath.Join(t.TempDir(), "staging"), 4*envWindow*envGroup); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		ropts.Store, ropts.Group, ropts.Window = store, envGroup, envWindow
+	}
+	relay := download.NewRelay(ropts)
+	var downloads download.Service = relay
+	if store != nil {
+		downloads = download.NewLocal(database.LocalSourceRoot, store, relay, envGroup, envWindow)
+	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -132,9 +172,11 @@ func startSpaceStack(t *testing.T) (*spaceStack, *db.DB, int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var skew atomic.Int64
 	httpSrv := httptest.NewServer(httpapi.New(httpapi.Config{
 		DB: database, Verifier: verifier, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		RateLimit: 1000, RateBurst: 1000, Downloads: relay,
+		RateLimit: 1000, RateBurst: 1000, Downloads: downloads,
+		Now: func() time.Time { return time.Now().Add(time.Duration(skew.Load())) },
 	}).Handler())
 	t.Cleanup(httpSrv.Close)
 	issue := func(user int) string {
@@ -146,7 +188,7 @@ func startSpaceStack(t *testing.T) (*spaceStack, *db.DB, int) {
 	}
 	return &spaceStack{
 		t: t, base: httpSrv.URL, relay: relay, source: source, grpcAddr: lis.Addr().String(), token: auth.FormatToken(tokenID, secret),
-		owner: issue(ids[0]), content: issue(ids[1]), metadata: issue(ids[2]),
+		owner: issue(ids[0]), content: issue(ids[1]), metadata: issue(ids[2]), localSource: localSource, chunkStore: store, skew: &skew,
 	}, database, source
 }
 

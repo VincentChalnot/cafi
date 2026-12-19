@@ -23,6 +23,7 @@ import (
 	"github.com/VincentChalnot/cafi/internal/processors"
 	cafiv1 "github.com/VincentChalnot/cafi/internal/proto/cafi/v1"
 	"github.com/VincentChalnot/cafi/internal/server"
+	"github.com/VincentChalnot/cafi/internal/staging"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
@@ -146,10 +147,35 @@ func serveCmd() *cobra.Command {
 			// through internal/download.Service only, with a target resolved
 			// under the caller's authorization. The same relay serves both sides:
 			// the gRPC server attaches clients to it, the HTTP API opens downloads on it.
-			downloads := download.NewRelay(download.Options{TempDir: cfg.DownloadDir, MaxBytes: cfg.DownloadMaxBytes})
+			// One staging store holds what is pulled for extraction and the windows of
+			// downloads: one directory, one lock, one quota.
+			var store *staging.Transient
+			if cfg.ProcessorsFile != "" {
+				if store, err = staging.Open(cfg.StagingDir, cfg.StagingMaxBytes); err != nil {
+					log.Fatalf("Staging: %v", err)
+				}
+			} else if store, err = staging.Open(cfg.StagingDir, cfg.StagingMaxBytes); err != nil {
+				// Downloads alone do not need a staging directory: without one, they use the whole-file path.
+				log.Printf("Staging unavailable (%v): downloads use the whole-file path and local sources are not served", err)
+				store = nil
+			}
+			var stagingStore staging.Store
+			if store != nil {
+				configureStaging(cfg, store)
+				stagingStore = store
+				defer store.Close()
+			}
+			downloads := download.NewRelay(download.Options{
+				Store: stagingStore, Group: cfg.TransferGroup, Window: cfg.TransferWindow,
+				TempDir: cfg.DownloadDir, MaxBytes: cfg.DownloadMaxBytes,
+			})
+			var downloadService download.Service = downloads
+			if store != nil {
+				downloadService = download.NewLocal(database.LocalSourceRoot, store, downloads, cfg.TransferGroup, cfg.TransferWindow)
+			}
 			opts := append(append(searchOptions(embedder), review...), tidyOptions(tidyStore)...)
 			opts = append(opts, previewsOptions(previewSvc)...)
-			httpServer, err := newHTTPServer(cfg, database, append(opts, downloadOptions(downloads))...)
+			httpServer, err := newHTTPServer(cfg, database, append(opts, downloadOptions(downloadService))...)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -198,7 +224,7 @@ func serveCmd() *cobra.Command {
 			if previewSvc != nil {
 				pv = previewSvc
 			}
-			content, err := newIndexer(cfg, database, pv, false)
+			content, err := newIndexer(cfg, database, pv, store, false)
 			if err != nil {
 				log.Fatalf("Content indexation: %v", err)
 			}

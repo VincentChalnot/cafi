@@ -28,7 +28,7 @@ concurrency = 2
 max_transfers = 1000
 max_bytes = "2GB"
 max_duration = "30m"
-chunk_size = "512KiB"
+chunk_size = "512KiB"   # whole-file protocol of older clients; chunked transfers use CAFI_TRANSFER_GROUP
 stall_timeout = "60s"
 
 # Limits applied to every command (a processor may raise max_memory).

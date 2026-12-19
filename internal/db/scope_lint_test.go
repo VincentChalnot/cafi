@@ -220,6 +220,7 @@ var unscopedMethods = map[string]string{
 	"SnapshotFolder":               "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"OwnerSourceIDs":               "administration: sources and machine tokens (operator or administrator, no archive rows)",
 	"SourceStrategies":             "scan ingestion (machine tokens): writes what a client reports, reads nothing back for a user",
+	"LocalSourceRoot":              "download of an original: the root of a source the server itself reads, asked only after FileFor resolved the caller's right to the exact file; returns no row a user sees",
 	"SourcesNeedingFolders":        "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"StaleProcessors":              "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"Status":                       "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
