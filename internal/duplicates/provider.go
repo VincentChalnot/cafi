@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/phash"
+	"github.com/VincentChalnot/cafi/internal/scanner"
 	"github.com/VincentChalnot/cafi/internal/staging"
 )
 
@@ -64,15 +66,107 @@ type LocalFiles struct {
 	Pool *pgxpool.Pool
 	// Roots overrides the root directory of a source, by source code.
 	Roots map[string]string
+	// Skip lists subtrees whose files are never read here (D270), from
+	// ParseSkipPrefixes. Nothing else reads them either: a blob whose only
+	// paths are skipped is left to the next provider of the chain.
+	Skip []SkipPrefix
+}
+
+// SkipPrefix is a subtree of one source of one owner that LocalFiles never
+// reads. Built only by ParseSkipPrefixes, so that it is always valid.
+type SkipPrefix struct {
+	owner  int
+	source string // code
+	prefix string // canonical, source-relative, whole path elements
+}
+
+// String is the operator's form, SOURCE:PREFIX.
+func (s SkipPrefix) String() string { return s.source + ":" + s.prefix }
+
+// ParseSkipPrefixes validates the values of --skip-local-prefix (SOURCE:PREFIX)
+// for one owner. SOURCE is the code of a live source of that owner (the
+// owner's, never another owner's of the same code); when several of the
+// owner's codes fit before a colon the value is ambiguous. PREFIX is a
+// source-relative path of whole elements in canonical form (internal/paths,
+// scanner.NormalizePrefixes): no leading or trailing slash, no backslash, no
+// empty, "." or ".." element. Equal values are merged.
+func ParseSkipPrefixes(ctx context.Context, pool *pgxpool.Pool, owner int, specs []string) ([]SkipPrefix, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	if owner <= 0 {
+		return nil, errors.New("--skip-local-prefix needs one source owner")
+	}
+	rows, err := pool.Query(ctx, `SELECT code FROM sources WHERE user_id = $1 AND retired_at IS NULL`, owner)
+	if err != nil {
+		return nil, err
+	}
+	codes := map[string]bool{}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		codes[c] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	seen := map[SkipPrefix]bool{}
+	var out []SkipPrefix
+	for _, spec := range specs {
+		split := -1
+		for i := range len(spec) {
+			if spec[i] != ':' || !codes[spec[:i]] {
+				continue
+			}
+			if split >= 0 {
+				return nil, fmt.Errorf("invalid --skip-local-prefix %q: ambiguous SOURCE before the colon", spec)
+			}
+			split = i
+		}
+		if split < 0 {
+			if !strings.Contains(spec, ":") {
+				return nil, fmt.Errorf("invalid --skip-local-prefix %q: want SOURCE:PREFIX", spec)
+			}
+			return nil, fmt.Errorf("invalid --skip-local-prefix %q: no such source of this owner before the colon", spec)
+		}
+		prefix := spec[split+1:]
+		if prefix == "" || strings.ContainsAny(prefix, "\\") || strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/") || prefix != strings.TrimSpace(prefix) {
+			return nil, fmt.Errorf("invalid --skip-local-prefix %q: PREFIX is a source-relative path, '/' separated, with no leading or trailing slash, backslash or surrounding space", spec)
+		}
+		norm, err := scanner.NormalizePrefixes([]string{prefix})
+		if err != nil {
+			return nil, fmt.Errorf("invalid --skip-local-prefix %q: %w", spec, err)
+		}
+		sp := SkipPrefix{owner: owner, source: spec[:split], prefix: norm[0]}
+		if !seen[sp] {
+			seen[sp] = true
+			out = append(out, sp)
+		}
+	}
+	return out, nil
 }
 
 // Open implements Provider.
 func (l *LocalFiles) Open(ctx context.Context, b Blob) (io.ReadCloser, string, error) {
+	// The skipped subtrees are left out of the query, not of its result: the
+	// LIMIT then counts eligible paths only, so a copy outside them is found
+	// however many skipped copies sort before it.
+	args := []any{b.ID}
+	bind := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
+	var skip strings.Builder
+	for _, k := range l.Skip {
+		skip.WriteString(" AND NOT (s.user_id = " + bind(k.owner) + " AND s.code = " + bind(k.source) + " AND " +
+			authz.PrefixCond(bind, "(CASE WHEN fp.folder = '' THEN fp.filename ELSE fp.folder || '/' || fp.filename END)", k.prefix) + ")")
+	}
 	rows, err := l.Pool.Query(ctx, `
 SELECT s.code, s.path, fp.folder, fp.filename
   FROM file_paths fp JOIN sources s ON s.id = fp.source_id
- WHERE fp.blob_id = $1 AND fp.deleted_at IS NULL
- ORDER BY fp.mtime, fp.id LIMIT 5`, b.ID)
+ WHERE fp.blob_id = $1 AND fp.deleted_at IS NULL`+skip.String()+`
+ ORDER BY fp.mtime, fp.id LIMIT 5`, args...)
 	if err != nil {
 		return nil, "", err
 	}

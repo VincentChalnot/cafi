@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/VincentChalnot/cafi/internal/processors"
 
@@ -67,6 +68,16 @@ type Config struct {
 	// be downloaded.
 	DownloadDir      string
 	DownloadMaxBytes int64
+	// DownloadReserve is the part of the staging quota that extraction never
+	// uses, so a download can always get its window (CAFI_DOWNLOAD_RESERVE).
+	DownloadReserve int64
+	// TransferGroup is the size of the groups a transfer is verified in
+	// (CAFI_TRANSFER_GROUP), TransferWindow how many are in flight at once
+	// (CAFI_TRANSFER_WINDOW) and TransferResumeTTL how long the groups of an
+	// interrupted pull are kept for a resume (CAFI_TRANSFER_RESUME_TTL).
+	TransferGroup     int64
+	TransferWindow    int
+	TransferResumeTTL time.Duration
 	// AIFile is the configuration of the embedding service and, later, the LLM
 	// (CAFI_AI_FILE). Unset: no embeddings, no semantic search.
 	AIFile string
@@ -96,6 +107,10 @@ func load(requireDB bool) (*Config, error) {
 	v.SetDefault("CAFI_STAGING_MAX_BYTES", "10GiB")
 	v.SetDefault("CAFI_MAX_BLOB_SIZE", "2GiB")
 	v.SetDefault("CAFI_DOWNLOAD_MAX_BYTES", "4GiB")
+	v.SetDefault("CAFI_DOWNLOAD_RESERVE", "128MiB")
+	v.SetDefault("CAFI_TRANSFER_GROUP", "1MiB")
+	v.SetDefault("CAFI_TRANSFER_WINDOW", 8)
+	v.SetDefault("CAFI_TRANSFER_RESUME_TTL", "30m")
 	v.SetDefault("CAFI_INDEX_WORKERS", 2)
 
 	for _, name := range []string{"PORT", "HTTP_PORT", "DATABASE_URL", "HTTP_CORS_ORIGINS", "CAFI_JWT_SECRET", "CAFI_LOG_LEVEL", "CAFI_LOG_SENSITIVE", "CAFI_MARKERS_FILE", "CAFI_TIDY_FILE", "CAFI_PREVIEWS_DIR", "CAFI_PREVIEWS_CACHE_SIZE", "CAFI_PREVIEWS_ARTIFACT_SIZE", "CAFI_IMMICH_URL", "CAFI_IMMICH_API_KEY",
@@ -125,6 +140,21 @@ func load(requireDB bool) (*Config, error) {
 	var err error
 	if cfg.DownloadMaxBytes, err = parseBytes(v.GetString("CAFI_DOWNLOAD_MAX_BYTES")); err != nil {
 		return nil, fmt.Errorf("CAFI_DOWNLOAD_MAX_BYTES: %w", err)
+	}
+	if cfg.DownloadReserve, err = parseBytes(v.GetString("CAFI_DOWNLOAD_RESERVE")); err != nil {
+		return nil, fmt.Errorf("CAFI_DOWNLOAD_RESERVE: %w", err)
+	}
+	if cfg.TransferGroup, err = parseBytes(v.GetString("CAFI_TRANSFER_GROUP")); err != nil {
+		return nil, fmt.Errorf("CAFI_TRANSFER_GROUP: %w", err)
+	}
+	if g := cfg.TransferGroup; g < 2048 || g > 2<<20 || g&(g-1) != 0 {
+		return nil, fmt.Errorf("CAFI_TRANSFER_GROUP: a power of two between 2KiB and 2MiB, not %d", g)
+	}
+	if cfg.TransferWindow = v.GetInt("CAFI_TRANSFER_WINDOW"); cfg.TransferWindow < 1 || cfg.TransferWindow > 64 {
+		return nil, fmt.Errorf("CAFI_TRANSFER_WINDOW: between 1 and 64 groups, not %d", cfg.TransferWindow)
+	}
+	if cfg.TransferResumeTTL, err = time.ParseDuration(v.GetString("CAFI_TRANSFER_RESUME_TTL")); err != nil || cfg.TransferResumeTTL <= 0 {
+		return nil, fmt.Errorf("CAFI_TRANSFER_RESUME_TTL: a positive duration such as 30m")
 	}
 	if cfg.StagingMaxBytes, err = parseBytes(v.GetString("CAFI_STAGING_MAX_BYTES")); err != nil {
 		return nil, fmt.Errorf("CAFI_STAGING_MAX_BYTES: %w", err)

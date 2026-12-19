@@ -21,7 +21,10 @@ import (
 // newIndexer builds content indexation from the configuration: nil (and no
 // error) when CAFI_PROCESSORS_FILE is not set, which disables it. Only the server
 // recovers abandoned files; index run must not consume or erase staged work.
-func newIndexer(cfg *config.Config, database *db.DB, pv indexer.PreviewMaker, admin bool) (*indexer.Service, error) {
+//
+// store is the staging store the server already opened (downloads share its
+// quota); nil opens one, as the administrative commands do.
+func newIndexer(cfg *config.Config, database *db.DB, pv indexer.PreviewMaker, store *staging.Transient, admin bool) (*indexer.Service, error) {
 	if cfg.ProcessorsFile == "" {
 		return nil, nil
 	}
@@ -29,19 +32,21 @@ func newIndexer(cfg *config.Config, database *db.DB, pv indexer.PreviewMaker, ad
 	if err != nil {
 		return nil, err
 	}
-	open := staging.Open
-	if admin {
-		open = staging.OpenAdmin
-	}
-	store, err := open(cfg.StagingDir, cfg.StagingMaxBytes)
-	if err != nil {
-		return nil, err
+	if store == nil {
+		open := staging.Open
+		if admin {
+			open = staging.OpenAdmin
+		}
+		if store, err = open(cfg.StagingDir, cfg.StagingMaxBytes); err != nil {
+			return nil, err
+		}
+		configureStaging(cfg, store)
 	}
 	exe, _ := os.Executable()
 	svc, err := indexer.New(indexer.Options{
 		DB: database, Config: pc, Staging: store, Previews: pv, Workers: cfg.IndexWorkers, Imported: indexer.DBImported{DB: database},
 		WorkDir: store.WorkDir(), SandboxExe: exe, MaxBlobSize: cfg.MaxBlobSize, Logger: newLogger(cfg.LogLevel),
-		LocalOnly: admin,
+		LocalOnly: admin, TransferGroup: cfg.TransferGroup, TransferWindow: cfg.TransferWindow,
 	})
 	if err != nil {
 		_ = store.Close()
@@ -230,7 +235,7 @@ func indexCmd() *cobra.Command {
 				return err
 			}
 			defer pool.Close()
-			svc, err := newIndexer(cfg, database, nil, true)
+			svc, err := newIndexer(cfg, database, nil, nil, true)
 			if err != nil {
 				return err
 			}
@@ -290,4 +295,15 @@ func reindexCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Only count")
 	_ = cmd.MarkFlagRequired("processor")
 	return cmd
+}
+
+// configureStaging applies the resume and reserve settings to a staging store:
+// how long the groups of an interrupted pull are kept, and the part of the
+// quota that only downloads may use (never more than a quarter of it).
+func configureStaging(cfg *config.Config, store *staging.Transient) {
+	reserve := cfg.DownloadReserve
+	if cfg.StagingMaxBytes > 0 {
+		reserve = min(reserve, cfg.StagingMaxBytes/4)
+	}
+	store.SetResume(cfg.TransferResumeTTL, reserve)
 }

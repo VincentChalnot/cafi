@@ -24,7 +24,7 @@ the hashing code:
 
 | provider | origin recorded | status |
 |---|---|---|
-| `LocalFiles`: files the server can read (sources of strategy `local`, or `--root CODE=DIR`), **verified against the BLAKE3 of the blob** | `server` | implemented; also the fixture implementation of the tests |
+| `LocalFiles`: files the server can read (sources of strategy `local`, or `--root CODE=DIR`), **verified against the BLAKE3 of the blob**, except under `--skip-local-prefix SOURCE:PREFIX` (below) | `server` | implemented; also the fixture implementation of the tests |
 | `ImmichPreviews`: Immich's **preview** of the matched asset, `GET /api/assets/{id}/thumbnail?size=preview` with an API key that only needs `asset.view` | `immich-preview` | implemented |
 | content pulled from a client into the staging area (phase 3, remote pull) | `server` | **to plug in**: implement `Provider` over the staging store; nothing else changes |
 | a probe run by the client next to the file (plan §4: "pHash of images outside Photos/") | `client` | **later**: the column accepts the origin; needs a protocol field |
@@ -33,6 +33,17 @@ the hashing code:
 never on the original (plan §4): a 12 MP original over the network is what the
 preview exists to avoid, and the 1440 px preview hashes the same as the
 original (the hash reduces to 32×32).
+
+**Subtrees never read locally** (D270). `--skip-local-prefix SOURCE:PREFIX`
+(repeatable, whole path elements: `home:Photos` is `Photos` and what is below it,
+not `Photos2`) takes the paths under PREFIX out of what `LocalFiles` may read,
+roots given with `--root` included. This is how an instance keeps `Photos/` on
+the Immich preview even when the preview is missing: the blob stays
+`unavailable` rather than being hashed from the original. The paths are
+removed before the server picks which copies of a blob to try, so a copy outside
+the subtree is still used. The owner is the one of `--user` (required with
+several owners); SOURCE must be one of that owner's sources, and a malformed or
+ambiguous value is refused before any file is read.
 
 Rules for every provider: the bytes are verified (a file changed since the
 scan is `changed`, not hashed as the blob it used to be), the HTTP client says
@@ -184,7 +195,7 @@ says. No thumbnails: the API serves no image content (D129).
 ## 7. CLI
 
 ```
-cafi-server duplicates phash [--root CODE=DIR]... [--immich-url URL --api-key-env VAR] [--workers N] [--limit N] [--retry]
+cafi-server duplicates phash [--user U] [--root CODE=DIR]... [--skip-local-prefix SOURCE:PREFIX]... [--immich-url URL --api-key-env VAR] [--workers N] [--limit N] [--retry]
 cafi-server duplicates build [--near-threshold N]
 cafi-server duplicates report --user U --source CODE
 ```

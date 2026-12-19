@@ -135,7 +135,7 @@ func (t *Transient) Local(ctx context.Context, root, folder, filename string, si
 	if size < 0 || size > limit {
 		return nil, ErrTooLarge
 	}
-	ok, _, err := t.reserve(size)
+	ok, _, err := t.reserve(size, false)
 	if err != nil {
 		return nil, err
 	}

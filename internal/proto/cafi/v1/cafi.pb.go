@@ -335,6 +335,9 @@ type ClientMessage struct {
 	//	*ClientMessage_BlobEnd
 	//	*ClientMessage_BlobError
 	//	*ClientMessage_Heartbeat
+	//	*ClientMessage_BlobOpened
+	//	*ClientMessage_BlobSlice
+	//	*ClientMessage_BlobProgress
 	Message       isClientMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -440,6 +443,33 @@ func (x *ClientMessage) GetHeartbeat() *Heartbeat {
 	return nil
 }
 
+func (x *ClientMessage) GetBlobOpened() *BlobOpened {
+	if x != nil {
+		if x, ok := x.Message.(*ClientMessage_BlobOpened); ok {
+			return x.BlobOpened
+		}
+	}
+	return nil
+}
+
+func (x *ClientMessage) GetBlobSlice() *BlobSlice {
+	if x != nil {
+		if x, ok := x.Message.(*ClientMessage_BlobSlice); ok {
+			return x.BlobSlice
+		}
+	}
+	return nil
+}
+
+func (x *ClientMessage) GetBlobProgress() *BlobProgress {
+	if x != nil {
+		if x, ok := x.Message.(*ClientMessage_BlobProgress); ok {
+			return x.BlobProgress
+		}
+	}
+	return nil
+}
+
 type isClientMessage_Message interface {
 	isClientMessage_Message()
 }
@@ -473,6 +503,20 @@ type ClientMessage_Heartbeat struct {
 	Heartbeat *Heartbeat `protobuf:"bytes,7,opt,name=heartbeat,proto3,oneof"`
 }
 
+type ClientMessage_BlobOpened struct {
+	// Chunked transfers (capability "chunked-transfer"): the answers to a
+	// PullRequest with chunked = true and to its ReadRanges.
+	BlobOpened *BlobOpened `protobuf:"bytes,8,opt,name=blob_opened,json=blobOpened,proto3,oneof"`
+}
+
+type ClientMessage_BlobSlice struct {
+	BlobSlice *BlobSlice `protobuf:"bytes,9,opt,name=blob_slice,json=blobSlice,proto3,oneof"`
+}
+
+type ClientMessage_BlobProgress struct {
+	BlobProgress *BlobProgress `protobuf:"bytes,10,opt,name=blob_progress,json=blobProgress,proto3,oneof"`
+}
+
 func (*ClientMessage_Handshake) isClientMessage_Message() {}
 
 func (*ClientMessage_FileEvent) isClientMessage_Message() {}
@@ -486,6 +530,12 @@ func (*ClientMessage_BlobEnd) isClientMessage_Message() {}
 func (*ClientMessage_BlobError) isClientMessage_Message() {}
 
 func (*ClientMessage_Heartbeat) isClientMessage_Message() {}
+
+func (*ClientMessage_BlobOpened) isClientMessage_Message() {}
+
+func (*ClientMessage_BlobSlice) isClientMessage_Message() {}
+
+func (*ClientMessage_BlobProgress) isClientMessage_Message() {}
 
 // EndOfQueue is sent by the client to signal it has no more events for now.
 type EndOfQueue struct {
@@ -606,7 +656,17 @@ type PullRequest struct {
 	// The request serves a user's download of the original, not indexation: the
 	// client answers it under its download limit, never under its pull limit, and
 	// a pull request never reaches the download limit.
-	Download      bool `protobuf:"varint,7,opt,name=download,proto3" json:"download,omitempty"`
+	Download bool `protobuf:"varint,7,opt,name=download,proto3" json:"download,omitempty"`
+	// Chunked, verifiable transfer (only sent to a client announcing the
+	// capability "chunked-transfer"): the client answers with BlobOpened once it
+	// knows the BLAKE3 tree of the file, then serves ReadRange requests with
+	// BlobSlice answers until CloseTransfer or CancelPull. Nothing is streamed
+	// unasked, and every slice verifies against the blake3 above on its own.
+	Chunked bool `protobuf:"varint,8,opt,name=chunked,proto3" json:"chunked,omitempty"`
+	// log2 of the chunk-group size in KiB: a group is (1 KiB << group_log2) bytes
+	// (10 = 1 MiB). The client refuses values above 11 (2 MiB: messages are
+	// limited to 4 MiB).
+	GroupLog2     uint32 `protobuf:"varint,9,opt,name=group_log2,json=groupLog2,proto3" json:"group_log2,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -690,6 +750,326 @@ func (x *PullRequest) GetDownload() bool {
 	return false
 }
 
+func (x *PullRequest) GetChunked() bool {
+	if x != nil {
+		return x.Chunked
+	}
+	return false
+}
+
+func (x *PullRequest) GetGroupLog2() uint32 {
+	if x != nil {
+		return x.GroupLog2
+	}
+	return 0
+}
+
+// ReadRange asks for one or more whole groups of an opened chunked transfer.
+type ReadRange struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// Echoed in the BlobSlice answering this request.
+	Seq uint64 `protobuf:"varint,2,opt,name=seq,proto3" json:"seq,omitempty"`
+	// Group-aligned offset and a length that is a whole number of groups (or
+	// runs to the end of the file).
+	Offset        uint64 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
+	Length        uint64 `protobuf:"varint,4,opt,name=length,proto3" json:"length,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadRange) Reset() {
+	*x = ReadRange{}
+	mi := &file_cafi_v1_cafi_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadRange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadRange) ProtoMessage() {}
+
+func (x *ReadRange) ProtoReflect() protoreflect.Message {
+	mi := &file_cafi_v1_cafi_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadRange.ProtoReflect.Descriptor instead.
+func (*ReadRange) Descriptor() ([]byte, []int) {
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *ReadRange) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ReadRange) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *ReadRange) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *ReadRange) GetLength() uint64 {
+	if x != nil {
+		return x.Length
+	}
+	return 0
+}
+
+// CloseTransfer ends a chunked transfer the server has all it needs from. It
+// needs no answer.
+type CloseTransfer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CloseTransfer) Reset() {
+	*x = CloseTransfer{}
+	mi := &file_cafi_v1_cafi_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CloseTransfer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CloseTransfer) ProtoMessage() {}
+
+func (x *CloseTransfer) ProtoReflect() protoreflect.Message {
+	mi := &file_cafi_v1_cafi_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CloseTransfer.ProtoReflect.Descriptor instead.
+func (*CloseTransfer) Descriptor() ([]byte, []int) {
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *CloseTransfer) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// BlobOpened answers a chunked PullRequest: the file is open, its size is the
+// one asked for and the root of its BLAKE3 tree is the requested blake3.
+type BlobOpened struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Size          uint64                 `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
+	GroupLog2     uint32                 `protobuf:"varint,3,opt,name=group_log2,json=groupLog2,proto3" json:"group_log2,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BlobOpened) Reset() {
+	*x = BlobOpened{}
+	mi := &file_cafi_v1_cafi_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BlobOpened) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BlobOpened) ProtoMessage() {}
+
+func (x *BlobOpened) ProtoReflect() protoreflect.Message {
+	mi := &file_cafi_v1_cafi_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BlobOpened.ProtoReflect.Descriptor instead.
+func (*BlobOpened) Descriptor() ([]byte, []int) {
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *BlobOpened) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *BlobOpened) GetSize() uint64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *BlobOpened) GetGroupLog2() uint32 {
+	if x != nil {
+		return x.GroupLog2
+	}
+	return 0
+}
+
+// BlobSlice answers a ReadRange with a Bao slice encoding (8-byte length,
+// then the tree nodes on the path from the root and the raw bytes of the
+// groups, pre-order): the server verifies it against the BLAKE3 of the file
+// without trusting the sender.
+type BlobSlice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Seq           uint64                 `protobuf:"varint,2,opt,name=seq,proto3" json:"seq,omitempty"`
+	Offset        uint64                 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
+	Data          []byte                 `protobuf:"bytes,4,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BlobSlice) Reset() {
+	*x = BlobSlice{}
+	mi := &file_cafi_v1_cafi_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BlobSlice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BlobSlice) ProtoMessage() {}
+
+func (x *BlobSlice) ProtoReflect() protoreflect.Message {
+	mi := &file_cafi_v1_cafi_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BlobSlice.ProtoReflect.Descriptor instead.
+func (*BlobSlice) Descriptor() ([]byte, []int) {
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *BlobSlice) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *BlobSlice) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *BlobSlice) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *BlobSlice) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+// BlobProgress tells the server a chunked transfer is alive while the client
+// reads the whole file to build its tree (it can take minutes for a big file).
+type BlobProgress struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	BytesRead     uint64                 `protobuf:"varint,2,opt,name=bytes_read,json=bytesRead,proto3" json:"bytes_read,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BlobProgress) Reset() {
+	*x = BlobProgress{}
+	mi := &file_cafi_v1_cafi_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BlobProgress) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BlobProgress) ProtoMessage() {}
+
+func (x *BlobProgress) ProtoReflect() protoreflect.Message {
+	mi := &file_cafi_v1_cafi_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BlobProgress.ProtoReflect.Descriptor instead.
+func (*BlobProgress) Descriptor() ([]byte, []int) {
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *BlobProgress) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *BlobProgress) GetBytesRead() uint64 {
+	if x != nil {
+		return x.BytesRead
+	}
+	return 0
+}
+
 // CancelPull: stop sending, discard this transfer.
 type CancelPull struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -700,7 +1080,7 @@ type CancelPull struct {
 
 func (x *CancelPull) Reset() {
 	*x = CancelPull{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[6]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -712,7 +1092,7 @@ func (x *CancelPull) String() string {
 func (*CancelPull) ProtoMessage() {}
 
 func (x *CancelPull) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[6]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -725,7 +1105,7 @@ func (x *CancelPull) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelPull.ProtoReflect.Descriptor instead.
 func (*CancelPull) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{6}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CancelPull) GetRequestId() string {
@@ -748,7 +1128,7 @@ type BlobChunk struct {
 
 func (x *BlobChunk) Reset() {
 	*x = BlobChunk{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[7]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -760,7 +1140,7 @@ func (x *BlobChunk) String() string {
 func (*BlobChunk) ProtoMessage() {}
 
 func (x *BlobChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[7]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -773,7 +1153,7 @@ func (x *BlobChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobChunk.ProtoReflect.Descriptor instead.
 func (*BlobChunk) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{7}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *BlobChunk) GetRequestId() string {
@@ -810,7 +1190,7 @@ type BlobEnd struct {
 
 func (x *BlobEnd) Reset() {
 	*x = BlobEnd{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[8]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -822,7 +1202,7 @@ func (x *BlobEnd) String() string {
 func (*BlobEnd) ProtoMessage() {}
 
 func (x *BlobEnd) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[8]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -835,7 +1215,7 @@ func (x *BlobEnd) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobEnd.ProtoReflect.Descriptor instead.
 func (*BlobEnd) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{8}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *BlobEnd) GetRequestId() string {
@@ -871,7 +1251,7 @@ type BlobError struct {
 
 func (x *BlobError) Reset() {
 	*x = BlobError{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[9]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -883,7 +1263,7 @@ func (x *BlobError) String() string {
 func (*BlobError) ProtoMessage() {}
 
 func (x *BlobError) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[9]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -896,7 +1276,7 @@ func (x *BlobError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobError.ProtoReflect.Descriptor instead.
 func (*BlobError) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{9}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *BlobError) GetRequestId() string {
@@ -929,7 +1309,7 @@ type Stop struct {
 
 func (x *Stop) Reset() {
 	*x = Stop{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[10]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -941,7 +1321,7 @@ func (x *Stop) String() string {
 func (*Stop) ProtoMessage() {}
 
 func (x *Stop) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[10]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -954,7 +1334,7 @@ func (x *Stop) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Stop.ProtoReflect.Descriptor instead.
 func (*Stop) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{10}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{15}
 }
 
 // Heartbeat tells the client the server is alive while it does work that sends
@@ -968,7 +1348,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[11]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -980,7 +1360,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[11]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -993,7 +1373,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{11}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{16}
 }
 
 // SyncError reports an error to the client.
@@ -1007,7 +1387,7 @@ type SyncError struct {
 
 func (x *SyncError) Reset() {
 	*x = SyncError{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[12]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1019,7 +1399,7 @@ func (x *SyncError) String() string {
 func (*SyncError) ProtoMessage() {}
 
 func (x *SyncError) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[12]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1032,7 +1412,7 @@ func (x *SyncError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncError.ProtoReflect.Descriptor instead.
 func (*SyncError) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{12}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SyncError) GetMessage() string {
@@ -1060,6 +1440,8 @@ type ServerMessage struct {
 	//	*ServerMessage_Stop
 	//	*ServerMessage_CancelPull
 	//	*ServerMessage_Heartbeat
+	//	*ServerMessage_ReadRange
+	//	*ServerMessage_CloseTransfer
 	Message       isServerMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1067,7 +1449,7 @@ type ServerMessage struct {
 
 func (x *ServerMessage) Reset() {
 	*x = ServerMessage{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[13]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1079,7 +1461,7 @@ func (x *ServerMessage) String() string {
 func (*ServerMessage) ProtoMessage() {}
 
 func (x *ServerMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[13]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1092,7 +1474,7 @@ func (x *ServerMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerMessage.ProtoReflect.Descriptor instead.
 func (*ServerMessage) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{13}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ServerMessage) GetMessage() isServerMessage_Message {
@@ -1156,6 +1538,24 @@ func (x *ServerMessage) GetHeartbeat() *Heartbeat {
 	return nil
 }
 
+func (x *ServerMessage) GetReadRange() *ReadRange {
+	if x != nil {
+		if x, ok := x.Message.(*ServerMessage_ReadRange); ok {
+			return x.ReadRange
+		}
+	}
+	return nil
+}
+
+func (x *ServerMessage) GetCloseTransfer() *CloseTransfer {
+	if x != nil {
+		if x, ok := x.Message.(*ServerMessage_CloseTransfer); ok {
+			return x.CloseTransfer
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Message interface {
 	isServerMessage_Message()
 }
@@ -1184,6 +1584,15 @@ type ServerMessage_Heartbeat struct {
 	Heartbeat *Heartbeat `protobuf:"bytes,6,opt,name=heartbeat,proto3,oneof"`
 }
 
+type ServerMessage_ReadRange struct {
+	// Chunked transfers (see PullRequest.chunked).
+	ReadRange *ReadRange `protobuf:"bytes,7,opt,name=read_range,json=readRange,proto3,oneof"`
+}
+
+type ServerMessage_CloseTransfer struct {
+	CloseTransfer *CloseTransfer `protobuf:"bytes,8,opt,name=close_transfer,json=closeTransfer,proto3,oneof"`
+}
+
 func (*ServerMessage_EventAck) isServerMessage_Message() {}
 
 func (*ServerMessage_PullRequest) isServerMessage_Message() {}
@@ -1196,6 +1605,10 @@ func (*ServerMessage_CancelPull) isServerMessage_Message() {}
 
 func (*ServerMessage_Heartbeat) isServerMessage_Message() {}
 
+func (*ServerMessage_ReadRange) isServerMessage_Message() {}
+
+func (*ServerMessage_CloseTransfer) isServerMessage_Message() {}
+
 type PingRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1204,7 +1617,7 @@ type PingRequest struct {
 
 func (x *PingRequest) Reset() {
 	*x = PingRequest{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[14]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1216,7 +1629,7 @@ func (x *PingRequest) String() string {
 func (*PingRequest) ProtoMessage() {}
 
 func (x *PingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[14]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1229,7 +1642,7 @@ func (x *PingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingRequest.ProtoReflect.Descriptor instead.
 func (*PingRequest) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{14}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{19}
 }
 
 type PingResponse struct {
@@ -1240,7 +1653,7 @@ type PingResponse struct {
 
 func (x *PingResponse) Reset() {
 	*x = PingResponse{}
-	mi := &file_cafi_v1_cafi_proto_msgTypes[15]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1252,7 +1665,7 @@ func (x *PingResponse) String() string {
 func (*PingResponse) ProtoMessage() {}
 
 func (x *PingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cafi_v1_cafi_proto_msgTypes[15]
+	mi := &file_cafi_v1_cafi_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1265,7 +1678,7 @@ func (x *PingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingResponse.ProtoReflect.Descriptor instead.
 func (*PingResponse) Descriptor() ([]byte, []int) {
-	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{15}
+	return file_cafi_v1_cafi_proto_rawDescGZIP(), []int{20}
 }
 
 var File_cafi_v1_cafi_proto protoreflect.FileDescriptor
@@ -1290,7 +1703,7 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\n" +
 	"event_type\x18\x06 \x01(\x0e2\x12.cafi.v1.EventTypeR\teventType\x12\x1f\n" +
 	"\vsource_code\x18\a \x01(\tR\n" +
-	"sourceCode\"\x89\x03\n" +
+	"sourceCode\"\xb4\x04\n" +
 	"\rClientMessage\x122\n" +
 	"\thandshake\x18\x01 \x01(\v2\x12.cafi.v1.HandshakeH\x00R\thandshake\x123\n" +
 	"\n" +
@@ -1302,7 +1715,13 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\bblob_end\x18\x05 \x01(\v2\x10.cafi.v1.BlobEndH\x00R\ablobEnd\x123\n" +
 	"\n" +
 	"blob_error\x18\x06 \x01(\v2\x12.cafi.v1.BlobErrorH\x00R\tblobError\x122\n" +
-	"\theartbeat\x18\a \x01(\v2\x12.cafi.v1.HeartbeatH\x00R\theartbeatB\t\n" +
+	"\theartbeat\x18\a \x01(\v2\x12.cafi.v1.HeartbeatH\x00R\theartbeat\x126\n" +
+	"\vblob_opened\x18\b \x01(\v2\x13.cafi.v1.BlobOpenedH\x00R\n" +
+	"blobOpened\x123\n" +
+	"\n" +
+	"blob_slice\x18\t \x01(\v2\x12.cafi.v1.BlobSliceH\x00R\tblobSlice\x12<\n" +
+	"\rblob_progress\x18\n" +
+	" \x01(\v2\x15.cafi.v1.BlobProgressH\x00R\fblobProgressB\t\n" +
 	"\amessage\"\f\n" +
 	"\n" +
 	"EndOfQueue\"W\n" +
@@ -1310,7 +1729,7 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\x06blake3\x18\x01 \x01(\tR\x06blake3\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1f\n" +
 	"\vsource_code\x18\x03 \x01(\tR\n" +
-	"sourceCode\"\xd1\x01\n" +
+	"sourceCode\"\x8a\x02\n" +
 	"\vPullRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x16\n" +
@@ -1321,7 +1740,37 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\n" +
 	"chunk_size\x18\x05 \x01(\rR\tchunkSize\x12\x12\n" +
 	"\x04size\x18\x06 \x01(\x04R\x04size\x12\x1a\n" +
-	"\bdownload\x18\a \x01(\bR\bdownload\"+\n" +
+	"\bdownload\x18\a \x01(\bR\bdownload\x12\x18\n" +
+	"\achunked\x18\b \x01(\bR\achunked\x12\x1d\n" +
+	"\n" +
+	"group_log2\x18\t \x01(\rR\tgroupLog2\"l\n" +
+	"\tReadRange\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x10\n" +
+	"\x03seq\x18\x02 \x01(\x04R\x03seq\x12\x16\n" +
+	"\x06offset\x18\x03 \x01(\x04R\x06offset\x12\x16\n" +
+	"\x06length\x18\x04 \x01(\x04R\x06length\".\n" +
+	"\rCloseTransfer\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"^\n" +
+	"\n" +
+	"BlobOpened\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x12\n" +
+	"\x04size\x18\x02 \x01(\x04R\x04size\x12\x1d\n" +
+	"\n" +
+	"group_log2\x18\x03 \x01(\rR\tgroupLog2\"h\n" +
+	"\tBlobSlice\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x10\n" +
+	"\x03seq\x18\x02 \x01(\x04R\x03seq\x12\x16\n" +
+	"\x06offset\x18\x03 \x01(\x04R\x06offset\x12\x12\n" +
+	"\x04data\x18\x04 \x01(\fR\x04data\"L\n" +
+	"\fBlobProgress\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1d\n" +
+	"\n" +
+	"bytes_read\x18\x02 \x01(\x04R\tbytesRead\"+\n" +
 	"\n" +
 	"CancelPull\x12\x1d\n" +
 	"\n" +
@@ -1346,7 +1795,7 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\tHeartbeat\";\n" +
 	"\tSyncError\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x14\n" +
-	"\x05fatal\x18\x02 \x01(\bR\x05fatal\"\xcd\x02\n" +
+	"\x05fatal\x18\x02 \x01(\bR\x05fatal\"\xc3\x03\n" +
 	"\rServerMessage\x120\n" +
 	"\tevent_ack\x18\x01 \x01(\v2\x11.cafi.v1.EventAckH\x00R\beventAck\x129\n" +
 	"\fpull_request\x18\x02 \x01(\v2\x14.cafi.v1.PullRequestH\x00R\vpullRequest\x123\n" +
@@ -1355,7 +1804,10 @@ const file_cafi_v1_cafi_proto_rawDesc = "" +
 	"\x04stop\x18\x04 \x01(\v2\r.cafi.v1.StopH\x00R\x04stop\x126\n" +
 	"\vcancel_pull\x18\x05 \x01(\v2\x13.cafi.v1.CancelPullH\x00R\n" +
 	"cancelPull\x122\n" +
-	"\theartbeat\x18\x06 \x01(\v2\x12.cafi.v1.HeartbeatH\x00R\theartbeatB\t\n" +
+	"\theartbeat\x18\x06 \x01(\v2\x12.cafi.v1.HeartbeatH\x00R\theartbeat\x123\n" +
+	"\n" +
+	"read_range\x18\a \x01(\v2\x12.cafi.v1.ReadRangeH\x00R\treadRange\x12?\n" +
+	"\x0eclose_transfer\x18\b \x01(\v2\x16.cafi.v1.CloseTransferH\x00R\rcloseTransferB\t\n" +
 	"\amessage\"\r\n" +
 	"\vPingRequest\"\x0e\n" +
 	"\fPingResponse*V\n" +
@@ -1390,7 +1842,7 @@ func file_cafi_v1_cafi_proto_rawDescGZIP() []byte {
 }
 
 var file_cafi_v1_cafi_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_cafi_v1_cafi_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_cafi_v1_cafi_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_cafi_v1_cafi_proto_goTypes = []any{
 	(EventType)(0),        // 0: cafi.v1.EventType
 	(PullErrorCode)(0),    // 1: cafi.v1.PullErrorCode
@@ -1400,44 +1852,54 @@ var file_cafi_v1_cafi_proto_goTypes = []any{
 	(*EndOfQueue)(nil),    // 5: cafi.v1.EndOfQueue
 	(*EventAck)(nil),      // 6: cafi.v1.EventAck
 	(*PullRequest)(nil),   // 7: cafi.v1.PullRequest
-	(*CancelPull)(nil),    // 8: cafi.v1.CancelPull
-	(*BlobChunk)(nil),     // 9: cafi.v1.BlobChunk
-	(*BlobEnd)(nil),       // 10: cafi.v1.BlobEnd
-	(*BlobError)(nil),     // 11: cafi.v1.BlobError
-	(*Stop)(nil),          // 12: cafi.v1.Stop
-	(*Heartbeat)(nil),     // 13: cafi.v1.Heartbeat
-	(*SyncError)(nil),     // 14: cafi.v1.SyncError
-	(*ServerMessage)(nil), // 15: cafi.v1.ServerMessage
-	(*PingRequest)(nil),   // 16: cafi.v1.PingRequest
-	(*PingResponse)(nil),  // 17: cafi.v1.PingResponse
+	(*ReadRange)(nil),     // 8: cafi.v1.ReadRange
+	(*CloseTransfer)(nil), // 9: cafi.v1.CloseTransfer
+	(*BlobOpened)(nil),    // 10: cafi.v1.BlobOpened
+	(*BlobSlice)(nil),     // 11: cafi.v1.BlobSlice
+	(*BlobProgress)(nil),  // 12: cafi.v1.BlobProgress
+	(*CancelPull)(nil),    // 13: cafi.v1.CancelPull
+	(*BlobChunk)(nil),     // 14: cafi.v1.BlobChunk
+	(*BlobEnd)(nil),       // 15: cafi.v1.BlobEnd
+	(*BlobError)(nil),     // 16: cafi.v1.BlobError
+	(*Stop)(nil),          // 17: cafi.v1.Stop
+	(*Heartbeat)(nil),     // 18: cafi.v1.Heartbeat
+	(*SyncError)(nil),     // 19: cafi.v1.SyncError
+	(*ServerMessage)(nil), // 20: cafi.v1.ServerMessage
+	(*PingRequest)(nil),   // 21: cafi.v1.PingRequest
+	(*PingResponse)(nil),  // 22: cafi.v1.PingResponse
 }
 var file_cafi_v1_cafi_proto_depIdxs = []int32{
 	0,  // 0: cafi.v1.FileEvent.event_type:type_name -> cafi.v1.EventType
 	2,  // 1: cafi.v1.ClientMessage.handshake:type_name -> cafi.v1.Handshake
 	3,  // 2: cafi.v1.ClientMessage.file_event:type_name -> cafi.v1.FileEvent
 	5,  // 3: cafi.v1.ClientMessage.end_of_queue:type_name -> cafi.v1.EndOfQueue
-	9,  // 4: cafi.v1.ClientMessage.blob_chunk:type_name -> cafi.v1.BlobChunk
-	10, // 5: cafi.v1.ClientMessage.blob_end:type_name -> cafi.v1.BlobEnd
-	11, // 6: cafi.v1.ClientMessage.blob_error:type_name -> cafi.v1.BlobError
-	13, // 7: cafi.v1.ClientMessage.heartbeat:type_name -> cafi.v1.Heartbeat
-	1,  // 8: cafi.v1.BlobError.code:type_name -> cafi.v1.PullErrorCode
-	6,  // 9: cafi.v1.ServerMessage.event_ack:type_name -> cafi.v1.EventAck
-	7,  // 10: cafi.v1.ServerMessage.pull_request:type_name -> cafi.v1.PullRequest
-	14, // 11: cafi.v1.ServerMessage.sync_error:type_name -> cafi.v1.SyncError
-	12, // 12: cafi.v1.ServerMessage.stop:type_name -> cafi.v1.Stop
-	8,  // 13: cafi.v1.ServerMessage.cancel_pull:type_name -> cafi.v1.CancelPull
-	13, // 14: cafi.v1.ServerMessage.heartbeat:type_name -> cafi.v1.Heartbeat
-	4,  // 15: cafi.v1.Indexer.Sync:input_type -> cafi.v1.ClientMessage
-	4,  // 16: cafi.v1.Indexer.Attach:input_type -> cafi.v1.ClientMessage
-	16, // 17: cafi.v1.Indexer.Ping:input_type -> cafi.v1.PingRequest
-	15, // 18: cafi.v1.Indexer.Sync:output_type -> cafi.v1.ServerMessage
-	15, // 19: cafi.v1.Indexer.Attach:output_type -> cafi.v1.ServerMessage
-	17, // 20: cafi.v1.Indexer.Ping:output_type -> cafi.v1.PingResponse
-	18, // [18:21] is the sub-list for method output_type
-	15, // [15:18] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	14, // 4: cafi.v1.ClientMessage.blob_chunk:type_name -> cafi.v1.BlobChunk
+	15, // 5: cafi.v1.ClientMessage.blob_end:type_name -> cafi.v1.BlobEnd
+	16, // 6: cafi.v1.ClientMessage.blob_error:type_name -> cafi.v1.BlobError
+	18, // 7: cafi.v1.ClientMessage.heartbeat:type_name -> cafi.v1.Heartbeat
+	10, // 8: cafi.v1.ClientMessage.blob_opened:type_name -> cafi.v1.BlobOpened
+	11, // 9: cafi.v1.ClientMessage.blob_slice:type_name -> cafi.v1.BlobSlice
+	12, // 10: cafi.v1.ClientMessage.blob_progress:type_name -> cafi.v1.BlobProgress
+	1,  // 11: cafi.v1.BlobError.code:type_name -> cafi.v1.PullErrorCode
+	6,  // 12: cafi.v1.ServerMessage.event_ack:type_name -> cafi.v1.EventAck
+	7,  // 13: cafi.v1.ServerMessage.pull_request:type_name -> cafi.v1.PullRequest
+	19, // 14: cafi.v1.ServerMessage.sync_error:type_name -> cafi.v1.SyncError
+	17, // 15: cafi.v1.ServerMessage.stop:type_name -> cafi.v1.Stop
+	13, // 16: cafi.v1.ServerMessage.cancel_pull:type_name -> cafi.v1.CancelPull
+	18, // 17: cafi.v1.ServerMessage.heartbeat:type_name -> cafi.v1.Heartbeat
+	8,  // 18: cafi.v1.ServerMessage.read_range:type_name -> cafi.v1.ReadRange
+	9,  // 19: cafi.v1.ServerMessage.close_transfer:type_name -> cafi.v1.CloseTransfer
+	4,  // 20: cafi.v1.Indexer.Sync:input_type -> cafi.v1.ClientMessage
+	4,  // 21: cafi.v1.Indexer.Attach:input_type -> cafi.v1.ClientMessage
+	21, // 22: cafi.v1.Indexer.Ping:input_type -> cafi.v1.PingRequest
+	20, // 23: cafi.v1.Indexer.Sync:output_type -> cafi.v1.ServerMessage
+	20, // 24: cafi.v1.Indexer.Attach:output_type -> cafi.v1.ServerMessage
+	22, // 25: cafi.v1.Indexer.Ping:output_type -> cafi.v1.PingResponse
+	23, // [23:26] is the sub-list for method output_type
+	20, // [20:23] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_cafi_v1_cafi_proto_init() }
@@ -1453,14 +1915,19 @@ func file_cafi_v1_cafi_proto_init() {
 		(*ClientMessage_BlobEnd)(nil),
 		(*ClientMessage_BlobError)(nil),
 		(*ClientMessage_Heartbeat)(nil),
+		(*ClientMessage_BlobOpened)(nil),
+		(*ClientMessage_BlobSlice)(nil),
+		(*ClientMessage_BlobProgress)(nil),
 	}
-	file_cafi_v1_cafi_proto_msgTypes[13].OneofWrappers = []any{
+	file_cafi_v1_cafi_proto_msgTypes[18].OneofWrappers = []any{
 		(*ServerMessage_EventAck)(nil),
 		(*ServerMessage_PullRequest)(nil),
 		(*ServerMessage_SyncError)(nil),
 		(*ServerMessage_Stop)(nil),
 		(*ServerMessage_CancelPull)(nil),
 		(*ServerMessage_Heartbeat)(nil),
+		(*ServerMessage_ReadRange)(nil),
+		(*ServerMessage_CloseTransfer)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1468,7 +1935,7 @@ func file_cafi_v1_cafi_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cafi_v1_cafi_proto_rawDesc), len(file_cafi_v1_cafi_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   16,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

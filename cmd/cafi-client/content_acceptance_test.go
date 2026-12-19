@@ -63,6 +63,7 @@ type contentStack struct {
 	addr    string
 	token   string
 	staging string
+	store   *staging.Transient
 	sources []int
 }
 
@@ -126,7 +127,7 @@ func startContentStack(t *testing.T, strategy int, sourcePath *string, cfg *proc
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 	t.Cleanup(func() { _ = store.Close() })
-	return &contentStack{db: database, svc: svc, addr: lis.Addr().String(), token: auth.FormatToken(tokenID, secret), staging: store.Dir(), sources: []int{sourceID}}
+	return &contentStack{db: database, svc: svc, addr: lis.Addr().String(), token: auth.FormatToken(tokenID, secret), staging: store.Dir(), store: store, sources: []int{sourceID}}
 }
 
 // inProject: the file is inside a marker-detectable project of the manifest.
