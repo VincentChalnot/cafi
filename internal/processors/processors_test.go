@@ -13,6 +13,7 @@ import (
 
 func TestMain(m *testing.M) {
 	RunSandboxChild() // the sandbox tests re-run the test binary as the helper
+	runTestHelper()
 	os.Exit(m.Run())
 }
 

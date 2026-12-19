@@ -146,6 +146,19 @@ type Processor struct {
 
 	// Per-processor sandbox overrides; zero uses [sandbox].
 	MaxMemory Size `toml:"max_memory" json:"max_memory,omitempty"`
+
+	// Service names a long-lived helper that answers for Command without starting a process per blob
+	// (internal/processors/service.go): "magika". The command stays what defines the output and what runs
+	// when the helper cannot. It changes how a result is made, never the result, so it is not part of Hash.
+	Service string `toml:"service" json:"service,omitempty"`
+	// ServiceWorkers is the number of helpers that may run (default 1: one helper answers in milliseconds).
+	ServiceWorkers int `toml:"service_workers" json:"service_workers,omitempty"`
+	// ServiceThreads caps the threads of the libraries of each helper (default 1).
+	ServiceThreads int `toml:"service_threads" json:"service_threads,omitempty"`
+	// ServiceRecycle replaces a helper after this many requests (default 20000; 0 never), and
+	// ServiceMaxRSS after a request that leaves it above this much resident memory (default 1GiB).
+	ServiceRecycle int  `toml:"service_recycle" json:"service_recycle,omitempty"`
+	ServiceMaxRSS  Size `toml:"service_max_rss" json:"service_max_rss,omitempty"`
 }
 
 // IsEnabled reports whether the processor is enabled (default true).
@@ -326,6 +339,31 @@ func (c *Config) finish() error {
 		if (len(pr.Command) == 0) == (pr.Builtin == "") {
 			return fmt.Errorf("processor %s: give either command or builtin", pr.Code)
 		}
+		if pr.Service != "" {
+			if _, ok := services[pr.Service]; !ok {
+				return fmt.Errorf("processor %s: unknown service %q (known: %s)", pr.Code, pr.Service, strings.Join(ServiceNames(), ", "))
+			}
+			if len(pr.Command) == 0 || pr.Output != OutputJSON {
+				return fmt.Errorf("processor %s: a service gives the JSON a command prints: give command and output = \"json\"", pr.Code)
+			}
+			if pr.ServiceWorkers == 0 {
+				pr.ServiceWorkers = 1
+			}
+			if pr.ServiceThreads == 0 {
+				pr.ServiceThreads = 1
+			}
+			if pr.ServiceRecycle == 0 {
+				pr.ServiceRecycle = 20000
+			}
+			if pr.ServiceMaxRSS == 0 {
+				pr.ServiceMaxRSS = 1 << 30
+			}
+			if pr.ServiceWorkers < 0 || pr.ServiceThreads < 0 || pr.ServiceRecycle < 0 {
+				return fmt.Errorf("processor %s: service_workers, service_threads and service_recycle must be positive", pr.Code)
+			}
+		} else if pr.ServiceWorkers != 0 || pr.ServiceThreads != 0 || pr.ServiceRecycle != 0 || pr.ServiceMaxRSS != 0 {
+			return fmt.Errorf("processor %s: service_* settings need service", pr.Code)
+		}
 		if pr.Builtin != "" {
 			if !builtins[pr.Builtin] {
 				return fmt.Errorf("processor %s: unknown builtin %q", pr.Code, pr.Builtin)
@@ -428,10 +466,12 @@ func checkBlockMode(m string) error {
 // Hash fingerprints the effective configuration of the processor (not its
 // binary): results computed under another hash are stale.
 func (p *Processor) Hash() string {
+	q := *p
+	q.Service, q.ServiceWorkers, q.ServiceThreads, q.ServiceRecycle, q.ServiceMaxRSS = "", 0, 0, 0, 0
 	b, _ := json.Marshal(struct {
 		P       Processor `json:"p"`
 		Builtin int       `json:"builtin_version"`
-	}{*p, builtinVersion})
+	}{q, builtinVersion})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:12])
 }

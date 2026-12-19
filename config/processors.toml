@@ -130,6 +130,11 @@ builtin_max_bytes = "16KiB"
 # --- Metadata --------------------------------------------------------------
 
 # File type by content (Google's magika). The CLI needs a large address space.
+# Starting it costs far more than reading a file (it loads a neural network), so a
+# long-lived helper (python3 and the magika package, which the CLI is installed with)
+# answers instead of one process per blob; it gives the document the command prints,
+# and the command runs when no helper can start. service_threads caps the threads of
+# its inference.
 [[processor]]
 code = "magika"
 match_mime = ["application/*", "text/*", "image/*", "audio/*", "video/*"]
@@ -141,6 +146,9 @@ output = "json"
 json_pointer = "/0/result/value"
 metadata_prefix = "magika."
 max_memory = "16GiB"
+service = "magika"
+service_workers = 2
+service_threads = 1
 
 # Headers and tags. Only when no client probe already provided them: a client
 # that probes (cafi-client, later) stores keys with these prefixes, which makes

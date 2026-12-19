@@ -156,6 +156,7 @@ func testProcessors(ctx context.Context, out interface{ Write([]byte) (int, erro
 	}
 	defer func() { _ = os.RemoveAll(work) }()
 	r := &processors.Runner{Config: pc, WorkDir: work, SandboxExe: exe}
+	defer r.Close()
 	for _, p := range procs {
 		res, err := r.Run(ctx, p, processors.Input{Path: abs, MIME: mime, Size: info.Size(), Filename: subj.Filename})
 		switch {

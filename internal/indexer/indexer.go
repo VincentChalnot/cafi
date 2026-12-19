@@ -109,11 +109,15 @@ func New(o Options) (*Service, error) {
 	var id [4]byte
 	_, _ = rand.Read(id[:])
 	host, _ := os.Hostname()
+	runner := &processors.Runner{Config: o.Config, WorkDir: o.WorkDir, SandboxExe: o.SandboxExe}
+	if o.Logger != nil {
+		runner.Logf = func(format string, args ...any) { o.Logger.Warn(fmt.Sprintf(format, args...)) }
+	}
 	return &Service{
 		opts:     o,
 		instance: fmt.Sprintf("%s-%d-%s", host, os.Getpid(), hex.EncodeToString(id[:])),
 		policy:   pol,
-		runner:   &processors.Runner{Config: o.Config, WorkDir: o.WorkDir, SandboxExe: o.SandboxExe},
+		runner:   runner,
 		maxBlob:  o.MaxBlobSize,
 		wake:     make(chan struct{}, 1),
 		log:      o.Logger,
@@ -177,7 +181,10 @@ func (s *Service) Start(ctx context.Context) error {
 func (s *Service) Wait() { s.wg.Wait() }
 
 // Close releases the store after workers and pulls have stopped.
-func (s *Service) Close() error { return s.opts.Staging.Close() }
+func (s *Service) Close() error {
+	s.runner.Close()
+	return s.opts.Staging.Close()
+}
 
 // reportStale logs how many blobs hold results of an older processor
 // configuration. Running them again is explicit: `cafi-server reindex`.

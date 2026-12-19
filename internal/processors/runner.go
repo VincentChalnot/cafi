@@ -56,6 +56,12 @@ type Runner struct {
 	// exec'ing the command (this very binary, see RunSandboxChild). Empty runs
 	// the command directly, without rlimits.
 	SandboxExe string
+	// Logf, when set, is told what the runner decides on its own (a service that could not start).
+	Logf func(format string, args ...any)
+
+	svcMu     sync.Mutex
+	pools     map[string]*servicePool
+	svcClosed bool
 }
 
 // Run runs one processor on one input.
@@ -63,9 +69,15 @@ func (r *Runner) Run(ctx context.Context, p *Processor, in Input) (*Result, erro
 	start := time.Now()
 	var res *Result
 	var err error
-	if p.Builtin != "" {
+	handled := false
+	if p.Service != "" {
+		res, err, handled = r.runService(ctx, p, in)
+	}
+	switch {
+	case handled:
+	case p.Builtin != "":
 		res, err = r.runBuiltin(p, in)
-	} else {
+	default:
 		res, err = r.runCommand(ctx, p, in)
 	}
 	if res != nil {
