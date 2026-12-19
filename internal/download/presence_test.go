@@ -93,7 +93,7 @@ func TestPresenceMakesASourceOnlineAndNothingElse(t *testing.T) {
 
 	c.say(heartbeat())
 	c.cancel() // the connection is lost
-	ended(t, done)
+	_ = ended(t, done)
 	waitOnline(t, r, 1, false)
 }
 
@@ -138,7 +138,7 @@ func TestPresenceIsAcceptedOnlyAloneAndForGrantedSources(t *testing.T) {
 		t.Error("an ungranted source went online")
 	}
 	c2.cancel()
-	ended(t, done)
+	_ = ended(t, done)
 }
 
 func TestPresenceCarriesHeartbeatsOnly(t *testing.T) {
@@ -198,7 +198,7 @@ func TestPresenceNeitherEvictsNorIsEvictedByAHolder(t *testing.T) {
 	holder2 := newFakeClient()
 	defer holder2.cancel()
 	holder.cancel()
-	ended(t, holderDone)
+	_ = ended(t, holderDone)
 	if !r.Online(1) {
 		t.Fatal("with the holder gone the presence should keep the source online")
 	}
@@ -215,7 +215,7 @@ func TestPresenceNeitherEvictsNorIsEvictedByAHolder(t *testing.T) {
 		t.Fatal("source offline with a holder and a presence")
 	}
 	p.cancel()
-	ended(t, presenceDone)
+	_ = ended(t, presenceDone)
 	if !r.Online(1) {
 		t.Fatal("the end of a presence took the holder's source offline")
 	}
@@ -237,12 +237,12 @@ func TestTwoPresencesOfASourceAreCountedNotReplaced(t *testing.T) {
 	}
 	// The source stays online until the last of them goes, however they end.
 	first.cancel()
-	ended(t, firstDone)
+	_ = ended(t, firstDone)
 	if !r.Online(1) {
 		t.Fatal("the end of one presence took the source offline while another is attached")
 	}
 	second.cancel()
-	ended(t, secondDone)
+	_ = ended(t, secondDone)
 	waitOnline(t, r, 1, false)
 	if len(r.presences) != 0 {
 		t.Fatalf("presence counts left behind: %v", r.presences)
@@ -281,7 +281,7 @@ func TestSilentPresenceIsDroppedAndCanReattach(t *testing.T) {
 		t.Fatal("a presence sending heartbeats was dropped")
 	}
 	again.cancel()
-	ended(t, done)
+	_ = ended(t, done)
 }
 
 func TestOnlineThroughLocalIsTheFallbacksAndLooksNothingUp(t *testing.T) {
@@ -289,7 +289,7 @@ func TestOnlineThroughLocalIsTheFallbacksAndLooksNothingUp(t *testing.T) {
 	c := newFakeClient()
 	defer c.cancel()
 	done := attachPresence(t, r, map[string]int{"home": 1}, c, presenceHandshake("home"), 1)
-	defer func() { c.cancel(); ended(t, done) }()
+	defer func() { c.cancel(); _ = ended(t, done) }()
 
 	resolved := 0
 	resolve := func(_ context.Context, id int) (string, bool, error) {
