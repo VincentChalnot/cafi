@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -46,7 +47,10 @@ func (a *attachedClient) lose(t *testing.T) {
 	t.Helper()
 	a.cancel()
 	select {
-	case <-a.done:
+	case err := <-a.done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("Attach ended with %v", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Attach never returned")
 	}
