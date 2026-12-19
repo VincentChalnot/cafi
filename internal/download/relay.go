@@ -26,6 +26,12 @@ import (
 // Capability is what an attaching client announces when it serves downloads.
 const Capability = "download"
 
+// PresenceCapability is what an attaching client announces when it only wants
+// the server to know it is alive (cafi-client daemon --presence). It is announced
+// alone, with no pull slot: such a client is never asked for a file, is never
+// listed by Available and can never be opened by Open.
+const PresenceCapability = "presence"
+
 // AttachStream is the server side of the Indexer.Attach stream.
 type AttachStream interface {
 	Context() context.Context
@@ -108,16 +114,21 @@ type Relay struct {
 
 	mu       sync.Mutex
 	sessions map[int]*session // source id -> the client holding it
-	used     int64
-	seq      atomic.Uint64
+	// presences counts the clients attached only to be seen (PresenceCapability),
+	// by source id. Only Online looks at it: they never replace, and are never
+	// replaced by, a client serving downloads.
+	presences map[int]int
+	used      int64
+	seq       atomic.Uint64
 }
 
 var _ Service = (*Relay)(nil)
+var _ Presence = (*Relay)(nil)
 
 // NewRelay creates a relay with no client attached.
 func NewRelay(o Options) *Relay {
 	o.defaults()
-	return &Relay{opts: o, sessions: map[int]*session{}}
+	return &Relay{opts: o, sessions: map[int]*session{}, presences: map[int]int{}}
 }
 
 type session struct {
@@ -153,6 +164,9 @@ func (r *Relay) Attach(ctx context.Context, stream AttachStream, granted map[str
 	if hs == nil {
 		return status.Error(codes.InvalidArgument, "first message must be a Handshake")
 	}
+	if slices.Contains(hs.GetCapabilities(), PresenceCapability) {
+		return r.attachPresence(ctx, stream, hs, granted)
+	}
 	if !slices.Contains(hs.GetCapabilities(), Capability) || hs.GetMaxConcurrentPulls() == 0 {
 		return status.Error(codes.FailedPrecondition, "the client does not serve downloads")
 	}
@@ -168,7 +182,15 @@ func (r *Relay) Attach(ctx context.Context, stream AttachStream, granted map[str
 	}
 	r.register(s)
 	defer r.unregister(s)
+	return r.hold(ctx, stream, s.send, s.gone, func(m *cafiv1.ClientMessage) error { s.route(m); return nil })
+}
 
+// hold runs an attached stream until it ends: it answers silence with a
+// drop, sends a heartbeat every Options.Heartbeat, hands every message of the
+// client to route (an error ends the stream) and, when gone is closed because a
+// newer attachment took the source over, tells the client to stop (a nil gone
+// never fires).
+func (r *Relay) hold(ctx context.Context, stream AttachStream, send func(*cafiv1.ServerMessage) error, gone <-chan struct{}, route func(*cafiv1.ClientMessage) error) error {
 	type received struct {
 		m   *cafiv1.ClientMessage
 		err error
@@ -196,11 +218,11 @@ func (r *Relay) Attach(ctx context.Context, stream AttachStream, granted map[str
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-s.gone:
+		case <-gone:
 			// Replaced by a newer attachment of one of the sources.
-			return s.send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Stop{Stop: &cafiv1.Stop{}}})
+			return send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Stop{Stop: &cafiv1.Stop{}}})
 		case <-beat.C:
-			if err := s.send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Heartbeat{Heartbeat: &cafiv1.Heartbeat{}}}); err != nil {
+			if err := send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_Heartbeat{Heartbeat: &cafiv1.Heartbeat{}}}); err != nil {
 				return err
 			}
 		case <-silence.C:
@@ -219,7 +241,9 @@ func (r *Relay) Attach(ctx context.Context, stream AttachStream, granted map[str
 				}
 			}
 			silence.Reset(r.opts.Silence)
-			s.route(m.m)
+			if err := route(m.m); err != nil {
+				return err
+			}
 		}
 	}
 }
