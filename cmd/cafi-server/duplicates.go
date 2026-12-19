@@ -41,7 +41,7 @@ func duplicateOwner(ctx context.Context, pool *pgxpool.Pool, user string, requir
 }
 
 func phashCmd() *cobra.Command {
-	var roots []string
+	var roots, skips []string
 	var immichURL, keyEnv, user string
 	var workers, limit int
 	var retry bool
@@ -50,7 +50,10 @@ func phashCmd() *cobra.Command {
 		Short: "Compute the pHash of the image blobs that have none",
 		Long: `Hashes the images of the index. The bytes come from, in order:
   1. the files the server can read, verified against the blob's BLAKE3
-     (--root CODE=DIR, or the path of a source of strategy "local");
+     (--root CODE=DIR, or the path of a source of strategy "local"), except
+     under a --skip-local-prefix SOURCE:PREFIX (repeatable; whole path elements, so "home:Photos"
+     is not "home:Photos2"): those files are never read here, whatever their root, and a copy of
+     the same blob elsewhere is still used;
   2. with --immich-url, Immich's preview of the matched asset (GET
      /api/assets/{id}/thumbnail?size=preview; the key, in the variable named by
      --api-key-env, only needs the asset.view permission). Originals are never fetched from Immich.
@@ -64,7 +67,7 @@ Output is aggregate counts only.`,
 				return err
 			}
 			defer pool.Close()
-			owner, err := duplicateOwner(ctx, pool, user, len(roots) != 0 || immichURL != "")
+			owner, err := duplicateOwner(ctx, pool, user, len(roots) != 0 || len(skips) != 0 || immichURL != "")
 			if err != nil {
 				return err
 			}
@@ -75,6 +78,9 @@ Output is aggregate counts only.`,
 					return fmt.Errorf("invalid --root %q: want CODE=DIR", r)
 				}
 				local.Roots[code] = dir
+			}
+			if local.Skip, err = duplicates.ParseSkipPrefixes(ctx, pool, owner, skips); err != nil {
+				return err
 			}
 			chain := duplicates.Chain{local}
 			if immichURL != "" {
@@ -99,8 +105,9 @@ Output is aggregate counts only.`,
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&user, "user", "", "Source owner (required for --root or --immich-url with multiple owners)")
+	cmd.Flags().StringVar(&user, "user", "", "Source owner (required for --root, --skip-local-prefix or --immich-url with multiple owners)")
 	cmd.Flags().StringArrayVar(&roots, "root", nil, "Directory of a source on this machine: CODE=DIR (repeatable)")
+	cmd.Flags().StringArrayVar(&skips, "skip-local-prefix", nil, "SOURCE:PREFIX of this owner whose files are never read locally, roots included (repeatable; whole path elements)")
 	cmd.Flags().StringVar(&immichURL, "immich-url", "", "Immich base URL: fetch the previews of Immich assets for images with no readable original")
 	cmd.Flags().StringVar(&keyEnv, "api-key-env", "IMMICH_API_KEY", "Environment variable holding the Immich API key")
 	cmd.Flags().IntVar(&workers, "workers", 4, "Images processed concurrently")
