@@ -3,7 +3,7 @@
 A **tidy plan** proposes how to move folders to a better place, lets people review the proposal
 and approves an immutable revision of it. **Nothing executes**: Cafi never moves, renames or
 deletes a file (a plan is data; the design is [spec 09](specs/09-tidy-plan.md), the executor is a
-later milestone). What exists today is the proposer, the review, the staleness checks, the
+later milestone; copying a new laptop file to the NAS is specified in [spec 12](specs/12-inbox-filing-and-transfer.md)). What exists today is the proposer, the review, the staleness checks, the
 approval and the dry-run listing.
 
 ## What a plan is made of

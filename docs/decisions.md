@@ -2502,6 +2502,43 @@ record the design of the three specs; nothing is implemented by them.
 
 - Chunk requests are exactly one group (`MaxSliceGroups = 1`), validated on unsigned arithmetic on both sides (alignment, bounds, no overflow). Size 0 is not a special case: the holder opens the file and the tree of nothing must equal the indexed BLAKE3, so a modified or missing "empty" file is refused like any other. `Groups()` and the tree-size limit (256 MiB, 4 TiB at 1 MiB groups) cannot overflow. A client with a transfer idle for 5 minutes forgets it.
 
+### D260. New files are filed from an inbox by reviewed suggestion; the server only proposes
+
+- **Context.** New files land on a laptop; the owner wants them on the NAS, in the right folder, without Cafi writing a file or keeping an original. The laptop and the NAS are served by **separate
+  clients**, each dialling out to the server; no share is mounted on either, nor on the server.
+- **Decision.** An owner declares **inbox** folders on a source. Existing machinery discovers and reads them (client scan, scoped rescan, gRPC pull into the transient staging area, extraction,
+  classification; inbox blobs get a higher queue priority). A proposer rule yields one `transfer_file` operation per file with the rule that chose the destination (decided siblings, layout, near
+  neighbours, otherwise nothing); the owner reviews it on the triage surface. Isolation is the one-owner rule (D240–D248): space members are read-only and outside the workflow, a destination under a space
+  selection is a warning, and a move **between owners** is not specified (a space is read-only sharing, not a transfer). Execution needs the server, the laptop client and the NAS client all up; if one is
+  missing the operation waits and resumes, and no remote transfer is ever reported successful without a stored destination receipt.
+- **Why.** It reuses every existing step and adds one operation kind; v1 (F1–F2) is read-only and useful alone.
+- **Rejected.** An upload of the file to the server (the server stores no original); a watcher that files without review (spec 09 I6, I9); a mounted share on the laptop or the server as the primary topology.
+- Spec: [12](specs/12-inbox-filing-and-transfer.md) §§0–3.
+
+### D261. A transfer runs between two opt-in client executors through a bounded relay, under a narrow versioned contract
+
+- **Decision.** `transfer_file` extends the executor of spec 09 §8. The **destination client** owns the write: its local allowlist, `.part`, fsync, whole read-back verified by BLAKE3, atomic no-replace publish and a
+  **receipt signed by its device key**. The **source client** serves exactly the approved file and quarantines its own copy only on a verified, journaled receipt (never an unlink). The server opens a session per approved
+  operation between exactly one source device and one destination device (each with its own machine token bound to its own source, and its own key) and relays the bytes as a **bounded transient window in memory**,
+  with credit flow control, no disk and no storage; unlike the download relay (store-and-forward) the verifier is the destination. The revision (`scope.format` 3, `transfer/1`) fixes the exact source (path, BLAKE3, size, mtime),
+  the exact target, both device key ids, the conflict policy (`refuse` default, `skip_identical`, `suffix`, `new_version`; never overwrite) and the source disposition (`keep` default, `quarantine`). Resume verifies a journaled
+  prefix hash on both sides; server, laptop or NAS interruptions leave journals and resume; `kill -9` at any step ends in the state of an uninterrupted run. A local mode for a client with both roots is optional.
+- **Amends** spec 09 I3/T5: an executor may remove its own journaled temporaries, and nothing else, outside `quarantine purge`.
+- **Rejected.** Trusting a copy because it was written (the read-back is the check); a mounted NFS/SMB share as the topology; a direct client-to-client channel; a receipt that is not tied to a key named in the approval;
+  automatic retry of a failed transfer (one whole-copy fallback inside an operation is allowed).
+- Spec: [12](specs/12-inbox-filing-and-transfer.md) §§4–7, 9 (F3).
+
+### D262. Differential transfer reuses what the destination already holds locally, when it pays
+
+- **Decision.** When the target (or a near duplicate under an allowed root of the same owner) already holds an earlier version, the destination computes its own chunk map of the old file from local disk, the source sends
+  a manifest of the new file (about 40 bytes per MiB), and only the missing ranges cross the relay; the reusable pieces are copied locally into the `.part`. It is used only if the file is at least 8 MiB, at least max(4 MiB, 25 %)
+  is reusable, and the estimate (hashing the old file, local copy, the missing bytes at the measured bandwidth, the manifest) beats a whole transfer. Same-size edits use fixed 1 MiB verified ranges; size-changing edits use
+  content-defined chunks (`cdc/1`, FastCDC 256 KiB/1 MiB/4 MiB), which re-synchronize after an insertion where fixed ranges lose everything after it. The `.part` is still read back whole and compared to the approved BLAKE3; any
+  mismatch falls back to one whole transfer, a second to failure. The F4 benchmark can demote `cdc` if it does not at least halve the bytes on insertions.
+- **Why.** The destination has the old bytes for free; the link is what costs. No remote helper and no stored manifest are needed.
+- **Rejected.** rsync-style checks against remote old bytes (reading them over the link defeats the saving); trusting a manifest for reused pieces; a cached manifest in receipts (the destination can hash locally).
+- Spec: [12](specs/12-inbox-filing-and-transfer.md) §8, §9 (F4).
+
 ### D270. `duplicates phash --skip-local-prefix`: a subtree whose originals are never read by the server
 
 - **Context.** Plan §4 hashes `Photos/` on the Immich preview, never on the original. `LocalFiles` read any path of a blob that a root or a `local` source reached, so `--root home=DIR` also read the originals of `Photos/`, preview or not.
