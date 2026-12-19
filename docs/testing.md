@@ -332,6 +332,11 @@ cancellation.
   list (9 exact, 4 near, 0 visual), the kind tabs, the sort, a near cluster of 4 images, an
   exact cluster, back to the same page, an unknown cluster (the server's 404 message) and
   the empty states. Not part of CI: the component has no browser test.
+- `duplicates phash --skip-local-prefix` (D270): `internal/duplicates/skip_test.go` (the exact prefix and its descendants, same-prefix
+  siblings, a file path as prefix, an unavailable preview with no fallback on the original (root override and source path), a copy
+  outside the subtree found past more than five skipped ones, two owners with the same source code, every malformed or ambiguous
+  value) and `cmd/cafi-server/duplicates_test.go` (the command: owner required, values refused before any read, the flag against the
+  same run without it).
 
 ## Dependency directories (C13)
 
