@@ -3733,6 +3733,7 @@ export interface components {
             total_size: number;
             /** Format: date-time */
             last_seen_at: string | null;
+            /** @description A client is attached for this source right now, serving downloads or only present (`cafi-client daemon --presence`). About the client, not the originals: availability is per file; a `local` source has no client and is false. */
             online: boolean;
             /** Format: date-time */
             folders_built_at: string | null;

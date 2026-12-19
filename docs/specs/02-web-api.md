@@ -218,8 +218,16 @@ this list, never on the version string.
 }
 ```
 
-`online` is always `false` until Phase 6 (nothing holds a persistent session
-before daemon mode). `last_seen_at` requires a new `sources.last_seen_at`
+`online` is `true` while a client holds an attachment (`Indexer.Attach`) for the
+source: either one serving downloads (`download` capability) or one only
+showing it is alive (`presence` capability, `cafi-client daemon --presence`).
+It is about the **client**, and nothing else: it does not mean that an original
+can be downloaded (that is `GET /files/{id}/availability`, per file, and only a
+client serving downloads makes it `true`), `availability.online_sources` of a
+blob keeps its own meaning, and a source the server reads itself
+(`strategy=local`) has no client and is `false`. The server derives it from live
+attachments by source id, restricted by the token to the sources it may use
+(decisions D272). `last_seen_at` requires a new `sources.last_seen_at`
 column, updated on handshake — worth adding in Phase 1 since the UI needs to
 show staleness.
 

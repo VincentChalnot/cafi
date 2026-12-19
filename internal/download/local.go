@@ -29,6 +29,7 @@ type Local struct {
 }
 
 var _ Service = (*Local)(nil)
+var _ Presence = (*Local)(nil)
 
 // NewLocal returns a Local; fallback may be nil (every other source is then offline).
 func NewLocal(resolve func(context.Context, int) (string, bool, error), store staging.Store, fallback Service, group int64, window int) *Local {
@@ -54,6 +55,14 @@ func (l *Local) Available(ctx context.Context, t Target) (bool, error) {
 		return false, nil
 	}
 	return l.Fallback.Available(ctx, t)
+}
+
+// Online is the fallback's: it counts the clients attached for a source. A source
+// the server reads itself has no client, and resolving it would be a database
+// query per source: it is not looked at.
+func (l *Local) Online(sourceID int) bool {
+	p, ok := l.Fallback.(Presence)
+	return ok && p.Online(sourceID)
 }
 
 // Open implements Service.
