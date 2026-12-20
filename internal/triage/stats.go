@@ -141,12 +141,12 @@ WITH hdtop AS MATERIALIZED (
      WHERE c.node_type = 'folder' AND c.source = 'human' AND c.kind IN ('thematic_block', 'project') AND c.source_id = ANY(` + srcs + `)
 ), imm AS MATERIALIZED (
     SELECT DISTINCT im.source_id, i.folder FROM imported_files i JOIN imports im ON im.id = i.import_id WHERE im.kind = 'immich' AND im.source_id = ANY(` + srcs + `)
-)
+), ` + db.FolderDecisionsCTE(srcs) + `
 SELECT coalesce(sum(f.direct_size), 0)::bigint,
        coalesce(sum(f.direct_size) FILTER (WHERE cd.source = 'human'
             OR (cd.confidence >= 0.9 AND co.disagreement IS NULL AND NOT cd.needs_review)
             OR EXISTS (SELECT 1 FROM hdtop h WHERE h.source_id = f.source_id AND (h.path = '' OR f.path = h.path OR left(f.path, length(h.path) + 1) = h.path || '/'))), 0)::bigint
-  FROM folders f JOIN sources s ON s.id = f.source_id ` + db.FolderDecisionLateral + `
+  FROM folders f JOIN sources s ON s.id = f.source_id ` + db.FolderDecisionsJoin + `
   LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path
  WHERE f.source_id = ANY(` + srcs + `) AND ` + sc.Cond(authz.Browse, a.add, "f.source_id", "f.path") + ` AND f.dependency_dir IS NULL
    AND NOT EXISTS (SELECT 1 FROM imm WHERE imm.source_id = f.source_id AND (imm.folder = f.path OR left(f.path, length(imm.folder) + 1) = imm.folder || '/'))` + s.skipSQL(&a)

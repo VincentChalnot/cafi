@@ -77,15 +77,33 @@ func (d *DB) ListReview(ctx context.Context, sc authz.Scope, f ReviewFilter, lim
 	if err != nil {
 		return nil, 0, err
 	}
-	var total int64
-	if err := d.Pool.QueryRow(ctx, `SELECT count(*) `+folderFrom+` WHERE `+w, a.vals...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
 	order := visCol(sc, &a, "f", "file_count") + ` DESC, f.path COLLATE "C", f.id`
 	if f.Filter == ReviewLowConfidence {
 		order = `cd.confidence, ` + order
 	}
-	rows, err := d.Pool.Query(ctx, `SELECT `+folderColumns+` `+folderFrom+` WHERE `+w+
+	var total int64
+	if f.Kind == "" && (f.Filter == "" || f.Filter == ReviewAll) {
+		// Nothing in the filter reads a decision: count the folders, pick the page, and only then look up the
+		// decisions of the page (D291).
+		if err := d.Pool.QueryRow(ctx, `SELECT count(*) FROM folders f JOIN sources s ON s.id = f.source_id WHERE `+w, a.vals...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+		rows, err := d.Pool.Query(ctx, `SELECT `+folderColumns+` FROM (SELECT f.* FROM folders f JOIN sources s ON s.id = f.source_id WHERE `+w+
+			` ORDER BY `+order+` LIMIT `+a.add(limit)+` OFFSET `+a.add(offset)+`) f
+		  JOIN sources s ON s.id = f.source_id `+FolderDecisionLateral+`
+		  LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path
+		 ORDER BY `+order, a.vals...)
+		if err != nil {
+			return nil, 0, err
+		}
+		out, err := d.collectFolders(ctx, sc, rows)
+		return out, total, err
+	}
+	with := withDecisions(sc, &a)
+	if err := d.Pool.QueryRow(ctx, with+`SELECT count(*) `+folderFromSet+` WHERE `+w, a.vals...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := d.Pool.Query(ctx, with+`SELECT `+folderColumns+` `+folderFromSet+` WHERE `+w+
 		` ORDER BY `+order+` LIMIT `+a.add(limit)+` OFFSET `+a.add(offset), a.vals...)
 	if err != nil {
 		return nil, 0, err
@@ -104,14 +122,14 @@ func (d *DB) ReviewCounts(ctx context.Context, sc authz.Scope, f ReviewFilter, m
 		return nil, err
 	}
 	var all, un, low, dis, rev, cand int64
-	err = d.Pool.QueryRow(ctx, `
+	err = d.Pool.QueryRow(ctx, withDecisions(sc, &a)+`
 		SELECT count(*),
 		       count(*) FILTER (WHERE cd.id IS NULL),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND cd.confidence < `+a.add(maxConfidence)+`),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.disagreement IS NOT NULL),
 		       count(*) FILTER (WHERE cd.needs_review),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.candidate AND (cd.id IS NULL OR cd.kind <> 'thematic_block'))
-		  `+folderFrom+` WHERE `+w, a.vals...).Scan(&all, &un, &low, &dis, &rev, &cand)
+		  `+folderFromSet+` WHERE `+w, a.vals...).Scan(&all, &un, &low, &dis, &rev, &cand)
 	return map[string]int64{ReviewAll: all, ReviewUnclassified: un, ReviewLowConfidence: low, ReviewDisagreement: dis, ReviewNeedsReview: rev, ReviewCandidates: cand}, err
 }
 
@@ -269,19 +287,19 @@ type ClassificationProgress struct {
 func (d *DB) ClassificationProgress(ctx context.Context, sc authz.Scope, source string) (*ClassificationProgress, error) {
 	p := &ClassificationProgress{ByKind: map[string]int64{}, BySource: map[string]int64{}, Prompts: map[string]int64{}, Queue: map[string]int64{}}
 	var a sqlArgs
-	err := d.Pool.QueryRow(ctx, `
+	err := d.Pool.QueryRow(ctx, withDecisions(sc, &a)+`
 		SELECT count(*), count(cd.id),
 		       count(*) FILTER (WHERE cd.needs_review),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.candidate AND (cd.id IS NULL OR cd.kind <> 'thematic_block')),
 		       count(*) FILTER (WHERE cd.source <> 'human' AND co.disagreement IS NOT NULL)
-		  `+folderFrom+` WHERE `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+` AND (`+a.add(source)+` = '' OR s.code = `+a.add(source)+`) AND `+visCol(sc, &a, "f", "file_count")+` > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL`,
+		  `+folderFromSet+` WHERE `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+` AND (`+a.add(source)+` = '' OR s.code = `+a.add(source)+`) AND `+visCol(sc, &a, "f", "file_count")+` > 0 AND (f.project_role IS NULL OR f.project_role = 'root') AND f.dependency_dir IS NULL`,
 		a.vals...).Scan(&p.Eligible, &p.Decided, &p.NeedsReview, &p.Candidates, &p.Disagreement)
 	if err != nil {
 		return nil, err
 	}
 	var b sqlArgs
-	rows, err := d.Pool.Query(ctx, `
-		SELECT cd.kind, cd.source, count(*) `+folderFrom+`
+	rows, err := d.Pool.Query(ctx, withDecisions(sc, &b)+`
+		SELECT cd.kind, cd.source, count(*) `+folderFromSet+`
 		 WHERE `+sc.Cond(authz.Browse, b.add, "f.source_id", "f.path")+` AND (`+b.add(source)+` = '' OR s.code = `+b.add(source)+`) AND cd.id IS NOT NULL GROUP BY 1, 2`, b.vals...)
 	if err != nil {
 		return nil, err
