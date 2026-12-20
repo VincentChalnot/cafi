@@ -372,11 +372,27 @@ cancellation.
 
 ## Identity: OIDC login and tokens (I1)
 
-`internal/oidctest` is an in-process OIDC provider (discovery, JWKS with Ed25519, RS256 and
+`internal/oidctest` (a thin httptest wrapper over `internal/oidcfake`) is an in-process OIDC provider (discovery, JWKS with Ed25519, RS256 and
 PS256 keys, authorization with PKCE, code and refresh grants, userinfo, end-session), with the
 knobs the tests need: forge any token (`none`, HS256, expired, wrong audience, tampered), rotate
 and retire keys, count JWKS fetches, revoke a user, take discovery down, inject the clock. CI
 needs no Authentik.
+
+`internal/oidcfake` is the same provider without `testing`, and `cmd/cafi-oidc-fake` serves it for demos and
+manual testing of single sign-on (`docker build --target cafi-oidc-fake`). **Demo and testing only**: it signs in
+anyone without a password. It has no default secret, account or redirect (it refuses to start without them), signs
+with keys drawn at each start (not the seeded test keys), only redirects to the `-redirect-uri` values it was given,
+and shows an account chooser when several `-user` accounts exist and the request has no `login_hint`. Point Cafi's
+OIDC configuration at its `-issuer` URL, with the same client id and secret:
+
+```sh
+cafi-oidc-fake -listen 127.0.0.1:9000 -client-secret demo-secret \
+    -redirect-uri http://localhost:8080/api/v1/session/callback \
+    -user alice:alice:alice@example.org:Alice -user bob:bob:bob@example.org:Bob:team
+```
+
+Its tests: `internal/oidcfake` (allowed redirects, `login_hint`, chooser escaping, random keys) and
+`cmd/cafi-oidc-fake` (it refuses to start incomplete).
 
 - `internal/authn`: the configuration (unknown keys, bad durations, missing secrets, short session
   key), the cookie attributes (`__Host-`, `Secure`, `HttpOnly`, `SameSite`) and the ID token rules

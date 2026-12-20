@@ -4,9 +4,11 @@
 #
 #   docker build --target cafi-server -t cafi-server .   # server (default target)
 #   docker build --target cafi-client -t cafi-client .   # client
+#   docker build --target cafi-oidc-fake -t cafi-oidc-fake .   # DEMO/TEST ONLY: fake OIDC provider
 #
-# Both images are published to GHCR on a version tag (see
-# .github/workflows/release-images.yml), for linux/amd64.
+# The server and client images are published to GHCR on a version tag (see
+# .github/workflows/release-images.yml), for linux/amd64. cafi-oidc-fake is not
+# published and is never part of a deployment: see its stage below.
 #
 # cafi-server is a base image: deployments extend it (FROM cafi-server) with
 # the extraction toolchain they need (poppler, tesseract, ffmpeg, ...);
@@ -53,6 +55,25 @@ ENV CAFI_DB_URL=/var/lib/cafi/cafi.db \
 WORKDIR /var/lib/cafi
 VOLUME /var/lib/cafi
 ENTRYPOINT ["cafi-client"]
+
+# Fake OpenID Connect provider (cmd/cafi-oidc-fake) for demos and manual testing of
+# single sign-on. DEMO AND TESTING ONLY: it signs in anyone without a password. It is
+# not published, not in compose.yaml, and has no default account, secret or redirect:
+# it refuses to start without them. Keep this stage above cafi-server, which must stay
+# the last stage (the default target).
+FROM build-base AS build-oidc-fake
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -o /out/cafi-oidc-fake ./cmd/cafi-oidc-fake/
+
+FROM runtime-base AS cafi-oidc-fake
+LABEL org.opencontainers.image.source="https://github.com/VincentChalnot/cafi" \
+      org.opencontainers.image.title="cafi-oidc-fake" \
+      org.opencontainers.image.description="Fake OIDC provider for demos and tests. NOT for production."
+COPY --from=build-oidc-fake /out/cafi-oidc-fake /usr/local/bin/cafi-oidc-fake
+USER 10001:10001
+EXPOSE 9000
+ENTRYPOINT ["cafi-oidc-fake"]
+CMD ["-listen", "0.0.0.0:9000"]
 
 # Server (last stage: the default target of a plain `docker build .`).
 FROM runtime-base AS cafi-server
