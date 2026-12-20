@@ -323,3 +323,110 @@ func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
 		}
 	}
 }
+
+// The cluster lists and the cluster itself carry the caller's latest decision, whose key the SQL of the duplicates
+// package computes the way ResolveCluster does (one digest, or the digest of the sorted set); the state filter and
+// its total follow it, it survives a rebuild, and a credential that cannot see every location of it reads "none".
+func TestClustersCarryTheCallersLatestDecision(t *testing.T) {
+	w, dups := dupWorld(t)
+	ctx := context.Background()
+	// A near cluster of two blobs, built by hand: the decision on it is keyed by the digest of both BLAKE3s.
+	w.fileBlob(wfile{"Photos", "a.jpg", 100, 0}, "near-a")
+	w.fileBlob(wfile{"Photos2", "b.jpg", 100, 0}, "near-b")
+	w.rebuild()
+	var build int
+	if err := w.d.Pool.QueryRow(ctx, `SELECT id FROM duplicate_builds WHERE owner_id = $1`, w.vincent).Scan(&build); err != nil {
+		t.Fatal(err)
+	}
+	insertNear := func() int64 {
+		var id int64
+		if err := w.d.Pool.QueryRow(ctx, `INSERT INTO duplicate_clusters (build_id, kind, member_count, reclaimable_bytes, max_distance) VALUES ($1, 'near', 2, 100, 3) RETURNING id`, build).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		w.exec(`INSERT INTO duplicate_members (cluster_id, blob_id) SELECT $1, id FROM blobs WHERE blake3 IN ('near-a', 'near-b')`, id)
+		return id
+	}
+	near := insertNear()
+
+	list := func(sc authz.Scope, kind, state string) []duplicates.ClusterRow {
+		t.Helper()
+		rows, total, err := dups.Clusters(ctx, duplicates.ClusterFilter{Scope: sc, Kind: kind, State: state, Limit: 10})
+		if err != nil || total != len(rows) {
+			t.Fatalf("%s %s: %d rows, total %d, %v", kind, state, len(rows), total, err)
+		}
+		return rows
+	}
+	if rows := list(w.sc, "", ""); len(rows) != 2 || rows[0].Decision != nil || rows[1].Decision != nil {
+		t.Fatalf("nothing decided yet: %+v", rows)
+	}
+	if len(list(w.sc, "", "unresolved")) != 2 || len(list(w.sc, "", "decided")) != 0 {
+		t.Fatal("state filter before any decision")
+	}
+
+	exactID := clusterOfKind(t, dups, w.sc, "exact")
+	res, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, exactID, ResolveRequest{Action: DedupKeep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nearRes, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, near, ResolveRequest{Action: DedupKeep, Keep: []string{"near-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := list(w.sc, "", "decided")
+	if len(rows) != 2 || len(list(w.sc, "", "unresolved")) != 0 {
+		t.Fatalf("both are decided: %+v", rows)
+	}
+	for _, r := range rows {
+		want := res
+		if r.ID == near {
+			want = nearRes
+		}
+		if r.Decision == nil || r.Decision.ReviewID != want.ReviewID || r.Decision.Action != DedupKeep || r.Decision.PlanID == nil || *r.Decision.PlanID != want.PlanID {
+			t.Errorf("cluster %d (%s): %+v, want review %d in plan %d", r.ID, r.Kind, r.Decision, want.ReviewID, want.PlanID)
+		}
+	}
+	// The latest decision wins, and says so on the cluster itself and on the blob's page.
+	if _, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, exactID, ResolveRequest{Action: DedupNotDuplicates}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := dups.Cluster(ctx, w.sc, exactID); err != nil || d.Decision == nil || d.Decision.Action != DedupNotDuplicates || d.Decision.PlanID != nil {
+		t.Fatalf("detail: %+v %v", d.Decision, err)
+	}
+	bd, err := dups.ForBlob(ctx, w.sc, "dup-blob", 6, 10)
+	if err != nil || len(bd.Clusters) != 1 || bd.Clusters[0].Decision == nil || bd.Clusters[0].Decision.Action != DedupNotDuplicates {
+		t.Fatalf("blob page: %+v %v", bd, err)
+	}
+	// Paging counts what matches.
+	one, total, err := dups.Clusters(ctx, duplicates.ClusterFilter{Scope: w.sc, State: "decided", Limit: 1, Offset: 1})
+	if err != nil || total != 2 || len(one) != 1 {
+		t.Fatalf("page of the decided: %d of %d %v", len(one), total, err)
+	}
+
+	// A rebuild gives the clusters new ids and keeps the decisions.
+	buildClusters(t, w)
+	if rows := list(w.sc, "exact", "decided"); len(rows) != 1 || rows[0].Decision.Action != DedupNotDuplicates {
+		t.Fatalf("after a rebuild: %+v", rows)
+	}
+	// Nobody else's decision shows: a stranger has no cluster; a credential that cannot see the locations of the
+	// decision reads it as undecided, never as an older one.
+	stranger, _ := w.d.CreateUser(ctx, "stranger")
+	if rows, total, _ := dups.Clusters(ctx, duplicates.ClusterFilter{Scope: w.scopeOf(stranger), Limit: 10}); len(rows) != 0 || total != 0 {
+		t.Fatalf("stranger: %+v", rows)
+	}
+	outside := w.narrowed([]authz.Perm{authz.Browse, authz.Plan}, "Documents")
+	if rows := list(outside, "exact", ""); len(rows) != 1 || rows[0].Decision != nil {
+		t.Fatalf("a decision naming a folder the credential cannot see: %+v", rows)
+	}
+	if len(list(outside, "exact", "unresolved")) != 1 || len(list(outside, "exact", "decided")) != 0 {
+		t.Fatal("state filter of the narrowed credential")
+	}
+}
+
+func clusterOfKind(t *testing.T, dups *duplicates.Store, sc authz.Scope, kind string) int64 {
+	t.Helper()
+	rows, _, err := dups.Clusters(context.Background(), duplicates.ClusterFilter{Scope: sc, Kind: kind, Limit: 10})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("%s clusters: %+v %v", kind, rows, err)
+	}
+	return rows[0].ID
+}

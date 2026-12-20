@@ -682,6 +682,7 @@ paths:
         - { name: kind, in: query, schema: { type: string, enum: [exact, near, visual] } }
         - { name: source, in: query, schema: { type: string } }
         - { name: order, in: query, schema: { type: string, enum: [reclaimable, members], default: reclaimable } }
+        - { name: state, in: query, schema: { type: string, enum: [all, unresolved, decided], default: all }, description: "`unresolved`: the caller has not decided the cluster; `decided`: they have (`decision` is set). `total` counts the clusters that match" }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
@@ -1724,7 +1725,7 @@ components:
         mime_type: { type: string, nullable: true }
     DuplicateClusterRow:
       type: object
-      required: [id, kind, member_count, reclaimable_bytes, max_distance, original]
+      required: [id, kind, member_count, reclaimable_bytes, max_distance, original, decision]
       properties:
         id: { type: integer, format: int64 }
         kind: { type: string, enum: [exact, near, visual] }
@@ -1732,6 +1733,17 @@ components:
         reclaimable_bytes: { type: integer, format: int64 }
         max_distance: { type: integer, nullable: true, description: "Largest pairwise pHash distance (near clusters)" }
         original: { allOf: [{ $ref: "#/components/schemas/DuplicateBlob" }], nullable: true }
+        decision: { $ref: "#/components/schemas/DuplicateDecision" }
+    DuplicateDecision:
+      type: object
+      nullable: true
+      description: "The caller's latest decision on the cluster (`POST /duplicates/clusters/{id}/decision`), which survives rebuilds; null when there is none, or when it names a location the credential cannot see"
+      required: [review_id, action, plan_id, decided_at]
+      properties:
+        review_id: { type: integer, format: int64 }
+        action: { type: string, enum: [keep, keep_all, not_duplicates] }
+        plan_id: { type: integer, format: int64, nullable: true, description: The plan holding the operations the decision created }
+        decided_at: { type: string, format: date-time }
     DuplicateClusterList:
       type: object
       required: [total, order, clusters]
@@ -1761,7 +1773,7 @@ components:
         path_count: { type: integer }
     DuplicateCluster:
       type: object
-      required: [id, kind, member_count, reclaimable_bytes, max_distance, original, members]
+      required: [id, kind, member_count, reclaimable_bytes, max_distance, original, decision, members]
       properties:
         id: { type: integer, format: int64 }
         kind: { type: string, enum: [exact, near, visual] }
@@ -1769,6 +1781,7 @@ components:
         reclaimable_bytes: { type: integer, format: int64 }
         max_distance: { type: integer, nullable: true }
         original: { allOf: [{ $ref: "#/components/schemas/DuplicateBlob" }], nullable: true }
+        decision: { $ref: "#/components/schemas/DuplicateDecision" }
         members: { type: array, items: { $ref: "#/components/schemas/DuplicateMember" } }
     DuplicateNeighbour:
       type: object

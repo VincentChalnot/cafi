@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/VincentChalnot/cafi/internal/authz"
+	"github.com/VincentChalnot/cafi/internal/db"
 	"github.com/VincentChalnot/cafi/internal/phash"
 )
 
@@ -65,6 +67,30 @@ func scopedClusters(sc authz.Scope, a *args, source, kind string, clusterID int6
 )`
 }
 
+// decisionJoin is the SQL "LEFT JOIN LATERAL ... dc ON true" that gives each row of the clusters named by alias
+// (a column cluster_id) the caller's latest decision on it: id, action, plan_id, decided_at, all NULL when there is
+// none. A decision is about the set of BLAKE3s of the cluster's live paths, whoever can see them (the key
+// internal/tidy computes: the digest alone for one blob, else the SHA-256 of the sorted digests joined by commas),
+// and is shown only when every location it recorded is still visible to the scope, as in tidy.Store.Reviews: the
+// latest one is chosen first, so a decision hidden from the credential reads as "none" and never as an older one.
+func decisionJoin(sc authz.Scope, a *args, alias string) string {
+	user := a.add(sc.UserID)
+	return `LEFT JOIN LATERAL (
+  SELECT x.id, x.action, x.plan_id, x.decided_at
+    FROM (SELECT r.* FROM dedup_reviews r
+           WHERE r.decided_by = ` + user + ` AND r.cluster_key = (
+             SELECT CASE WHEN count(*) = 1 THEN min(h.blake3)
+                         ELSE encode(sha256(convert_to(string_agg(h.blake3, ',' ORDER BY h.blake3 COLLATE "C"), 'UTF8')), 'hex') END
+               FROM (SELECT DISTINCT kb.blake3
+                       FROM duplicate_members km JOIN blobs kb ON kb.id = km.blob_id
+                       JOIN file_paths kp ON kp.blob_id = km.blob_id AND kp.deleted_at IS NULL
+                       JOIN sources ks ON ks.id = kp.source_id
+                      WHERE km.cluster_id = ` + alias + `.cluster_id AND kb.owner_id = ` + user + ` AND ks.user_id = ` + user + ` AND ks.retired_at IS NULL
+                        AND (km.file_path_id IS NULL OR kp.id = km.file_path_id)) h)
+           ORDER BY r.id DESC LIMIT 1) x
+   WHERE ` + db.DuplicateLocationsVisible(sc, a.add, "x.locations") + `) dc ON true`
+}
+
 // Summary is the overview of the clusters visible to a user.
 type Summary struct {
 	BuiltAt string                 `json:"built_at,omitempty"`
@@ -116,6 +142,9 @@ type ClusterFilter struct {
 	Source string // source code, "" for all
 	Kind   string // exact, near, visual, "" for all
 	Order  string // "reclaimable" (default), "members"
+	// State keeps the clusters the caller has not decided ("unresolved"), has decided ("decided"), or all of
+	// them ("all", the default).
+	State  string
 	Limit  int
 	Offset int
 }
@@ -128,6 +157,16 @@ type ClusterRow struct {
 	ReclaimableBytes int64   `json:"reclaimable_bytes"`
 	MaxDistance      *int    `json:"max_distance"`
 	Original         *Blobby `json:"original"`
+	// Decision is the caller's latest decision on the cluster; null when there is none.
+	Decision *Decision `json:"decision"`
+}
+
+// Decision is what the caller last decided about a cluster (the tidy package records it).
+type Decision struct {
+	ReviewID  int64     `json:"review_id"`
+	Action    string    `json:"action"`
+	PlanID    *int64    `json:"plan_id"`
+	DecidedAt time.Time `json:"decided_at"`
 }
 
 // Blobby identifies a blob in a response.
@@ -135,6 +174,31 @@ type Blobby struct {
 	Blake3   string  `json:"blake3"`
 	Size     int64   `json:"size"`
 	MimeType *string `json:"mime_type"`
+}
+
+// clusterColumns are the columns scanClusterRow reads: a cluster of agg (alias a), its original (ob) and its decision (dc).
+const clusterColumns = `a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type,
+  dc.id, dc.action, dc.plan_id, dc.decided_at`
+
+func scanClusterRow(row pgx.Row) (ClusterRow, error) {
+	var r ClusterRow
+	var b3 *string
+	var size *int64
+	var mime *string
+	var did *int64
+	var action *string
+	var plan *int64
+	var at *time.Time
+	if err := row.Scan(&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime, &did, &action, &plan, &at); err != nil {
+		return r, err
+	}
+	if b3 != nil {
+		r.Original = &Blobby{Blake3: *b3, Size: *size, MimeType: mime}
+	}
+	if did != nil {
+		r.Decision = &Decision{ReviewID: *did, Action: *action, PlanID: plan, DecidedAt: *at}
+	}
+	return r, nil
 }
 
 // Clusters lists the visible clusters and their total.
@@ -145,29 +209,33 @@ func (s *Store) Clusters(ctx context.Context, f ClusterFilter) ([]ClusterRow, in
 	}
 	var a args
 	cte := scopedClusters(f.Scope, &a, f.Source, f.Kind, 0)
+	// The clusters of the page, narrowed by the state before paging; the decision shown is joined to the page only.
+	page := `SELECT a.* FROM agg a`
+	switch f.State {
+	case "unresolved":
+		page += ` ` + decisionJoin(f.Scope, &a, "a") + ` WHERE dc.id IS NULL`
+	case "decided":
+		page += ` ` + decisionJoin(f.Scope, &a, "a") + ` WHERE dc.id IS NOT NULL`
+	}
 	var total int
-	if err := s.Pool.QueryRow(ctx, cte+` SELECT count(*) FROM agg`, a.vals...).Scan(&total); err != nil {
+	if err := s.Pool.QueryRow(ctx, cte+` SELECT count(*) FROM (`+page+`) a`, a.vals...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := s.Pool.Query(ctx, cte+`
-SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type
-  FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob
- ORDER BY `+order+` LIMIT `+a.add(f.Limit)+` OFFSET `+a.add(f.Offset), a.vals...)
+SELECT `+clusterColumns+`
+  FROM (`+page+` ORDER BY `+order+` LIMIT `+a.add(f.Limit)+` OFFSET `+a.add(f.Offset)+`) a
+  LEFT JOIN blobs ob ON ob.id = a.original_blob
+  `+decisionJoin(f.Scope, &a, "a")+`
+ ORDER BY `+order, a.vals...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 	out := []ClusterRow{}
 	for rows.Next() {
-		var r ClusterRow
-		var b3 *string
-		var size *int64
-		var mime *string
-		if err := rows.Scan(&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime); err != nil {
+		r, err := scanClusterRow(rows)
+		if err != nil {
 			return nil, 0, err
-		}
-		if b3 != nil {
-			r.Original = &Blobby{Blake3: *b3, Size: *size, MimeType: mime}
 		}
 		out = append(out, r)
 	}
@@ -208,8 +276,9 @@ func (s *Store) Cluster(ctx context.Context, sc authz.Scope, id int64) (*Cluster
 	var a args
 	cte := scopedClusters(sc, &a, "", "", id)
 	rows, err := s.Pool.Query(ctx, cte+`
-SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type
-  FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob`, a.vals...)
+SELECT `+clusterColumns+`
+  FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob
+  `+decisionJoin(sc, &a, "a"), a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -217,16 +286,12 @@ SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int,
 	found := false
 	for rows.Next() {
 		found = true
-		var b3 *string
-		var size *int64
-		var mime *string
-		if err := rows.Scan(&d.ID, &d.Kind, &d.MemberCount, &d.ReclaimableBytes, &d.MaxDistance, &b3, &size, &mime); err != nil {
+		r, err := scanClusterRow(rows)
+		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		if b3 != nil {
-			d.Original = &Blobby{Blake3: *b3, Size: *size, MimeType: mime}
-		}
+		d.ClusterRow = r
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -337,24 +402,19 @@ SELECT b.id FROM blobs b WHERE b.blake3 = `+ba.add(blake3)+` AND b.owner_id = `+
 
 	var ca args
 	rows, err := s.Pool.Query(ctx, scopedClusters(sc, &ca, "", "", 0)+`
-SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type
+SELECT `+clusterColumns+`
   FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob
+  `+decisionJoin(sc, &ca, "a")+`
  WHERE EXISTS (SELECT 1 FROM vis v WHERE v.cluster_id = a.cluster_id AND v.blob_id = `+ca.add(blobID)+`)
  ORDER BY a.kind, a.cluster_id`, ca.vals...)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var r ClusterRow
-		var b3 *string
-		var size *int64
-		var mime *string
-		if err := rows.Scan(&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime); err != nil {
+		r, err := scanClusterRow(rows)
+		if err != nil {
 			rows.Close()
 			return nil, err
-		}
-		if b3 != nil {
-			r.Original = &Blobby{Blake3: *b3, Size: *size, MimeType: mime}
 		}
 		out.Clusters = append(out.Clusters, r)
 	}

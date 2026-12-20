@@ -252,11 +252,34 @@ func TestDuplicateClusterDecisionOverHTTP(t *testing.T) {
 		t.Fatalf("%s", r.raw)
 	}
 	planID := int(r.body["plan_id"].(float64))
+	reviewID := r.body["review_id"]
 	r = e.get(fmt.Sprintf("/api/v1/plans/%d/ops?kind=delete_copy", planID))
 	e.expect(r, 200, "")
 	op := list(r.body["operations"])[0].(map[string]any)
 	if op["state"] != "accepted" || op["dst_path"] != nil || op["node_type"] != "file" {
 		t.Fatalf("%v", op)
+	}
+	// The list says what was decided and filters on it.
+	un := e.get("/api/v1/duplicates/clusters?kind=exact&state=unresolved")
+	dec := e.get("/api/v1/duplicates/clusters?kind=exact&state=decided")
+	e.expect(un, 200, "")
+	e.expect(dec, 200, "")
+	e.validate("GET", "/api/v1/duplicates/clusters", "200", dec)
+	// The environment has two exact clusters; only the first was decided.
+	if un.body["total"] != float64(1) || dec.body["total"] != float64(1) || list(un.body["clusters"])[0].(map[string]any)["decision"] != nil ||
+		list(un.body["clusters"])[0].(map[string]any)["id"] == list(dec.body["clusters"])[0].(map[string]any)["id"] {
+		t.Fatalf("state filter: unresolved %s, decided %s", un.raw, dec.raw)
+	}
+	d := list(dec.body["clusters"])[0].(map[string]any)["decision"].(map[string]any)
+	if d["action"] != "keep" || d["review_id"] != reviewID || d["plan_id"] != float64(planID) || d["decided_at"] == nil {
+		t.Fatalf("decision on the row: %v", d)
+	}
+	e.expect(e.get("/api/v1/duplicates/clusters?state=resolved"), 422, CodeInvalidQuery)
+	one := e.get(fmt.Sprintf("/api/v1/duplicates/clusters/%d", cid))
+	e.expect(one, 200, "")
+	e.validate("GET", "/api/v1/duplicates/clusters/{id}", "200", one)
+	if one.body["decision"] == nil {
+		t.Fatalf("decision on the cluster: %s", one.raw)
 	}
 	rv := e.get(fmt.Sprintf("/api/v1/duplicates/reviews?cluster_id=%d", cid))
 	e.expect(rv, 200, "")
