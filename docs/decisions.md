@@ -2589,3 +2589,56 @@ record the design of the three specs; nothing is implemented by them.
 - **Context.** `embed.Rejected` was every 4xx that `Transient` did not name (it only named 408, 425, 429 and 5xx). A gateway answering 404 to everything (a route that was shadowed for a few minutes) made the worker treat each request as a verdict on its text: it halved every batch down to single chunks and failed 106 blobs (`HardFailEmbed`) instead of waiting. A 401 or 403 (a wrong or missing key) did the same.
 - **Decision.** `Rejected` is true for 400 (malformed), 413 (too large) and 422 (the model's validation) only, the statuses of the supported APIs that speak about the input. `Transient` is true for every other 4xx as well as 408, 425, 429 and 5xx: the worker polls every `poll_interval`, no bisection, the rows go back to pending without an attempt. A 3xx that reaches the client stays neither. The error is not rewrapped: `cafi-server embed` (`RunOnce`) still returns it with its status and the service's (truncated) answer, and the worker logs it at each poll.
 - **Alternatives rejected.** Counting an attempt for these errors (a configuration or routing fault would burn the attempts of the whole corpus); a list of "unavailable" 4xx (401, 403, 404...) with the rest rejected (the next unexpected 4xx would fail blobs again).
+
+### D276. Fixture profiles (small, medium, large) and deliberately broken files
+
+- **Context.** The fixture tree is 255 files in 167 directories (1.8 MB, measured): enough to test labels, too small to exercise
+  a browser (no folder with more than a few dozen entries, no pagination, a handful of duplicate groups, no file a processor
+  cannot read). A UI and the classification screens need a corpus with the shapes of a real archive, a small one for quick work
+  and a big one that is awkward on purpose. The real instance the product is built for has about 1.2 M files, 735 k unique
+  contents and 142 k folders (the redesign brief); that cannot be generated, scanned and processed in a bounded time on one
+  machine, and nothing here claims to.
+- **Decision.** `Options{Seed, Profile, Broken}` (`GenerateWith`; `Generate` is unchanged). `small` is the historical tree,
+  byte for byte (the test compares manifests): every existing test and acceptance suite keeps its expectations. `medium` and
+  `large` add a **bulk** to it (`bulk.go`, scale table in `profile.go`): photo events with near-duplicate variants and exact
+  copies, flat folders of thousands of files, one folder per customer (thousands of sub-folders), supplier invoices by year,
+  hundreds of projects sharing one `LICENSE`, chains of folders up to 26 levels, names in five scripts, names of 228 bytes,
+  files without extension, zip archives. Everything is labelled in the manifest and is a pure function of the seed; pictures
+  are drawn, encoded and decoded on every CPU and emitted in index order, so the output does not depend on scheduling.
+  `--broken` (always on in `medium` and `large`) adds `Téléchargements/Interrompus/`: nine files damaged in nine ways
+  (`FileLabel.Broken`), so processing errors come from real backend behaviour. The pictures of the bulk are 640x480 for events
+  (a preview worth looking at) and 320x240 for the thousands of the phone import.
+- **Measured** on this machine (24 CPUs, 30 GiB, local Docker, `cafi-client` and `cafi-server` + toolchain images built from
+  this branch, ParadeDB 0.22.2, source strategy `remote`, one run each, nothing else loaded unless stated):
+
+  | | small | medium | large |
+  |---|---|---|---|
+  | files / directories | 255 / 167 | 5,076 / 633 | 52,267 / 4,909 |
+  | size on disk | 1.8 MB | 54 MB | 525 MB |
+  | `cafi-fixtures` wall time | 1.35 s | 4.9 s (100 MB RSS) | 30.8 s (131 MB RSS) |
+  | `cafi-client scan` of the source | 2.2 s | 27.8 s (4,836 files, an earlier build of the profile) | 206.9 s |
+  | scan rate | | 174 files/s | 253 files/s |
+  | most entries directly in one folder | | 689 | 6,821 |
+  | deepest folder | | 16 levels | 28 levels |
+  | exact / near duplicate groups | | 219 / 482 | 2,002 / 4,702 (largest exact group: 241) |
+  | projects detected by the server vs the manifest | | 76 and 76 | 308 and 308 |
+
+  Content extraction (the processors of `config/processors.toml`, toolchain image): about 6.6 blobs/s with the default 2 workers
+  (medium, 1,081 blobs in the first 2.5 minutes), and **8.3 blobs/s with 8 workers and 8.4 with 20** on `large`: more workers
+  did not help, so something other than the worker count limits it (not investigated here). At that rate the roughly 31,000
+  blobs of `large` that the policy keeps take about an hour; the pull of all their contents into staging takes about 90 s with
+  `concurrency = 6` and `max_transfers = 100000` (the reference `max_transfers = 1000` per sync session would need dozens of
+  sessions). Server CPU was 244-377 % during extraction.
+- **Why these sizes.** They are design parameters, not measurements of the product. `large` is about 4 % of the real instance's
+  files and 3 % of its folders; it is the largest corpus that generates in half a minute, scans in under four minutes and fits
+  in 525 MB, and it still has what breaks a naive screen: a folder of 6,821 files, 3,000 sibling folders, 28 levels, thousands of
+  duplicate groups to page through. Doubling it would double every figure above and add no new shape. `medium` is what a demo needs
+  to feel populated and finishes scanning in half a minute. Performance at a million files cannot be measured with it; that needs
+  a corpus generated differently (a streaming generator that writes no files, or a synthetic database as `cafi-claimbench` does).
+- **Pictures.** Distinct pictures are random scenes; among 2,340 of them (medium) the closest unrelated pair is 12 bits apart,
+  against 20 in the small tree. The default grouping threshold is 6 bits, and the tests require 8 for the profiles, so no cluster
+  is built across two pictures at the defaults.
+- **Alternatives rejected.** Making the small tree itself bigger (it would invalidate every test's expectations and slow the short
+  suite); a single `--scale N` multiplier (the shapes would not change with it: a folder of thousands of children does not come out of
+  doubling a tree of dozens); keeping the damaged files out of the generator and breaking files in the demo repository (every
+  deployment that wants to see an error state would repeat it, and the manifest could not label them).

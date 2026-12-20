@@ -75,7 +75,8 @@ checked against its command on every fixture file by `internal/processors/servic
 
 ## Fixtures
 
-See [fixtures.md](fixtures.md).
+See [fixtures.md](fixtures.md). The `medium` profile is generated and checked by the short suite (about 15 s); the `large`
+one (about 50 000 files, 30 s to generate) by the full suite only.
 
 ## Fake OpenAI-compatible server
 

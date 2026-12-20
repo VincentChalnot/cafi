@@ -24,7 +24,7 @@ command.
 | `mise run build` | `bin/cafi-client` (CGO) and `bin/cafi-server`. |
 | `mise run proto` | `buf generate`. Generated code in `internal/proto/` is committed; CI fails if it is stale. |
 | `mise run migrate-up` / `migrate-down` / `migrate-status` / `migrate-create -- <name>` | goose migrations. |
-| `mise run fixtures -- --out /tmp/home --seed 42` | Generate the fixture tree and its manifest (`docs/fixtures.md`). |
+| `mise run fixtures -- --out /tmp/home --seed 42 [--profile medium\|large] [--broken]` | Generate the fixture tree and its manifest, optionally a bigger corpus or with damaged files (`docs/fixtures.md`). |
 | `mise run fakellm -- --listen :8089` | Run the fake OpenAI-compatible server (`docs/testing.md`). |
 | `mise run docker-build` | Build the `cafi-server` and `cafi-client` images (one multi-target `Dockerfile`). |
 | `mise run verify-client-migration` | Real-container check that the client state can move to another machine. |
