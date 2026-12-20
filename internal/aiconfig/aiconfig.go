@@ -6,6 +6,7 @@ package aiconfig
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -536,4 +537,14 @@ func (p *PDFEval) finish() error {
 		}
 	}
 	return nil
+}
+
+// PublicEndpoint is an endpoint without credentials, path or query ("" when it is not a URL with a host): what may be
+// shown to a user.
+func PublicEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }

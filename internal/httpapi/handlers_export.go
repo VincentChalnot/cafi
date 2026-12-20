@@ -192,6 +192,14 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 		}
 		embedding = map[string]any{"enabled": true, "model": m.Code, "vectors": es.Vectors, "queue": es.Queue,
 			"last_progress_at": rfc3339Ptr2(es.Activity.LastProgressAt), "oldest_pending_at": rfc3339Ptr2(es.Activity.OldestPendingAt)}
+		service := map[string]any{"state": "unknown"}
+		if ss, err := s.cfg.DB.GetEmbeddingServiceState(ctx); err != nil {
+			return internalErr(err)
+		} else if ss != nil {
+			service = map[string]any{"state": ss.State, "since": ss.Since.UTC().Format(time.RFC3339), "seen_at": ss.UpdatedAt.UTC().Format(time.RFC3339),
+				"last_ok_at": rfc3339Ptr2(ss.LastOKAt), "last_error": ss.LastError, "endpoint": ss.Endpoint}
+		}
+		embedding["service"] = service
 	}
 	llmState := map[string]any{"configured": s.cfg.LLMConfigured, "state": "unknown"}
 	if ls, err := s.cfg.DB.GetLLMState(ctx, p.UserID); err != nil {

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -190,18 +189,9 @@ func (s *Service) noteLLM(ctx context.Context, ownerID int, up bool, model strin
 	if cause != nil {
 		msg = "LLM endpoint unavailable"
 	}
-	if err := s.DB.SetLLMState(context.WithoutCancel(ctx), ownerID, up, model, publicEndpoint(s.LLMCfg.Endpoint), msg); err != nil {
+	if err := s.DB.SetLLMState(context.WithoutCancel(ctx), ownerID, up, model, aiconfig.PublicEndpoint(s.LLMCfg.Endpoint), msg); err != nil {
 		s.Log.Warn("classification: cannot record the state of the LLM endpoint", "error", err)
 	}
-}
-
-// publicEndpoint is the endpoint without credentials or query.
-func publicEndpoint(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return ""
-	}
-	return u.Scheme + "://" + u.Host
 }
 
 // WaitEndpoint blocks until the endpoint answers, asking every poll interval,

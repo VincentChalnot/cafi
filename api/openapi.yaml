@@ -1705,6 +1705,17 @@ components:
             queue: { type: object, additionalProperties: { type: integer, format: int64 } }
             last_progress_at: { $ref: "#/components/schemas/QueueTime" }
             oldest_pending_at: { $ref: "#/components/schemas/QueueTime" }
+            service:
+              type: object
+              description: "Whether the embedding service answers, as the embedding workers last saw it (the outcome of their own batches: nothing polls it). Same shape as `llm`; present when `enabled`"
+              required: [state]
+              properties:
+                state: { type: string, enum: [up, down, unknown], description: "`unknown` until a worker has reached it since the database was created" }
+                since: { type: string, format: date-time, description: When it last changed state }
+                seen_at: { type: string, format: date-time, description: When a worker last wrote the state (at most a minute stale while it works) }
+                last_ok_at: { type: string, format: date-time, nullable: true }
+                last_error: { type: string, nullable: true, description: A fixed sentence, never the service's own text }
+                endpoint: { type: string, nullable: true, description: "Scheme and host only" }
         classification:
           type: object
           required: [eligible, decided, unclassified, by_kind, by_source, needs_review, candidates, disagreements, file_decisions, prompts, queue, last_progress_at, oldest_pending_at]
