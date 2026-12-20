@@ -329,7 +329,9 @@ func TestPrioritizeQueuesASubtreeAheadOfTheRest(t *testing.T) {
 	e.expect(e.post(fmt.Sprintf("/api/v1/folders/%d/classification/prioritize", id), `{"priority":500}`), 422, "invalid_query")
 }
 
-func TestTaxonomyCuration(t *testing.T) {
+// newCuratedEnv is an environment whose curator has a (fake) embedding service, with the themes of four folders
+// decided: two names for invoices (three folders) and one for trips.
+func newCuratedEnv(t *testing.T) *env {
 	fake := fakellm.New(fakellm.WithEmbeddingDim(32), fakellm.WithEmbeddingConcepts([]string{"factures", "facture", "invoices"}, []string{"voyages", "voyage", "trip"}))
 	fs := httptest.NewServer(fake.Handler())
 	t.Cleanup(fs.Close)
@@ -352,6 +354,11 @@ func TestTaxonomyCuration(t *testing.T) {
 	e.decide("docs/2023", "thematic_block", "Invoices", 0.9, "b")
 	e.decide("docs/Factures EDF", "thematic_block", "Factures", 0.9, "c")
 	e.decide("Photos/2020/Corse", "thematic_block", "Voyages", 0.9, "d")
+	return e
+}
+
+func TestTaxonomyCuration(t *testing.T) {
+	e := newCuratedEnv(t)
 
 	r := e.get("/api/v1/taxonomy")
 	e.expect(r, 200, "")
@@ -393,7 +400,7 @@ func TestTaxonomyCuration(t *testing.T) {
 	e.expect(e.patch(cat(vid), `{"status":"rejected"}`), 204, "")
 
 	// A label can be moved by hand (it is pinned there), or taken out.
-	e.expect(e.post("/api/v1/taxonomy/labels/move", fmt.Sprintf(`{"label":"Voyages","category_id":%d}`, fid)), 204, "")
+	e.expect(e.post("/api/v1/taxonomy/labels/move", fmt.Sprintf(`{"label":"Voyages","category_id":%d}`, fid)), 200, "")
 	var moved map[string]any
 	for _, c := range list(e.get("/api/v1/taxonomy").body["categories"]) {
 		if c.(map[string]any)["id"] == float64(fid) {
@@ -407,13 +414,13 @@ func TestTaxonomyCuration(t *testing.T) {
 	if moved == nil || moved["pinned"] != true {
 		t.Errorf("moved label: %v", moved)
 	}
-	e.expect(e.post("/api/v1/taxonomy/labels/move", `{"label":"Voyages","category_id":null}`), 204, "")
+	e.expect(e.post("/api/v1/taxonomy/labels/move", `{"label":"Voyages","category_id":null}`), 200, "")
 	e.expect(e.post("/api/v1/taxonomy/labels/move", `{"label":"Voyages","category_id":99999}`), 404, "not_found")
 	e.expect(e.post("/api/v1/taxonomy/labels/move", `{"label":" "}`), 422, "invalid_query")
 
 	// Merge.
 	e.expect(e.post(cat(vid)+"/merge", fmt.Sprintf(`{"into":%d}`, vid)), 422, "invalid_query")
-	e.expect(e.post(cat(vid)+"/merge", fmt.Sprintf(`{"into":%d}`, fid)), 204, "")
+	e.expect(e.post(cat(vid)+"/merge", fmt.Sprintf(`{"into":%d}`, fid)), 200, "")
 	if n := len(list(e.get("/api/v1/taxonomy").body["categories"])); n != 1 {
 		t.Errorf("categories after the merge: %d", n)
 	}

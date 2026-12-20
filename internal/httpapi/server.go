@@ -244,6 +244,7 @@ func (s *Server) routes() []route {
 		{pattern: "PATCH /api/v1/taxonomy/categories/{id}", h: s.patchCategory},
 		{pattern: "POST /api/v1/taxonomy/categories/{id}/merge", h: s.mergeCategory},
 		{pattern: "POST /api/v1/taxonomy/labels/move", h: s.moveLabel},
+		{pattern: "POST /api/v1/taxonomy/changes/{id}/undo", h: s.undoTaxonomyChange},
 		{pattern: "GET /api/v1/dashboard", h: s.dashboard},
 		{pattern: "GET /api/v1/index/failures", h: s.indexFailures},
 	}

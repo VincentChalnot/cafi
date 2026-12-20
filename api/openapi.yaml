@@ -553,15 +553,24 @@ paths:
     get:
       tags: [taxonomy]
       summary: The caller's theme categories with their synonyms, the labels in use that belong to none, and the vocabulary offered to the model
+      parameters:
+        - { name: similar, in: query, schema: { type: integer, minimum: 0, maximum: 10, default: 0 }, description: "With N > 0, each category lists the N others whose names are the closest by embedding (`similar_categories`); left out when the embedding service does not answer" }
       responses:
         "200": { description: The taxonomy, content: { application/json: { schema: { $ref: "#/components/schemas/Taxonomy" } } } }
   /api/v1/taxonomy/consolidate:
     post:
       tags: [taxonomy]
       summary: Group the caller's theme labels in use into pending categories by the meaning of their embeddings
-      description: Needs a credential that is not narrowed to part of the archive (403 otherwise).
+      description: |
+        Needs a credential that is not narrowed to part of the archive (403 otherwise).
+        With `dry_run=true` nothing is attached or created: `moves` lists, label by label, what a run would do now
+        (a category with id 0 is one the run would create), with the folders that carry the label. A run lists no
+        `moves`. The vectors of the labels are cached either way.
+      parameters:
+        - { name: dry_run, in: query, schema: { type: string, enum: ["true", "false"], default: "false" } }
       responses:
-        "200": { description: What changed, content: { application/json: { schema: { type: object, required: [labels, attached, new_categories, unchanged], properties: { labels: { type: integer }, attached: { type: integer }, new_categories: { type: integer }, unchanged: { type: integer } } } } } }
+        "200": { description: What changed (or would), content: { application/json: { schema: { $ref: "#/components/schemas/ConsolidateResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "422": { description: "`mode_unavailable`: no embedding service is configured", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { description: "`embedder_unavailable`", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
@@ -585,13 +594,19 @@ paths:
     post:
       tags: [taxonomy]
       summary: Merge a category into another (its labels move there, pinned)
+      description: |
+        Answers what moved, and `undo_id`, which `POST /taxonomy/changes/{id}/undo` puts back. With `dry_run=true`
+        nothing is changed or recorded and `undo_id` is null. Only the labels used under folders the caller can
+        browse are listed, with the folders they cover.
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: dry_run, in: query, schema: { type: string, enum: ["true", "false"], default: "false" } }
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, required: [into], properties: { into: { type: integer, minimum: 1 } } } } }
       responses:
-        "204": { description: Done }
+        "200": { description: What moved (or would), content: { application/json: { schema: { $ref: "#/components/schemas/TaxonomyChange" } } } }
+        "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
@@ -599,14 +614,35 @@ paths:
     post:
       tags: [taxonomy]
       summary: Put a theme label in a category, or in none (the label is pinned there)
+      description: As for a merge, the answer says what moved and carries an `undo_id`; `dry_run=true` changes nothing.
+      parameters:
+        - { name: dry_run, in: query, schema: { type: string, enum: ["true", "false"], default: "false" } }
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, required: [label], properties: { label: { type: string }, category_id: { type: integer, nullable: true } } } } }
       responses:
-        "204": { description: Done }
+        "200": { description: What moved (or would), content: { application/json: { schema: { $ref: "#/components/schemas/TaxonomyChange" } } } }
+        "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+  /api/v1/taxonomy/changes/{id}/undo:
+    post:
+      tags: [taxonomy]
+      summary: Put back a merge or a move of the caller's taxonomy
+      description: |
+        A merge brings the category back (same id, name, status and dates) with the labels it held that are still
+        where the merge put them, as pinned as they were; a move puts the label back where it was. 409 when the change
+        was undone already, or the taxonomy changed in a way that makes it unsafe (the name was taken, the target category
+        is gone, the label moved again).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+      responses:
+        "200": { description: What was put back, content: { application/json: { schema: { $ref: "#/components/schemas/TaxonomyUndo" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/dashboard:
     get:
       tags: [dashboard]
@@ -1497,6 +1533,59 @@ components:
         status: { type: string, enum: [pending, validated, rejected] }
         uses: { type: integer, format: int64 }
         labels: { type: array, items: { $ref: "#/components/schemas/TaxonomyLabel" } }
+        similar_categories:
+          type: array
+          description: "Only with `?similar=N`. The N other categories whose names are the closest, closest first."
+          items:
+            type: object
+            required: [id, canonical, similarity]
+            properties:
+              id: { type: integer }
+              canonical: { type: string }
+              similarity: { type: number, description: Cosine of the embeddings of the two names }
+    TaxonomyCategoryRef:
+      type: object
+      required: [id, canonical]
+      properties:
+        id: { type: integer, description: 0 for a category a preview says would be created }
+        canonical: { type: string }
+    TaxonomyMove:
+      type: object
+      required: [label, display, folders, from, to, similarity]
+      properties:
+        label: { type: string, description: Normalised label }
+        display: { type: string }
+        folders: { type: integer, format: int64, description: Folders the caller can browse that carry the label }
+        from: { type: object, nullable: true, allOf: [{ $ref: "#/components/schemas/TaxonomyCategoryRef" }], description: null for a label in no category }
+        to: { type: object, nullable: true, allOf: [{ $ref: "#/components/schemas/TaxonomyCategoryRef" }], description: null for a label taken out of its category }
+        similarity: { type: number, nullable: true, description: For a consolidation, how close the label is to its category }
+    TaxonomyChange:
+      type: object
+      required: [dry_run, undo_id, moves, folders, removed_category]
+      properties:
+        dry_run: { type: boolean }
+        undo_id: { type: integer, format: int64, nullable: true, description: "The change to give to `POST /taxonomy/changes/{id}/undo`; null for a preview" }
+        moves: { type: array, items: { $ref: "#/components/schemas/TaxonomyMove" } }
+        folders: { type: integer, format: int64, description: Folders the caller can browse that carry a moved label }
+        removed_category: { type: object, nullable: true, allOf: [{ $ref: "#/components/schemas/TaxonomyCategoryRef" }], description: The category a merge removes }
+    ConsolidateResult:
+      type: object
+      required: [labels, attached, new_categories, unchanged, dry_run, moves, folders]
+      properties:
+        labels: { type: integer }
+        attached: { type: integer }
+        new_categories: { type: integer }
+        unchanged: { type: integer }
+        dry_run: { type: boolean }
+        moves: { type: array, items: { $ref: "#/components/schemas/TaxonomyMove" }, description: What a preview would do, label by label; empty for a run }
+        folders: { type: integer, format: int64, description: Folders that carry a label in `moves` }
+    TaxonomyUndo:
+      type: object
+      required: [kind, restored, skipped]
+      properties:
+        kind: { type: string, enum: [merge, move] }
+        restored: { type: integer }
+        skipped: { type: integer, description: Labels of a merge that someone moved elsewhere since; they stay where they are }
     Taxonomy:
       type: object
       required: [categories, unassigned, vocabulary, can_consolidate]
