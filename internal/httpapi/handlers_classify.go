@@ -69,6 +69,9 @@ type classificationDTO struct {
 	Candidate bool `json:"candidate"`
 	// Disagreement: candidate_vs_llm or low_vs_block; null when score and verdict agree.
 	Disagreement *string `json:"disagreement"`
+	// Reasons are the model's reasons for the verdict, or the note of a human decision; only the review list fills
+	// them, and only when there are some.
+	Reasons []string `json:"reasons,omitempty"`
 }
 
 func toClassificationDTO(c *db.FolderClass) *classificationDTO {
@@ -386,9 +389,23 @@ func (s *Server) classificationReview(w http.ResponseWriter, r *http.Request, p 
 	if err != nil {
 		return internalErr(err)
 	}
+	var ids []int64
+	for _, f := range folders {
+		if f.Class != nil {
+			ids = append(ids, f.Class.DecisionID)
+		}
+	}
+	reasons, err := s.cfg.DB.DecisionReasons(ctx, p.Access, ids)
+	if err != nil {
+		return internalErr(err)
+	}
 	out := make([]folderDTO, 0, len(folders))
 	for _, f := range folders {
-		out = append(out, s.toFolderDTO(f))
+		dto := s.toFolderDTO(f)
+		if dto.Classification != nil {
+			dto.Classification.Reasons = reasons[f.Class.DecisionID]
+		}
+		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"total": total, "filter": filter, "max_confidence": maxConf, "counts": counts, "folders": out})
 	return nil
