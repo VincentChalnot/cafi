@@ -286,6 +286,8 @@ func TestNearClustersNeedAnExplicitChoice(t *testing.T) {
 	}
 }
 
+// A decision that contradicts operations a revision already carries is refused whole: before an approval a new
+// decision replaces the old one (TestANewDecisionReplacesTheOldOne), after it the approved operations stand.
 func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
 	w, dups := dupWorld(t)
 	ctx := context.Background()
@@ -293,6 +295,10 @@ func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
 	first, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep})
 	if err != nil {
 		t.Fatal(err)
+	}
+	res, err := w.store.Approve(ctx, w.sc, w.vincent, first.PlanID, ApproveRequest{})
+	if err != nil || len(res.Revision.Ops) != 2 || len(res.Excluded) != 0 {
+		t.Fatalf("%+v %v", res, err)
 	}
 	count := func(q string) int {
 		var n int
@@ -302,7 +308,7 @@ func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
 		return n
 	}
 	ops, reviews, events := count(`SELECT count(*) FROM tidy_ops`), count(`SELECT count(*) FROM dedup_reviews`), count(`SELECT count(*) FROM tidy_op_events`)
-	// Contradicts the first decision: the path it keeps is quarantined by the first, the others by this one.
+	// Contradicts the first decision: the path it keeps is quarantined by the approved revision.
 	_, err = w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep, PlanID: first.PlanID, Keep: []string{"home:Downloads/facture.pdf"}})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("a contradictory decision: %v", err)
@@ -313,11 +319,7 @@ func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
 	if count(`SELECT count(*) FROM dedup_reviews`) != reviews || count(`SELECT count(*) FROM tidy_op_events`) != events {
 		t.Fatal("a refused decision left a review or history behind")
 	}
-	// What the plan holds is still exactly the first decision and still approvable.
-	res, err := w.store.Approve(ctx, w.sc, w.vincent, first.PlanID, ApproveRequest{})
-	if err != nil || len(res.Revision.Ops) != 2 || len(res.Excluded) != 0 {
-		t.Fatalf("%+v %v", res, err)
-	}
+	// What the revision holds is still exactly the first decision.
 	for _, o := range res.Revision.Ops {
 		if o.SrcPath == "Documents/Factures/facture.pdf" {
 			t.Fatalf("the exported revision quarantines the path the first decision kept")
@@ -498,4 +500,138 @@ func asJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func opStates(w *world, planID int64) map[string]string {
+	w.t.Helper()
+	out := map[string]string{}
+	for _, o := range w.ops(planID, OpFilter{}) {
+		out[o.SrcPath] = o.State
+	}
+	return out
+}
+
+// A new decision on a cluster replaces the old one: the operations the old one created and the new one does not
+// repeat are withdrawn (rejected, with a reason in their history), the repeated ones are untouched, and the
+// cluster shows only the new decision.
+func TestANewDecisionReplacesTheOldOne(t *testing.T) {
+	w, dups := dupWorld(t)
+	ctx := context.Background()
+	id := clusterOf(t, w, dups, w.sc)
+	first, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep})
+	if err != nil || first.Created != 2 || first.Withdrawn != 0 {
+		t.Fatalf("%+v %v", first, err)
+	}
+	// Keep another path: the operation on it goes, the one on the path that stays quarantined is kept as it is.
+	second, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep, Keep: []string{"home:Backup/2020/old/facture (1).pdf"}})
+	if err != nil || second.Created != 1 || second.Withdrawn != 1 || second.Skipped["already_planned"] != 1 {
+		t.Fatalf("%+v %v", second, err)
+	}
+	st := opStates(w, first.PlanID)
+	if st["Backup/2020/old/facture (1).pdf"] != StateRejected || st["Downloads/facture.pdf"] != StateAccepted || st["Documents/Factures/facture.pdf"] != StateAccepted || len(st) != 3 {
+		t.Fatalf("operations after the second decision: %v", st)
+	}
+	var reason string
+	if err := w.d.Pool.QueryRow(ctx, `SELECT e.patch->>'reason' FROM tidy_op_events e JOIN tidy_ops o ON o.id = e.op_id WHERE o.src_path = 'Backup/2020/old/facture (1).pdf' AND e.event = 'rejected'`).Scan(&reason); err != nil || reason != "decision_superseded" {
+		t.Fatalf("history of the withdrawn operation: %q %v", reason, err)
+	}
+	// The same decision again changes nothing.
+	again, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep, Keep: []string{"home:Backup/2020/old/facture (1).pdf"}})
+	if err != nil || again.Created != 0 || again.Withdrawn != 0 || again.Skipped["already_planned"] != 2 {
+		t.Fatalf("%+v %v", again, err)
+	}
+	// keep_all withdraws what is left; the cluster's decision is the latest one.
+	all, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeepAll})
+	if err != nil || all.Withdrawn != 2 {
+		t.Fatalf("%+v %v", all, err)
+	}
+	for p, s := range opStates(w, first.PlanID) {
+		if s != StateRejected {
+			t.Errorf("%s is %s after keep_all", p, s)
+		}
+	}
+	d, err := dups.Cluster(ctx, w.sc, id)
+	if err != nil || d.Decision == nil || d.Decision.Action != DedupKeepAll {
+		t.Fatalf("%+v %v", d.Decision, err)
+	}
+}
+
+// Retracting takes the decision back: its operations are withdrawn, the cluster is unresolved again and in no
+// list of decisions, and there is nothing left to retract.
+func TestRetractingADecision(t *testing.T) {
+	w, dups := dupWorld(t)
+	ctx := context.Background()
+	id := clusterOf(t, w, dups, w.sc)
+	if _, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupRetract}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("nothing to retract: %v", err)
+	}
+	if _, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep, Keep: []string{"home:Downloads/facture.pdf"}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupRetract})
+	if err != nil || res.Withdrawn != 2 || res.Created != 0 || res.PlanID != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for p, s := range opStates(w, manualPlanOf(t, w)) {
+		if s != StateRejected {
+			t.Errorf("%s is %s after the retraction", p, s)
+		}
+	}
+	rows, total, err := dups.Clusters(ctx, duplicates.ClusterFilter{Scope: w.sc, State: "unresolved", Limit: 10})
+	if err != nil || total != 1 || len(rows) != 1 || rows[0].Decision != nil {
+		t.Fatalf("unresolved again: %+v %d %v", rows, total, err)
+	}
+	if _, total, _ := dups.Clusters(ctx, duplicates.ClusterFilter{Scope: w.sc, State: "decided", Limit: 10}); total != 0 {
+		t.Errorf("%d decided clusters after a retraction", total)
+	}
+	if revs, err := w.store.Reviews(ctx, w.sc, dups, 0, 10); err != nil || len(revs) != 0 {
+		t.Fatalf("reviews: %+v %v", revs, err)
+	}
+	if _, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupRetract}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("retracting twice: %v", err)
+	}
+	// It can be decided again, and the history keeps every step.
+	if r, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep}); err != nil || r.Created != 2 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	var n int
+	if err := w.d.Pool.QueryRow(ctx, `SELECT count(*) FROM dedup_reviews WHERE action = 'retract'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("retractions on record: %d %v", n, err)
+	}
+}
+
+func manualPlanOf(t *testing.T, w *world) int64 {
+	t.Helper()
+	var id int64
+	if err := w.d.Pool.QueryRow(context.Background(), `SELECT id FROM tidy_plans WHERE name = $1`, ManualPlanName).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// What an approved revision carries stays: it is immutable. A decision that would keep a path that revision
+// quarantines is refused.
+func TestApprovedOperationsSurviveANewDecision(t *testing.T) {
+	w, dups := dupWorld(t)
+	ctx := context.Background()
+	id := clusterOf(t, w, dups, w.sc)
+	first, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.store.Approve(ctx, w.sc, w.vincent, first.PlanID, ApproveRequest{Path: "Downloads"}); err != nil {
+		t.Fatal(err)
+	}
+	// The operation on Downloads is in the revision; the one on Backup is not.
+	if _, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep, Keep: []string{"home:Downloads/facture.pdf"}}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("keeping a path an approved revision quarantines: %v", err)
+	}
+	res, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupRetract})
+	if err != nil || res.Withdrawn != 1 || res.Approved != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	st := opStates(w, first.PlanID)
+	if st["Downloads/facture.pdf"] != StateAccepted || st["Backup/2020/old/facture (1).pdf"] != StateRejected {
+		t.Fatalf("%v", st)
+	}
 }

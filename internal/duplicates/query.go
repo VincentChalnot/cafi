@@ -129,7 +129,7 @@ func decisionJoin(sc authz.Scope, a *args, alias string) string {
                       WHERE km.cluster_id = ` + alias + `.cluster_id AND kb.owner_id = ` + user + ` AND ks.user_id = ` + user + ` AND ks.retired_at IS NULL
                         AND (km.file_path_id IS NULL OR kp.id = km.file_path_id)) h)
            ORDER BY r.id DESC LIMIT 1) x
-   WHERE ` + db.DuplicateLocationsVisible(sc, a.add, "x.locations") + `) dc ON true`
+   WHERE x.action <> 'retract' AND ` + db.DuplicateLocationsVisible(sc, a.add, "x.locations") + `) dc ON true`
 }
 
 // Summary is the overview of the clusters visible to a user.

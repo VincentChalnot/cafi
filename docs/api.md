@@ -200,8 +200,18 @@ Capability `tidy`; the concepts and rules are in [docs/tidy.md](tidy.md). Readin
 | `POST /api/v1/plans/{id}/approve` | `{scope: {path, side}, note}`: a new immutable revision of the accepted, current, unblocked operations; `excluded` counts what was left out and why. `422` when nothing can be approved |
 | `GET /api/v1/plans/{id}/revisions`, `…/revisions/{rev}?format=json\|md`, `…/revisions/{rev}/export` | The revisions; one as JSON or as the Markdown dry-run (byte-identical on every request); the whole revision as a file (unsigned; 409 for a `review_only` revision, approved before revisions carried their basis) |
 | `GET /api/v1/plans/{id}/events` | The audit trail of the plan, newest first |
-| `POST /api/v1/duplicates/clusters/{id}/decision` | `{action: keep\|keep_all\|not_duplicates, keep?: [...], plan_id?}` (capability `duplicates.decide`; needs `decide`, and `plan` for the operations) |
+| `POST /api/v1/duplicates/clusters/{id}/decision` | `{action: keep\|keep_all\|not_duplicates\|retract, keep?: [...], plan_id?}` (capability `duplicates.decide`; needs `decide`, and `plan` for the operations). Answers `{review_id, cluster_key, kind, action, plan_id?, operations_created, operations_withdrawn, operations_approved, skipped, kept}`; see below |
 | `GET /api/v1/duplicates/reviews?cluster_id=&limit=` | The latest decision of each cluster |
+
+A decision on a cluster **replaces** the caller's earlier one: the `delete_copy` operations the earlier decision created and the new
+one does not repeat are withdrawn (state `rejected`; the plan's events say `decision_superseded`), the repeated ones are left as
+they are, so deciding the same thing twice changes nothing. `retract` takes the decision back: its operations are withdrawn and
+the cluster reads as unresolved again (`state=unresolved` lists it, `GET /duplicates/reviews` no longer does); `409` when there
+is nothing to retract. The history keeps every step. An operation that an approved revision carries is never withdrawn (a revision
+is immutable, spec 09 §6.3): it is counted in `operations_approved` and a `keep` that would keep a path it quarantines is `409`.
+`operations_withdrawn` counts what was withdrawn. `skipped` counts, for a `keep`, the paths that got no new operation, by reason:
+`protected` (the location is under a protected path, for example Immich's) and `already_planned` (an active operation already
+exists for the path in the plan). Those are the only two reasons.
 
 ### Triage (V2)
 
