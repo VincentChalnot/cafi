@@ -29,25 +29,34 @@ func (e *RequestError) Error() string {
 	return fmt.Sprintf("embedding service answered HTTP %d: %s", e.Status, e.Body)
 }
 
+// inputStatus reports whether an HTTP status says "this input is wrong": the
+// request is malformed (400), too large (413) or fails the model's validation
+// (422). Any other 4xx (401, 403, 404, a route that is not there, a proxy that
+// does not know the service...) says nothing about the text.
+func inputStatus(status int) bool {
+	return status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity
+}
+
 // Transient reports whether an error says "the service is not there (now)"
-// rather than "this input is wrong": network failures, timeouts, overload and
-// server errors. Such errors never count against a blob; the workers poll.
+// rather than "this input is wrong": network failures, timeouts, overload,
+// server errors, and every 4xx that is not about the input (refused
+// credentials, a missing route: the service is unavailable to this worker).
+// Such errors never count against a blob; the workers poll.
 func Transient(err error) bool {
 	var re *RequestError
 	if errors.As(err, &re) {
-		return re.Status == http.StatusRequestTimeout || re.Status == http.StatusTooManyRequests ||
-			re.Status == http.StatusTooEarly || re.Status >= 500
+		return re.Status >= 500 || (re.Status >= 400 && !inputStatus(re.Status))
 	}
 	var ne net.Error
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.As(err, &ne) ||
 		strings.Contains(err.Error(), "connection")
 }
 
-// Rejected reports whether the service refused the request itself (an input it
-// cannot take): retrying the same text is pointless.
+// Rejected reports whether the service refused the input itself (400, 413,
+// 422): retrying the same text is pointless.
 func Rejected(err error) bool {
 	var re *RequestError
-	return errors.As(err, &re) && re.Status >= 400 && re.Status < 500 && !Transient(err)
+	return errors.As(err, &re) && inputStatus(re.Status)
 }
 
 // Client talks to an embedding service.
