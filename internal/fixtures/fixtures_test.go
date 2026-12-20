@@ -33,7 +33,12 @@ func generate(t *testing.T, seed uint64) (string, *Manifest) {
 // content hash, size, mtime, sniffed MIME type, and every directory labelled.
 func TestManifestMatchesDisk(t *testing.T) {
 	root, m := generate(t, 42)
+	checkMatchesDisk(t, root, m)
+}
 
+// checkMatchesDisk compares a manifest with the tree under root.
+func checkMatchesDisk(t *testing.T, root string, m *Manifest) {
+	t.Helper()
 	onDiskFiles := map[string]bool{}
 	onDiskDirs := map[string]bool{"": true}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
