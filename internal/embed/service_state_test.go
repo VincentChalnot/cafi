@@ -29,6 +29,10 @@ func TestTheEmbeddingServiceStateFollowsTheBatches(t *testing.T) {
 	}
 
 	s.fake.SetAvailable(true)
+	// The released row waits a fraction of the poll interval; it is not what is tested here.
+	if _, err := s.d.Pool.Exec(ctx, `UPDATE embed_queue SET available_after = now() WHERE blob_id = $1`, blob); err != nil {
+		t.Fatal(err)
+	}
 	if s.run() != 1 {
 		t.Fatalf("the blob %d was not embedded once the service answered", blob)
 	}
