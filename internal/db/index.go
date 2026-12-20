@@ -254,28 +254,30 @@ func (d *DB) settleClaim(ctx context.Context, c *Claim, change string, args ...a
 
 // MarkStaged preserves the upload key for the next processing claim.
 func (d *DB) MarkStaged(ctx context.Context, c *Claim) error {
-	return d.settleClaim(ctx, c, `status = 'staged', last_error = NULL`)
+	return d.settleClaim(ctx, c, `status = 'staged', last_error = NULL, error_class = NULL`)
 }
 
 func (d *DB) MarkDone(ctx context.Context, c *Claim) error {
-	return d.settleClaim(ctx, c, `status='done',last_error = NULL,preview_only=false`)
+	return d.settleClaim(ctx, c, `status='done',last_error = NULL,error_class = NULL,preview_only=false`)
 }
 
 func (d *DB) MarkSkipped(ctx context.Context, c *Claim, reason string) error {
 	return d.settleClaim(ctx, c, `status='skipped',reason=$3,preview_only=false`, reason)
 }
 
-func (d *DB) MarkFailed(ctx context.Context, c *Claim, msg string) error {
-	return d.settleClaim(ctx, c, `status='failed',last_error=$3,preview_only=false`, msg)
+// MarkFailed fails the row at once, with the class of the failure (a Class constant). attempts is not charged: the
+// failure is final at the first try (a processor failed on these bytes; a path was refused), not a retry that ran out.
+func (d *DB) MarkFailed(ctx context.Context, c *Claim, class, msg string) error {
+	return d.settleClaim(ctx, c, `status='failed',last_error=$3,error_class=$4,preview_only=false`, msg, class)
 }
 
 // Retry puts a row back to pending after a delay, or fails it once it has used its attempts.
-func (d *DB) Retry(ctx context.Context, c *Claim, delay time.Duration, maxAttempts int, msg string) (bool, error) {
+func (d *DB) Retry(ctx context.Context, c *Claim, delay time.Duration, maxAttempts int, class, msg string) (bool, error) {
 	var status string
-	err := d.Pool.QueryRow(ctx, `UPDATE index_queue SET attempts = attempts + 1, last_error = $3, locked_by = NULL, locked_at = NULL, updated_at = now(),
+	err := d.Pool.QueryRow(ctx, `UPDATE index_queue SET attempts = attempts + 1, last_error = $3, error_class = $6, locked_by = NULL, locked_at = NULL, updated_at = now(),
 		available_after = now() + make_interval(secs => $2),
 		status = CASE WHEN attempts + 1 >= $4 THEN 'failed' ELSE 'pending' END
-		WHERE blob_id = $1 AND claim_id = $5 AND status IN ('processing','staging') RETURNING status`, c.BlobID, delay.Seconds(), msg, maxAttempts, c.ClaimID).Scan(&status)
+		WHERE blob_id = $1 AND claim_id = $5 AND status IN ('processing','staging') RETURNING status`, c.BlobID, delay.Seconds(), msg, maxAttempts, c.ClaimID, class).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrLostClaim
 	}
@@ -316,7 +318,7 @@ func (d *DB) Touch(ctx context.Context, c *Claim) error {
 func (d *DB) ReclaimStale(ctx context.Context, lease time.Duration, maxAttempts int) (int64, error) {
 	tag, err := d.Pool.Exec(ctx, `
 		UPDATE index_queue SET attempts = attempts + 1, locked_by = NULL, locked_at = NULL, updated_at = now(),
-		       last_error = 'lease expired (the worker died or hung)',
+		       last_error = 'lease expired (the worker died or hung)', error_class = 'lease_expired',
 		       status = CASE WHEN attempts + 1 >= $2 THEN 'failed' ELSE 'pending' END
 		 WHERE status IN ('staging', 'processing') AND locked_at < now() - make_interval(secs => $1)`, lease.Seconds(), maxAttempts)
 	return tag.RowsAffected(), err
@@ -331,6 +333,7 @@ func (d *DB) ResetInFlight(ctx context.Context, maxAttempts int) (int64, error) 
 		UPDATE index_queue SET locked_by = NULL, locked_at = NULL, updated_at = now(),
 		       attempts = attempts + (status = 'processing')::int,
 		       last_error = CASE WHEN status = 'processing' THEN 'interrupted by a restart' ELSE last_error END,
+		       error_class = CASE WHEN status = 'processing' THEN 'interrupted' ELSE error_class END,
 		       status = CASE WHEN status = 'processing' AND attempts + 1 >= $1 THEN 'failed' ELSE 'pending' END
 		 WHERE status IN ('staging', 'staged', 'processing')`, maxAttempts)
 	return tag.RowsAffected(), err
@@ -464,7 +467,7 @@ func (d *DB) EnqueuePreview(ctx context.Context, blobID int) error {
 		ON CONFLICT (blob_id) DO UPDATE SET status = 'pending', preview_only = true, priority = least(index_queue.priority, 20),
 		       extraction_attempts = CASE WHEN index_queue.status='failed' THEN index_queue.attempts END,
 		       extraction_error = CASE WHEN index_queue.status='failed' THEN index_queue.last_error END,
-		       attempts = 0, reason = NULL, last_error = NULL, available_after = now(), locked_by = NULL, locked_at = NULL, updated_at = now()
+		       attempts = 0, reason = NULL, last_error = NULL, error_class = NULL, available_after = now(), locked_by = NULL, locked_at = NULL, updated_at = now()
 		 WHERE index_queue.status IN ('done', 'skipped', 'failed')`, blobID)
 	return err
 }
@@ -660,7 +663,7 @@ func (d *DB) storeResult(ctx context.Context, blobID int, claimID string, r Proc
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO embed_queue (blob_id, model_id) SELECT $1, id FROM embedding_models WHERE active
 			ON CONFLICT (blob_id) DO UPDATE SET model_id = EXCLUDED.model_id, status = 'pending', attempts = 0,
-			       available_after = now(), locked_by = NULL, claim_id = NULL, locked_at = NULL, last_error = NULL, updated_at = now()`, blobID); err != nil {
+			       available_after = now(), locked_by = NULL, claim_id = NULL, locked_at = NULL, last_error = NULL, error_class = NULL, updated_at = now()`, blobID); err != nil {
 			return err
 		}
 	}
@@ -757,7 +760,7 @@ func (d *DB) Reindex(ctx context.Context, code, hash string, onlyStale, dryRun b
 		return n, err
 	}
 	tag, err := d.Pool.Exec(ctx, `
-		UPDATE index_queue q SET status = 'pending', attempts = 0, reason = NULL, last_error = NULL,
+		UPDATE index_queue q SET status = 'pending', attempts = 0, reason = NULL, last_error = NULL, error_class = NULL,
 		       available_after = now(), locked_by = NULL, locked_at = NULL, updated_at = now()
 		 WHERE q.status IN ('done', 'failed', 'skipped')
 		   AND q.blob_id IN (SELECT r.blob_id FROM processor_runs r WHERE `+cond+`)`, args...)

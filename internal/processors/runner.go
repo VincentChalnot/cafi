@@ -45,6 +45,7 @@ var (
 	ErrTimeout     = errors.New("timed out")
 	ErrOutputLimit = errors.New("output limit exceeded")
 	ErrToolMissing = errors.New("executable not found")
+	ErrNoOutput    = errors.New("no output")
 )
 
 // Runner runs processors in a sandbox.
@@ -115,7 +116,7 @@ func (r *Runner) RunFile(ctx context.Context, p *Processor, in Input, outFile st
 		b, err := os.ReadFile(filepath.Join(outDir, outFile))
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				return &Result{Stderr: stderr}, fmt.Errorf("%s did not write %s", p.Command[0], outFile)
+				return &Result{Stderr: stderr}, fmt.Errorf("%s did not write %s: %w", p.Command[0], outFile, ErrNoOutput)
 			}
 			return nil, err
 		}
@@ -254,7 +255,7 @@ func (r *Runner) collect(p *Processor, stdout []byte, outDir, stderr string) (*R
 		b, err := os.ReadFile(filepath.Join(outDir, p.TextFile))
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				return &Result{Stderr: stderr}, fmt.Errorf("%s did not write %s", p.Command[0], p.TextFile)
+				return &Result{Stderr: stderr}, fmt.Errorf("%s did not write %s: %w", p.Command[0], p.TextFile, ErrNoOutput)
 			}
 			return nil, err
 		}

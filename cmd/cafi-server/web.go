@@ -43,7 +43,8 @@ func newHTTPServer(cfg *config.Config, database *db.DB, opts ...func(*httpapi.Co
 	logger := newLogger(cfg.LogLevel)
 	hc := httpapi.Config{
 		DB: database, Verifier: verifier, Logger: logger, CORSOrigins: cfg.CORSOrigins,
-		Markers: markerSet(database), Auth: authn.NewService(settings, database, logger), LogSensitive: cfg.LogSensitive,
+		ServerDirs: []string{cfg.StagingDir, cfg.PreviewsDir, os.TempDir()},
+		Markers:    markerSet(database), Auth: authn.NewService(settings, database, logger), LogSensitive: cfg.LogSensitive,
 	}
 	if cfg.LogSensitive {
 		logger.Warn("CAFI_LOG_SENSITIVE is on: internal errors are logged with their full text (queries, paths, file names, tokens); turn it off after debugging")

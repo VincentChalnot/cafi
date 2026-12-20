@@ -19,11 +19,15 @@ type failureDTO struct {
 	MimeType      *string `json:"mime_type"`
 	Attempts      int     `json:"attempts"`
 	Error         *string `json:"error"`
+	ErrorClass    *string `json:"error_class"`
 	LastAttemptAt string  `json:"last_attempt_at"`
 }
 
-func toFailureDTO(f db.IndexFailure) failureDTO {
-	out := failureDTO{Stage: f.Stage, Source: f.Source, Path: f.Path, Attempts: f.Attempts, Error: f.Error, LastAttemptAt: rfc3339(f.LastAttemptAt.Unix())}
+func (s *Server) toFailureDTO(f db.IndexFailure) failureDTO {
+	out := failureDTO{Stage: f.Stage, Source: f.Source, Path: f.Path, Attempts: f.Attempts, ErrorClass: f.ErrorClass, LastAttemptAt: rfc3339(f.LastAttemptAt.Unix())}
+	if f.Error != nil {
+		out.Error = ptr(truncateRunes(s.scrub(*f.Error), db.MaxFailureError))
+	}
 	if f.Blake3 != "" {
 		out.PathCount, out.Blake3, out.Size, out.MimeType = &f.PathCount, &f.Blake3, &f.Size, f.MimeType
 	}
@@ -71,7 +75,7 @@ func (s *Server) indexFailures(w http.ResponseWriter, r *http.Request, p *authn.
 	}
 	out := make([]failureDTO, 0, len(items))
 	for _, it := range items {
-		out = append(out, toFailureDTO(it))
+		out = append(out, s.toFailureDTO(it))
 	}
 	var next *string
 	if more {
