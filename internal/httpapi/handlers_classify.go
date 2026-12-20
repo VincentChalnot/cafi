@@ -410,11 +410,21 @@ type categoryDTO struct {
 	Status    string     `json:"status"`
 	Uses      int64      `json:"uses"`
 	Labels    []labelDTO `json:"labels"`
+	// Similar is set with ?similar=N: the N other categories whose names are the closest, closest first.
+	Similar []similarCategoryDTO `json:"similar_categories,omitempty"`
+}
+
+type similarCategoryDTO struct {
+	ID         int     `json:"id"`
+	Canonical  string  `json:"canonical"`
+	Similarity float64 `json:"similarity"`
 }
 
 // GET /api/v1/taxonomy
 func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
-	if q := newQuery(r); q.err != nil {
+	q := newQuery(r, "similar")
+	similar := q.integer("similar", 0, 0, 10)
+	if q.err != nil {
 		return q.err
 	}
 	cats, loose, err := s.curator.TaxonomyView(r.Context(), p.Access)
@@ -428,9 +438,22 @@ func (s *Server) taxonomy(w http.ResponseWriter, r *http.Request, p *authn.Princ
 			use[classify.Normalize(u.Display)] += u.Uses
 		}
 	}
+	// Names that mean about the same, to suggest merges; left out when the embedding service does not answer.
+	var near map[int][]classify.SimilarCategory
+	if similar > 0 {
+		if near, err = s.curator.SimilarCategories(r.Context(), p.UserID, cats, similar); err != nil {
+			near = nil
+		}
+	}
 	out := make([]categoryDTO, 0, len(cats))
 	for _, c := range cats {
 		dto := categoryDTO{ID: c.ID, Canonical: c.Canonical, Status: c.Status, Uses: c.Uses, Labels: []labelDTO{}}
+		if near != nil {
+			dto.Similar = make([]similarCategoryDTO, 0, len(near[c.ID]))
+			for _, n := range near[c.ID] {
+				dto.Similar = append(dto.Similar, similarCategoryDTO{ID: n.ID, Canonical: n.Canonical, Similarity: n.Similarity})
+			}
+		}
 		for _, l := range c.Labels {
 			dto.Labels = append(dto.Labels, labelDTO{Label: l.Label, Display: l.Display, Uses: use[l.Label], Pinned: l.Pinned, Similarity: l.Similarity})
 		}
@@ -465,14 +488,27 @@ func (s *Server) taxonomyConsolidate(w http.ResponseWriter, r *http.Request, p *
 	if !p.Access.Unrestricted() {
 		return errf(http.StatusForbidden, CodeForbidden, "consolidation covers the whole taxonomy: this credential is restricted to part of the archive")
 	}
+	dry, e := dryRun(r)
+	if e != nil {
+		return e
+	}
 	if s.curator.Embed == nil {
 		return errf(http.StatusUnprocessableEntity, CodeModeUnavailable, "theme consolidation needs the embedding service")
 	}
-	rep, err := s.curator.Consolidate(r.Context(), p.UserID)
+	consolidate := s.curator.Consolidate
+	if dry {
+		consolidate = s.curator.ConsolidatePreview
+	}
+	rep, err := consolidate(r.Context(), p.UserID)
 	if err != nil {
 		return errf(http.StatusServiceUnavailable, CodeEmbedderDown, "the embedding service is not reachable")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"labels": rep.Labels, "attached": rep.Attached, "new_categories": rep.NewCategories, "unchanged": rep.Unchanged})
+	var folders int64
+	for _, m := range rep.Moves {
+		folders += m.Folders
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"labels": rep.Labels, "attached": rep.Attached, "new_categories": rep.NewCategories, "unchanged": rep.Unchanged,
+		"dry_run": dry, "moves": movesDTO(rep.Moves), "folders": folders})
 	return nil
 }
 
@@ -578,6 +614,10 @@ func (s *Server) mergeCategory(w http.ResponseWriter, r *http.Request, p *authn.
 	if e != nil {
 		return e
 	}
+	dry, e := dryRun(r)
+	if e != nil {
+		return e
+	}
 	var body struct {
 		Into int `json:"into"`
 	}
@@ -594,16 +634,29 @@ func (s *Server) mergeCategory(w http.ResponseWriter, r *http.Request, p *authn.
 	if !visible[id] || !visible[body.Into] {
 		return taxonomyError(db.ErrNotFound)
 	}
-	if err := s.cfg.DB.MergeCategories(r.Context(), p.UserID, id, body.Into); err != nil {
+	prev, err := s.curator.PreviewMerge(r.Context(), p.Access, id, body.Into)
+	if err != nil {
 		return taxonomyError(err)
 	}
-	w.WriteHeader(http.StatusNoContent)
+	out := previewDTO(prev, dry)
+	if !dry {
+		change, err := s.cfg.DB.MergeCategoriesRecorded(r.Context(), p.UserID, p.UserID, id, body.Into)
+		if err != nil {
+			return taxonomyError(err)
+		}
+		out.UndoID = &change
+	}
+	writeJSON(w, http.StatusOK, out)
 	return nil
 }
 
 // POST /api/v1/taxonomy/labels/move
 func (s *Server) moveLabel(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
 	if e := requireAdmin(p); e != nil {
+		return e
+	}
+	dry, e := dryRun(r)
+	if e != nil {
 		return e
 	}
 	var body struct {
@@ -627,9 +680,18 @@ func (s *Server) moveLabel(w http.ResponseWriter, r *http.Request, p *authn.Prin
 	if !visibleLabels[classify.Normalize(body.Label)] || (cat > 0 && !visibleCats[cat]) {
 		return taxonomyError(db.ErrNotFound)
 	}
-	if err := s.curator.MoveLabel(r.Context(), p.UserID, body.Label, cat); err != nil {
+	prev, err := s.curator.PreviewMove(r.Context(), p.Access, body.Label, cat)
+	if err != nil {
 		return taxonomyError(err)
 	}
-	w.WriteHeader(http.StatusNoContent)
+	out := previewDTO(prev, dry)
+	if !dry {
+		change, err := s.curator.MoveLabel(r.Context(), p.UserID, body.Label, cat)
+		if err != nil {
+			return taxonomyError(err)
+		}
+		out.UndoID = &change
+	}
+	writeJSON(w, http.StatusOK, out)
 	return nil
 }

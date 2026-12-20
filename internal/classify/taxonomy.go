@@ -22,6 +22,23 @@ type ConsolidateReport struct {
 	Attached      int // labels attached to an existing category
 	NewCategories int
 	Unchanged     int
+	// Moves is what a preview proposes, label by label; an applied consolidation leaves it empty.
+	Moves []TaxMove
+}
+
+// CategoryRef names a category in a preview. ID 0 is a category the operation would create.
+type CategoryRef struct {
+	ID        int
+	Canonical string
+}
+
+// TaxMove is one label going from one category (nil: none) to another (nil: none), with the folders that carry it.
+type TaxMove struct {
+	Label      string
+	Display    string
+	Folders    int64
+	From, To   *CategoryRef
+	Similarity *float64
 }
 
 type taxLabel struct {
@@ -40,6 +57,16 @@ type taxCategory struct {
 // Consolidate groups the themes of the current decisions. It needs the
 // embedder.
 func (s *Curator) Consolidate(ctx context.Context, ownerID int) (*ConsolidateReport, error) {
+	return s.consolidate(ctx, ownerID, false)
+}
+
+// ConsolidatePreview says what Consolidate would do, label by label, and changes nothing but the cache of label
+// vectors (the same one Consolidate fills).
+func (s *Curator) ConsolidatePreview(ctx context.Context, ownerID int) (*ConsolidateReport, error) {
+	return s.consolidate(ctx, ownerID, true)
+}
+
+func (s *Curator) consolidate(ctx context.Context, ownerID int, dry bool) (*ConsolidateReport, error) {
 	if s.Embed == nil || s.Embed.ActiveModel() == nil {
 		return nil, fmt.Errorf("theme consolidation needs the embedder: configure [embedder]")
 	}
@@ -159,20 +186,27 @@ func (s *Curator) Consolidate(ctx context.Context, ownerID int) (*ConsolidateRep
 		}
 		if best != nil && bestSim >= thr {
 			sim := bestSim
-			if err := s.DB.AssignLabel(ctx, ownerID, l.key, l.display, &best.id, &sim, false); err != nil {
+			if dry {
+				rep.Moves = append(rep.Moves, TaxMove{Label: l.key, Display: l.display, Folders: l.uses, To: &CategoryRef{ID: best.id, Canonical: best.canonical}, Similarity: &sim})
+			} else if err := s.DB.AssignLabel(ctx, ownerID, l.key, l.display, &best.id, &sim, false); err != nil {
 				return nil, err
 			}
 			best.vecs = append(best.vecs, l.vec)
 			rep.Attached++
 			continue
 		}
-		id, err := s.DB.CreateCategory(ctx, ownerID, l.display)
-		if err != nil {
-			return nil, err
-		}
+		id := 0
 		one := 1.0
-		if err := s.DB.AssignLabel(ctx, ownerID, l.key, l.display, &id, &one, false); err != nil {
-			return nil, err
+		if dry {
+			rep.Moves = append(rep.Moves, TaxMove{Label: l.key, Display: l.display, Folders: l.uses, To: &CategoryRef{Canonical: l.display}, Similarity: &one})
+		} else {
+			var err error
+			if id, err = s.DB.CreateCategory(ctx, ownerID, l.display); err != nil {
+				return nil, err
+			}
+			if err := s.DB.AssignLabel(ctx, ownerID, l.key, l.display, &id, &one, false); err != nil {
+				return nil, err
+			}
 		}
 		tcs = append(tcs, &taxCategory{id: id, canonical: l.display, status: db.CategoryPending, vecs: [][]float32{l.vec}})
 		rep.NewCategories++

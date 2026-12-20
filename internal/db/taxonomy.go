@@ -123,29 +123,67 @@ func (d *DB) RenameCategory(ctx context.Context, ownerID, id int, canonical stri
 // MergeCategories moves the labels of one category to another and removes it.
 // The moved labels are pinned: a human decided they belong together.
 func (d *DB) MergeCategories(ctx context.Context, ownerID, from, into int) error {
+	_, err := d.mergeCategories(ctx, ownerID, 0, from, into, false)
+	return err
+}
+
+// MergeCategoriesRecorded is MergeCategories that also records what it changed, to put it back with
+// UndoTaxonomyChange; it returns the change's id.
+func (d *DB) MergeCategoriesRecorded(ctx context.Context, ownerID, userID, from, into int) (int64, error) {
+	return d.mergeCategories(ctx, ownerID, userID, from, into, true)
+}
+
+func (d *DB) mergeCategories(ctx context.Context, ownerID, userID, from, into int, record bool) (int64, error) {
 	if from == into {
-		return fmt.Errorf("cannot merge a category into itself")
+		return 0, fmt.Errorf("cannot merge a category into itself")
 	}
 	tx, err := d.Pool.Begin(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	var n int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT id FROM theme_categories WHERE owner_id = $3 AND id IN ($1, $2) ORDER BY id FOR UPDATE) AS locked`, from, into, ownerID).Scan(&n); err != nil {
-		return err
+		return 0, err
 	}
 	if n != 2 {
-		return ErrNotFound
+		return 0, ErrNotFound
+	}
+	var changeID int64
+	if record {
+		p := MergePayload{FromID: from, Into: into, Labels: []LabelState{}}
+		if err := tx.QueryRow(ctx, `SELECT canonical, status, created_at, validated_at FROM theme_categories WHERE id = $1 AND owner_id = $2`, from, ownerID).
+			Scan(&p.FromCanonical, &p.FromStatus, &p.FromCreatedAt, &p.FromValidatedAt); err != nil {
+			return 0, err
+		}
+		rows, err := tx.Query(ctx, `SELECT label, display, pinned, similarity::float8 FROM theme_labels WHERE category_id = $1 AND owner_id = $2 ORDER BY label`, from, ownerID)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var l LabelState
+			if err := rows.Scan(&l.Label, &l.Display, &l.Pinned, &l.Similarity); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			p.Labels = append(p.Labels, l)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, err
+		}
+		if changeID, err = insertChange(ctx, tx, ownerID, userID, ChangeMerge, p); err != nil {
+			return 0, err
+		}
 	}
 	// The canonical name of the merged category stays a synonym of the target.
 	if _, err := tx.Exec(ctx, `UPDATE theme_labels SET category_id = $2, pinned = true WHERE category_id = $1 AND owner_id = $3`, from, into, ownerID); err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM theme_categories WHERE id = $1 AND owner_id = $2`, from, ownerID); err != nil {
-		return err
+		return 0, err
 	}
-	return tx.Commit(ctx)
+	return changeID, tx.Commit(ctx)
 }
 
 // CategoryByName returns the id of a category by canonical name.
