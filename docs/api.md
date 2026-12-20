@@ -136,7 +136,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | `GET /api/v1/sources/{code}/folder?path=` | The folder at `path` (the source root when empty) |
 | `GET /api/v1/folders/{id}` | One folder |
 | `GET /api/v1/folders/{id}/children?order=&limit=&offset=` | Direct sub-folders with their statistics. `order`: `name` (default, byte order), `-size`, `-file_count`, `-mtime`. `limit` ≤ 500 (100) |
-| `GET /api/v1/folders/{id}/files?limit=&offset=` | Files directly inside, ordered by filename (byte order) |
+| `GET /api/v1/folders/{id}/files?order=&mime_prefix=&q=&limit=&offset=` | Files directly inside. `order`: `name` (default, byte order of the filename), `-size`, `-mtime`; ties end by filename. `mime_prefix`: the MIME type starts with it (`image/`); `q`: the name contains it (case-insensitive). `total` counts the files that match. `limit` ≤ 500 (100) |
 | `GET /api/v1/folders?q=&source=&limit=&offset=` | Folders whose name contains `q` (case-insensitive), most files first |
 | `POST /api/v1/search` | Filename search and browse (below) |
 | `GET /api/v1/blobs/{blake3}` | One blob: all paths, metadata, content blocks, availability |
