@@ -4080,6 +4080,30 @@ export interface components {
                 };
                 last_progress_at?: components["schemas"]["QueueTime"];
                 oldest_pending_at?: components["schemas"]["QueueTime"];
+                /** @description Whether the embedding service answers, as the embedding workers last saw it (the outcome of their own batches: nothing polls it). Same shape as `llm`; present when `enabled` */
+                service?: {
+                    /**
+                     * @description `unknown` until a worker has reached it since the database was created
+                     * @enum {string}
+                     */
+                    state: "up" | "down" | "unknown";
+                    /**
+                     * Format: date-time
+                     * @description When it last changed state
+                     */
+                    since?: string;
+                    /**
+                     * Format: date-time
+                     * @description When a worker last wrote the state (at most a minute stale while it works)
+                     */
+                    seen_at?: string;
+                    /** Format: date-time */
+                    last_ok_at?: string | null;
+                    /** @description A fixed sentence */
+                    last_error?: string | null;
+                    /** @description Scheme and host only */
+                    endpoint?: string | null;
+                };
             };
             classification: {
                 /**
