@@ -24,7 +24,10 @@ type Service struct {
 	Client *Client
 	Model  *db.EmbedModel
 	Log    *slog.Logger
-	// Lease is how long a claimed row may go unrenewed (default 15 minutes).
+	// Lease is how long a claimed row may go unrenewed (default 15 minutes). A
+	// Step renews the leases it still holds every Lease/3 while it works, so a
+	// batch that outlasts Lease is not taken from under it; only a worker that
+	// died or hung stops renewing and is reclaimed.
 	Lease time.Duration
 
 	cfg      aiconfig.Embedder
@@ -172,18 +175,27 @@ type item struct {
 // Step claims a batch of blobs, embeds their chunks and stores the vectors.
 // It returns the number of blobs claimed (0: nothing to do). A transient error
 // (the service is down) releases the rows without counting an attempt.
+//
+// A blob is stored, in its own transaction, as soon as all its chunks have
+// their vectors, not when the whole batch is done: a long batch loses at most
+// the blobs it has not finished, and the queue's done counter moves while it
+// works. While Step works, the leases of its claims are renewed (keepLeases).
+// When it stops early, only the blobs not stored yet are given back: the
+// release and the failure are conditional on the claim, which a stored blob no
+// longer has.
 func (s *Service) Step(ctx context.Context) (int, error) {
 	claims, err := s.DB.ClaimEmbedBatch(ctx, s.instance, s.Model.ID, s.cfg.BatchSize)
 	if err != nil || len(claims) == 0 {
 		return 0, err
 	}
 	bg := context.WithoutCancel(ctx)
+	defer s.keepLeases(ctx, claims)()
 	blocks, err := s.DB.BlocksToEmbed(ctx, db.EmbedBlobIDs(claims), s.cfg.Supersede)
 	if err != nil {
 		_ = s.DB.ReleaseEmbed(bg, claims, 0)
 		return 0, err
 	}
-	perBlob := map[int]int{}
+	perBlob := map[int]int{} // chunks to embed, then chunks left to embed
 	var items []item
 	for _, b := range blocks {
 		runes := []rune(b.Text)
@@ -197,51 +209,24 @@ func (s *Service) Step(ctx context.Context) (int, error) {
 		}
 	}
 
-	vectors := make([][]float32, len(items))
-	bad := map[int]string{} // blob -> why it cannot be embedded
-	for from := 0; from < len(items); from += s.cfg.BatchSize {
-		part := items[from:min(from+s.cfg.BatchSize, len(items))]
-		texts := make([]string, len(part))
-		for i, it := range part {
-			texts[i] = it.text
-		}
-		vecs, failed, err := s.embedIsolating(ctx, texts)
-		if err != nil {
-			// Not the blobs' fault: give them back, to be tried later.
-			var dim *DimensionError
-			if errors.As(err, &dim) {
-				for _, c := range claims {
-					_ = s.DB.HardFailEmbed(bg, c, err.Error())
-				}
-			} else {
-				_ = s.DB.ReleaseEmbed(bg, claims, time.Duration(s.cfg.PollInterval)/4)
-			}
-			return 0, err
-		}
-		for i := range part {
-			if failed[i] != "" {
-				bad[part[i].blob] = failed[i]
-			} else {
-				vectors[from+i] = vecs[i]
-			}
-		}
-	}
-
-	byBlob := map[int][]db.ChunkVector{}
-	for i, it := range items {
-		if vectors[i] != nil {
-			byBlob[it.blob] = append(byBlob[it.blob], db.ChunkVector{ContentID: it.contentID, Chunk: it.chunk, Start: it.span.Start, End: it.span.End, Vec: vectors[i]})
-		}
-	}
+	claimOf := make(map[int]db.EmbedClaim, len(claims))
 	for _, c := range claims {
+		claimOf[c.BlobID] = c
+	}
+	bad := map[int]string{}              // blob -> why it cannot be embedded
+	byBlob := map[int][]db.ChunkVector{} // vectors of the blobs not stored yet
+	// settle records the outcome of a blob whose chunks are all embedded.
+	settle := func(c db.EmbedClaim) {
+		chunks := byBlob[c.BlobID]
+		delete(byBlob, c.BlobID)
 		if why, ok := bad[c.BlobID]; ok {
 			s.Log.Warn("a blob cannot be embedded", "blob", c.BlobID, "why", why)
 			if err := s.DB.HardFailEmbed(bg, c, why); err != nil {
 				s.Log.Warn("recording an embedding failure", "blob", c.BlobID, "error", err)
 			}
-			continue
+			return
 		}
-		err := s.DB.StoreEmbeddings(bg, c, s.Model.ID, byBlob[c.BlobID])
+		err := s.DB.StoreEmbeddings(bg, c, s.Model.ID, chunks)
 		switch {
 		case err == nil:
 		case errors.Is(err, db.ErrLostEmbedClaim):
@@ -253,7 +238,76 @@ func (s *Service) Step(ctx context.Context) (int, error) {
 			}
 		}
 	}
+	for _, c := range claims {
+		if perBlob[c.BlobID] == 0 { // no chunk to embed
+			settle(c)
+		}
+	}
+
+	for from := 0; from < len(items); from += s.cfg.BatchSize {
+		part := items[from:min(from+s.cfg.BatchSize, len(items))]
+		texts := make([]string, len(part))
+		for i, it := range part {
+			texts[i] = it.text
+		}
+		vecs, failed, err := s.embedIsolating(ctx, texts)
+		if err != nil {
+			// Not the blobs' fault: give back those not stored yet, to be tried later.
+			var dim *DimensionError
+			if errors.As(err, &dim) {
+				for _, c := range claims {
+					_ = s.DB.HardFailEmbed(bg, c, err.Error())
+				}
+			} else {
+				_ = s.DB.ReleaseEmbed(bg, claims, time.Duration(s.cfg.PollInterval)/4)
+			}
+			return 0, err
+		}
+		for i, it := range part {
+			if failed[i] != "" {
+				bad[it.blob] = failed[i]
+			} else {
+				byBlob[it.blob] = append(byBlob[it.blob], db.ChunkVector{ContentID: it.contentID, Chunk: it.chunk, Start: it.span.Start, End: it.span.End, Vec: vecs[i]})
+			}
+			if perBlob[it.blob]--; perBlob[it.blob] == 0 {
+				settle(claimOf[it.blob])
+			}
+		}
+	}
 	return len(claims), nil
+}
+
+// keepLeases renews the leases of the claims while the caller works, so that a
+// batch that outlasts the lease is not reclaimed by the sweep while its worker
+// is alive. It renews every Lease/3, never right away: a batch that finishes
+// sooner costs no write. The renewal only touches rows that are still
+// processing under the very claim, so a blob already stored, or reclaimed and
+// claimed again, is left alone. A worker that died stops renewing and the
+// sweep reclaims its rows as before. The returned function stops the renewals
+// and waits for them.
+func (s *Service) keepLeases(ctx context.Context, claims []db.EmbedClaim) (stop func()) {
+	lease := s.Lease
+	if lease <= 0 {
+		lease = 15 * time.Minute
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(lease / 3)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if _, err := s.DB.RenewEmbedClaims(ctx, claims); err != nil && ctx.Err() == nil {
+					s.Log.Warn("renewing embedding leases (tried again at the next period)", "error", err, "rows", len(claims))
+				}
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 // embedIsolating embeds a batch; when the service rejects it as a whole (one
