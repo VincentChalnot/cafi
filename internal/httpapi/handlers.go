@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/db"
+	"github.com/VincentChalnot/cafi/internal/download"
 )
 
 // rfc3339 renders a Unix-seconds mtime the way the API does (spec 02 §3).
@@ -111,7 +112,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *authn.Princi
 		out = append(out, sourceDTO{
 			ID: src.ID, Code: src.Code, Strategy: strategyName(src.Strategy), Path: src.Path,
 			FileCount: src.FileCount, TotalSize: src.TotalSize,
-			LastSeenAt: timePtr(src.LastSeenAt), Online: false,
+			LastSeenAt: timePtr(src.LastSeenAt), Online: s.sourceOnline(src.ID),
 			FoldersBuiltAt: timePtr(src.FoldersBuiltAt),
 			FoldersStale:   src.FoldersStale(),
 			Owner:          src.Owner, Roots: src.Roots,
@@ -119,6 +120,14 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *authn.Princi
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
 	return nil
+}
+
+// sourceOnline says whether a client is attached right now for this source
+// (serving downloads or only present). It is about the client only: whether an
+// original can be downloaded is availability, answered per file.
+func (s *Server) sourceOnline(sourceID int) bool {
+	p, ok := s.cfg.Downloads.(download.Presence)
+	return ok && p.Online(sourceID)
 }
 
 // GET /api/v1/stats
