@@ -2,6 +2,7 @@ package tidy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -429,4 +430,72 @@ func clusterOfKind(t *testing.T, dups *duplicates.Store, sc authz.Scope, kind st
 		t.Fatalf("%s clusters: %+v %v", kind, rows, err)
 	}
 	return rows[0].ID
+}
+
+// The list of clusters reads the figures stored with the build while they hold (nothing changed in the sources since),
+// and the live paths otherwise: both give the same list, and a path deleted after the build is never counted.
+func TestClusterListIsTheSameFromStoredFiguresAndLivePaths(t *testing.T) {
+	w, dups := dupWorld(t)
+	ctx := context.Background()
+	w.fileBlob(wfile{"Photos", "a.jpg", 100, 0}, "near-a")
+	w.fileBlob(wfile{"Photos2", "b.jpg", 100, 0}, "near-b")
+	w.fileBlob(wfile{"Other", "twin1.txt", 700, 0}, "twin")
+	w.fileBlob(wfile{"Other", "twin2.txt", 700, 0}, "twin")
+	w.rebuild()
+	buildClusters(t, w)
+	list := func(order string) ([]duplicates.ClusterRow, int) {
+		t.Helper()
+		rows, total, err := dups.Clusters(ctx, duplicates.ClusterFilter{Scope: w.sc, Order: order, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows, total
+	}
+	held, err := dups.StoredFiguresHold(ctx, w.sc, "")
+	if err != nil || !held {
+		t.Fatalf("figures stored right after a build must hold: %v %v", held, err)
+	}
+	for _, order := range []string{"reclaimable", "members"} {
+		stored, totalStored := list(order)
+		// A change of the paths since the build: the live paths are read.
+		w.exec(`UPDATE sources SET index_changed_at = now() + interval '1 minute' WHERE id = $1`, w.home)
+		if held, _ := dups.StoredFiguresHold(ctx, w.sc, ""); held {
+			t.Fatal("stored figures were trusted after the sources changed")
+		}
+		live, totalLive := list(order)
+		if asJSON(t, stored) != asJSON(t, live) || totalStored != totalLive || totalStored != 2 {
+			t.Errorf("order %s: stored %+v (%d), live %+v (%d)", order, stored, totalStored, live, totalLive)
+		}
+		w.exec(`UPDATE sources SET index_changed_at = NULL WHERE id = $1`, w.home)
+	}
+
+	// A copy deleted after the build is not counted once the source says its paths changed.
+	w.exec(`UPDATE file_paths SET deleted_at = now() WHERE filename = 'twin2.txt'`)
+	w.exec(`UPDATE sources SET index_changed_at = now() + interval '1 minute' WHERE id = $1`, w.home)
+	rows, total := list("members")
+	if total != 1 || len(rows) != 1 || rows[0].MemberCount != 3 {
+		t.Errorf("after a deletion: %+v (%d)", rows, total)
+	}
+
+	// A page past the end still says how many there are.
+	_, total, err = dups.Clusters(ctx, duplicates.ClusterFilter{Scope: w.sc, Limit: 10, Offset: 50})
+	if err != nil || total != 1 {
+		t.Errorf("total of a page past the end: %d %v", total, err)
+	}
+	// Without a decision of their own nothing is decided; the state filters still answer.
+	if rows, total, _ := dups.Clusters(ctx, duplicates.ClusterFilter{Scope: w.sc, State: "unresolved", Limit: 10}); len(rows) != 1 || total != 1 {
+		t.Errorf("unresolved with no decision: %+v %d", rows, total)
+	}
+	if rows, total, _ := dups.Clusters(ctx, duplicates.ClusterFilter{Scope: w.sc, State: "decided", Limit: 10}); len(rows) != 0 || total != 0 {
+		t.Errorf("decided with no decision: %+v %d", rows, total)
+	}
+}
+
+func asJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
