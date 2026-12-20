@@ -918,6 +918,15 @@ paths:
         keeps the oldest, shallowest path unless `keep` names paths (`<source>:<folder>/<filename>`); a near cluster
         needs `keep` to name BLAKE3s. Visual clusters belong to Immich. `keep_all` and `not_duplicates` record the
         decision only. The decision survives rebuilds. Needs `decide` and, for the operations, `plan`.
+
+        A decision replaces the caller's earlier one on the cluster: the `delete_copy` operations of the earlier decision
+        that the new one does not repeat are withdrawn (state `rejected`, event reason `decision_superseded`), the
+        repeated ones are untouched (`skipped.already_planned`). `retract` takes the decision back: it withdraws the
+        operations and the cluster is unresolved again (`409` when there is no decision to retract). An operation that
+        an approved revision carries is never withdrawn (the revision is immutable) and is counted in
+        `operations_approved`; a `keep` that would keep a path such an operation quarantines is `409`.
+        `skipped` reasons of a `keep`: `protected` (the location is under a protected path: no operation is made for
+        it) and `already_planned` (an active operation exists for the path in the plan).
       parameters:
         - { $ref: "#/components/parameters/FolderID" }
       requestBody:
@@ -2032,12 +2041,12 @@ components:
       type: object
       required: [action]
       properties:
-        action: { type: string, enum: [keep, keep_all, not_duplicates] }
+        action: { type: string, enum: [keep, keep_all, not_duplicates, retract] }
         keep: { type: array, items: { type: string } }
         plan_id: { type: integer, format: int64 }
     ClusterDecisionResult:
       type: object
-      required: [review_id, cluster_key, kind, action, operations_created, skipped, kept]
+      required: [review_id, cluster_key, kind, action, operations_created, operations_withdrawn, operations_approved, skipped, kept]
       properties:
         review_id: { type: integer, format: int64 }
         cluster_key: { type: string }
@@ -2045,7 +2054,9 @@ components:
         action: { type: string }
         plan_id: { type: integer, format: int64 }
         operations_created: { type: integer }
-        skipped: { type: object, additionalProperties: { type: integer } }
+        operations_withdrawn: { type: integer, description: Operations of the caller's earlier decision on the cluster that this one replaced or took back }
+        operations_approved: { type: integer, description: Operations of the earlier decision that an approved revision carries and that therefore stay }
+        skipped: { type: object, additionalProperties: { type: integer }, description: "Paths of a `keep` left without a new operation, by reason: `protected`, `already_planned`" }
         kept: { type: array, items: { type: string } }
     DedupReview:
       type: object
