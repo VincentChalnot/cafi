@@ -223,6 +223,19 @@ Capability `triage`; [docs/triage.md](triage.md). Reads need `browse`, decisions
 | `GET /api/v1/triage/stats?source=&since=` | Decisions per minute, coverage, correction and undo rates (your own counts) |
 | `POST /api/v1/triage/skips` `{folder_id}`, `DELETE /api/v1/triage/skips/{folder_id}` | Your own skip list |
 
+`GET /api/v1/triage/stats` computes everything from the caller's own records, on what their credential shows (no name, path
+or content is in any figure). `since` (RFC 3339) defaults to 30 days ago; `source` limits it to one source; `by` accepts `user`
+only (the default). The answer has these members:
+
+| Member | Meaning |
+|---|---|
+| `since` | The start of the period, RFC 3339 |
+| `users[]` | The caller's own triage figures over the period: `decisions` (every decision recorded, bulk ones counted per folder), `accepts`, `corrections`, `bulk`, `batches`, `active_minutes` (minutes in which they did something), `decisions_per_minute`, `cards_per_minute` (cards looked at: accepts and corrections), `correction_rate` (corrections ÷ (corrections + accepts)) and `undo_rate` (decisions undone ÷ decisions). Empty when they made no decision in the period; the rates are 0 when their denominator is 0 |
+| `coverage` | `{bytes, decided_bytes, share}`: how much of the bytes the caller can see is settled, **now** (not over the period). `bytes` is the sum of the bytes directly in each folder of the sources shown, leaving out dependency directories, folders under a `skip_paths` entry of the processors configuration (subtrees another tool manages), and folders that an Immich import covers (the folder, what is below it, and its ancestors). `decided_bytes` is the part of those bytes in folders whose effective decision is human, or is a model or marker verdict with a confidence of at least 0.9, no coherence disagreement and no `needs_review`, or that sit at or below a folder a person decided as `thematic_block` or `project`. `share` is `decided_bytes` ÷ `bytes`, rounded to three decimals; 0 when `bytes` is 0 |
+| `dedup` | `clusters_resolved` (distinct duplicate clusters the caller decided in the period) and `planned_bytes` (the bytes their accepted or edited `delete_copy` operations put in quarantine, in the period) |
+| `plan_review` | `operations_decided` (operations they accepted, rejected or edited in the period) and `approvals` |
+| `projects` | The catalogue now: `total` project roots, `settled` (those with a state other than `unsure`) and `archived_bytes` |
+
 ### Folders and their statistics
 
 A **folder** exists for every directory that has at least one non-deleted file

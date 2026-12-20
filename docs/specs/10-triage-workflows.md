@@ -262,7 +262,7 @@ Computed from existing append-only data plus `triage_batches`, `tidy_op_events`,
 | workflow | metric | definition |
 |---|---|---|
 | A triage | **decisions/minute** | human decisions ÷ active minutes (a minute is active if it has an action; idle > 60 s ends a minute), per user and per session; bulk counts each folder and also reports *cards/minute* |
-|  | **coverage** | bytes under a human decision, or a verdict ≥ 0.9 not disputed ÷ total bytes (dependency directories and protected paths excluded) |
+|  | **coverage** | bytes under a human decision, or a verdict ≥ 0.9 not disputed ÷ total bytes (dependency directories, subtrees the processors skip and folders an Immich import covers excluded; the exact definition is in `docs/api.md`) |
 |  | **correction rate** | corrections ÷ (corrections + accepts): how good the model is on the part people look at |
 |  | **undo rate** | undone ÷ decisions |
 | B dedup | **volume freed** | `reclaimable_bytes` of resolved clusters: *planned* (operations accepted), *approved*, *applied* (v2) |
