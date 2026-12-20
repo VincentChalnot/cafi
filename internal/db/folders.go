@@ -722,16 +722,49 @@ type FolderFile struct {
 	Mtime    int64
 }
 
-// ListFolderFiles returns the files directly inside a folder, ordered by
-// filename (byte order).
-func (d *DB) ListFolderFiles(ctx context.Context, sc authz.Scope, f *Folder, limit, offset int) ([]FolderFile, error) {
+// FolderFileOrders maps the documented file orders to SQL; every one ends by
+// the filename and the row id so that paging is stable.
+var FolderFileOrders = map[string]string{
+	"name":   `fp.filename COLLATE "C", fp.id`,
+	"-size":  `b.size DESC, fp.filename COLLATE "C", fp.id`,
+	"-mtime": `fp.mtime DESC, fp.filename COLLATE "C", fp.id`,
+}
+
+// FolderFileFilter narrows the files of a folder. The zero value keeps all of them.
+type FolderFileFilter struct {
+	MimePrefix string // the MIME type starts with it
+	Name       string // the filename contains it, case-insensitive
+}
+
+// Any reports whether the filter drops anything.
+func (f FolderFileFilter) Any() bool { return f.MimePrefix != "" || f.Name != "" }
+
+// folderFilesFrom is the FROM and WHERE of the files directly inside a folder the
+// scope shows.
+func folderFilesFrom(a *sqlArgs, sc authz.Scope, f *Folder, flt FolderFileFilter) string {
+	q := ` FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
+		  WHERE fp.source_id = ` + a.add(f.SourceID) + ` AND fp.folder = ` + a.add(f.Path) + ` AND fp.deleted_at IS NULL
+		    AND ` + sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder")
+	if flt.MimePrefix != "" {
+		q += ` AND b.mime_type LIKE ` + a.add(likeEscape(flt.MimePrefix)+"%")
+	}
+	if flt.Name != "" {
+		q += ` AND strpos(lower(fp.filename), lower(` + a.add(flt.Name) + `)) > 0`
+	}
+	return q
+}
+
+// ListFolderFiles returns the files directly inside a folder, in the given
+// order (a key of FolderFileOrders), narrowed by the filter.
+func (d *DB) ListFolderFiles(ctx context.Context, sc authz.Scope, f *Folder, flt FolderFileFilter, order string, limit, offset int) ([]FolderFile, error) {
+	orderSQL, ok := FolderFileOrders[order]
+	if !ok {
+		return nil, fmt.Errorf("unknown file order %q", order)
+	}
 	var a sqlArgs
 	rows, err := d.Pool.Query(ctx,
-		`SELECT fp.version_id::text,fp.filename, b.blake3, b.size, b.mime_type, fp.mtime
-		   FROM file_paths fp JOIN blobs b ON b.id = fp.blob_id
-		  WHERE fp.source_id = `+a.add(f.SourceID)+` AND fp.folder = `+a.add(f.Path)+` AND fp.deleted_at IS NULL
-		    AND `+sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder")+`
-		  ORDER BY fp.filename COLLATE "C", fp.id LIMIT `+a.add(limit)+` OFFSET `+a.add(offset), a.vals...)
+		`SELECT fp.version_id::text,fp.filename, b.blake3, b.size, b.mime_type, fp.mtime`+folderFilesFrom(&a, sc, f, flt)+`
+		  ORDER BY `+orderSQL+` LIMIT `+a.add(limit)+` OFFSET `+a.add(offset), a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -745,4 +778,12 @@ func (d *DB) ListFolderFiles(ctx context.Context, sc authz.Scope, f *Folder, lim
 		out = append(out, ff)
 	}
 	return out, rows.Err()
+}
+
+// CountFolderFiles counts the files ListFolderFiles would return without paging.
+func (d *DB) CountFolderFiles(ctx context.Context, sc authz.Scope, f *Folder, flt FolderFileFilter) (int64, error) {
+	var a sqlArgs
+	var n int64
+	err := d.Pool.QueryRow(ctx, `SELECT count(*)`+folderFilesFrom(&a, sc, f, flt), a.vals...).Scan(&n)
+	return n, err
 }

@@ -90,7 +90,7 @@ func TestFolderTree(t *testing.T) {
 	e.expect(files, 200, "")
 	f0 := list(files.body["files"])[0].(map[string]any)
 	if files.body["total"] != float64(1) || f0["filename"] != "README.md" || f0["blake3"] != "blobE" || f0["size"] != float64(500) ||
-		f0["mtime"] != "2022-06-01T10:00:00Z" || files.body["order"] != "filename" {
+		f0["mtime"] != "2022-06-01T10:00:00Z" || files.body["order"] != "name" {
 		t.Errorf("files: %s", files.raw)
 	}
 	rootFiles := e.get("/api/v1/folders/" + itoa(int(rootID)) + "/files")
@@ -101,6 +101,54 @@ func TestFolderTree(t *testing.T) {
 	dl := e.folder("home", "Downloads")
 	if dl["file_count"] != float64(1) || list(dl["mime_types"])[0].(map[string]any)["value"] != "image/jpeg" {
 		t.Errorf("Downloads: %v", dl)
+	}
+}
+
+// The files of a folder can be ordered, narrowed to a MIME type and to a name, and total counts what matches.
+func TestFolderFilesOrderAndFilters(t *testing.T) {
+	e := newEnv(t, nil)
+	addFiles(t, e.d, e.home, []file{
+		{"mix", "b.pdf", "x1", "application/pdf", 300, ts("2021-01-01T00:00:00Z")},
+		{"mix", "a.pdf", "x2", "application/pdf", 100, ts("2023-01-01T00:00:00Z")},
+		{"mix", "C.jpg", "x3", "image/jpeg", 200, ts("2022-01-01T00:00:00Z")},
+		{"mix", "c.png", "x4", "image/png", 200, ts("2020-01-01T00:00:00Z")},
+		{"mix", "100%_sure.txt", "x5", "text/plain", 50, ts("2024-01-01T00:00:00Z")},
+		{"mix", "unknown.bin", "x6", "", 400, ts("2019-01-01T00:00:00Z")},
+		{"mix/sub", "deeper.pdf", "x7", "application/pdf", 1, ts("2019-01-01T00:00:00Z")},
+	})
+	if _, err := e.d.RebuildFolders(context.Background(), e.home); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/folders/" + itoa(int(e.folder("home", "mix")["id"].(float64))) + "/files"
+	files := func(qs string) (string, float64, string) {
+		t.Helper()
+		r := e.get(base + qs)
+		e.expect(r, 200, "")
+		return names(r.body["files"], "filename"), r.body["total"].(float64), r.body["order"].(string)
+	}
+	for _, c := range []struct {
+		qs    string
+		files string
+		total float64
+		order string
+	}{
+		{"", "100%_sure.txt|C.jpg|a.pdf|b.pdf|c.png|unknown.bin", 6, "name"},
+		{"?order=-size", "unknown.bin|b.pdf|C.jpg|c.png|a.pdf|100%_sure.txt", 6, "-size"},
+		{"?order=-mtime", "100%_sure.txt|a.pdf|C.jpg|b.pdf|c.png|unknown.bin", 6, "-mtime"},
+		{"?mime_prefix=application/", "a.pdf|b.pdf", 2, "name"},
+		{"?mime_prefix=image/&order=-mtime", "C.jpg|c.png", 2, "-mtime"},
+		{"?mime_prefix=application/pdf", "a.pdf|b.pdf", 2, "name"},
+		{"?mime_prefix=%25", "", 0, "name"},
+		{"?q=C", "C.jpg|c.png", 2, "name"},
+		{"?q=PDF", "a.pdf|b.pdf", 2, "name"},
+		{"?q=%25_", "100%_sure.txt", 1, "name"},
+		{"?q=c&mime_prefix=image/&order=-size&limit=1", "C.jpg", 2, "-size"},
+		{"?q=c&mime_prefix=image/&order=-size&limit=1&offset=1", "c.png", 2, "-size"},
+		{"?q=nothing", "", 0, "name"},
+	} {
+		if got, total, order := files(c.qs); got != c.files || total != c.total || order != c.order {
+			t.Errorf("%q: %s (total %v, order %s), want %s (total %v, order %s)", c.qs, got, total, order, c.files, c.total, c.order)
+		}
 	}
 }
 
@@ -157,6 +205,8 @@ func TestFolderErrors(t *testing.T) {
 	e.expect(e.get("/api/v1/folders/"+id+"/children?limit=501"), 422, CodeInvalidQuery)
 	e.expect(e.get("/api/v1/folders/"+id+"/children?limit=x"), 400, CodeBadRequest)
 	e.expect(e.get("/api/v1/folders/"+id+"/files?nope=1"), 400, CodeBadRequest)
+	e.expect(e.get("/api/v1/folders/"+id+"/files?order=filename"), 422, CodeInvalidQuery)
+	e.expect(e.get("/api/v1/folders/"+id+"/files?order=-file_count"), 422, CodeInvalidQuery)
 
 	// A source whose folders were never computed (a database populated before
 	// folders existed) says so instead of pretending it is empty.

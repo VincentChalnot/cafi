@@ -238,6 +238,9 @@ func probes() []probe {
 			get("children of "+p+" by "+order, folderPath("/children?order="+order, "home", p))
 		}
 		get("files of "+p, folderPath("/files", "home", p))
+		for _, qs := range []string{"?order=-size", "?order=-mtime", "?mime_prefix=application/", "?q=2", "?q=a&mime_prefix=image/&order=-size&limit=1&offset=0"} {
+			get("files of "+p+qs, folderPath("/files"+qs, "home", p))
+		}
 		get("export of "+p, folderPath("/export?depth=6", "home", p))
 		get("export with reasons of "+p, folderPath("/export?depth=6&reasons=true", "home", p))
 	}
@@ -368,7 +371,7 @@ func TestAnotherOwnersFoldersAreNotFound(t *testing.T) {
 	for _, path := range []string{"", "docs", "Perso", "Perso/Avocat", "docs/Confidentiel"} {
 		id := w.folderID("home", path)
 		for _, c := range []struct{ method, suffix, body string }{
-			{"GET", "", ""}, {"GET", "/children", ""}, {"GET", "/files", ""}, {"GET", "/classification", ""}, {"GET", "/export", ""},
+			{"GET", "", ""}, {"GET", "/children", ""}, {"GET", "/files", ""}, {"GET", "/files?order=-size&mime_prefix=application/&q=a", ""}, {"GET", "/classification", ""}, {"GET", "/export", ""},
 			{"POST", "/classification", `{"kind":"project","theme":"x"}`}, {"POST", "/classification/validate", ``}, {"POST", "/classification/prioritize", `{}`},
 		} {
 			r := w.do(c.method, fmt.Sprintf("/api/v1/folders/%d%s", id, c.suffix), c.body, w.partner)

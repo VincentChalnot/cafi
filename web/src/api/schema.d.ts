@@ -1165,10 +1165,20 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The files directly inside a folder, ordered by filename (byte order) */
+        /**
+         * The files directly inside a folder, by filename (byte order) unless ordered otherwise, optionally narrowed by MIME type and name
+         * @description `total` counts the files that match `mime_prefix` and `q`, not the whole folder, so a client can page a filtered list.
+         *     Every order ends by the filename (byte order) and the file's row, so paging is stable.
+         */
         get: {
             parameters: {
                 query?: {
+                    /** @description `name` is the byte order of the filename; `-size` the biggest first; `-mtime` the most recently modified first */
+                    order?: "name" | "-size" | "-mtime";
+                    /** @description Only files whose MIME type starts with this, e.g. `image/` or `application/pdf`. Files without a MIME type never match */
+                    mime_prefix?: string;
+                    /** @description Only files whose name contains this (case-insensitive) */
+                    q?: string;
                     limit?: number;
                     offset?: number;
                 };
