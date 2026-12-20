@@ -2613,3 +2613,9 @@ record the design of the three specs; nothing is implemented by them.
   (the theme labels the model writes must differ for consolidation to have anything to do).
 - **Not done.** The classify test helper `oracle()` is left as it is (constant confidence 0.9, files all "Divers"): several
   tests depend on those values.
+
+### D297. The fake embeddings give the labels of the manifest themes structured closeness
+
+- **Context.** `Oracle.Concepts` (D277) mapped single-word aliases to the first word of a theme: a multi-word wording ("Voyage au Japon", "Impôts locaux") only shared words by accident, and two related themes had a cosine of about 0, so the taxonomy and the "similar categories" list had nothing to show in a demo.
+- **Decision.** `Oracle.ConceptMap` maps every label of the manifest (theme name or alias, as a normalized phrase) to two tokens, its theme and its family, and `EmbedWith` replaces a text that is exactly a known label, or a known word of a longer text, by the tokens it stands for. Themes that share a label form a family; a label that several themes claim as an alias means the family's head (the theme most others use as a label). Results (tested): labels of one theme cosine 1; two themes of a family 0.5; different families 0. 0.5 is deliberate: with the default taxonomy `similarity` it proposes, never merges.
+- **Alternatives rejected.** Word-level groups only (cannot make "Voyage au Japon" equal "Japon"); one shared token for a whole family (the cosine of two trips would be 1 and the taxonomy would merge Japon and Corse).

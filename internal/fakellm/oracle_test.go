@@ -295,3 +295,61 @@ func TestOracleThemesAndSynonymsAreCloseForTheEmbeddings(t *testing.T) {
 		t.Errorf("scripted concepts: %v", scripted.concepts)
 	}
 }
+
+// The embeddings of a server that uses the Oracle know the labels of the manifest: the labels of one theme are one
+// vector, the themes of a family (they share a label) are half alike, other themes are unrelated, and none of it
+// depends on the order of anything.
+func TestTheOracleGivesRelatedLabelsCloseVectors(t *testing.T) {
+	m := &fixtures.Manifest{Version: 1}
+	add := func(theme string, aliases ...string) {
+		m.Dirs = append(m.Dirs, &fixtures.DirLabel{Path: "d/" + theme, Kind: fixtures.KindThematicBlock, Theme: theme, ThemeAliases: aliases})
+	}
+	add("Voyages", "Séjours", "Voyages et vacances")
+	add("Voyage au Japon", "Voyages", "Japon", "Vacances", "Séjour au Japon")
+	add("Voyage en Corse", "Voyages", "Corse", "Vacances")
+	add("Week-end à Rome", "Voyages", "Week-ends", "Vacances")
+	add("Impôts", "Fiscalité", "Impôts sur le revenu")
+	add("Impôts locaux", "Impôts", "Taxes", "Fiscalité")
+	add("Cuisine", "Recettes", "Cuisine et recettes")
+	cm := NewOracle(m, OracleOptions{}).ConceptMap()
+	vec := func(s string) []float64 { return EmbedWith(s, 64, cm) }
+	cos := func(a, b string) float64 {
+		var d float64
+		for i, x := range vec(a) {
+			d += x * vec(b)[i]
+		}
+		return d
+	}
+	for _, c := range []struct {
+		a, b string
+		want float64
+	}{
+		{"Voyage au Japon", "Japon", 1}, // labels that only one theme carries
+		{"Voyage au Japon", "Séjour au Japon", 1},
+		{"Voyages", "Vacances", 1}, // a label shared by the trips means the family's head
+		{"Voyages", "Voyages et vacances", 1},
+		{"Impôts", "Fiscalité", 1},
+		{"Impôts sur le revenu", "Impôts", 1},
+		{"Taxes", "Impôts locaux", 1},
+		{"Voyage au Japon", "Voyage en Corse", 0.5}, // two themes of a family
+		{"Week-end à Rome", "Voyages", 0.5},
+		{"Impôts", "Impôts locaux", 0.5},
+		{"Cuisine", "Recettes", 1},
+		{"Cuisine", "Voyages", 0}, // other families
+		{"Impôts locaux", "Voyage au Japon", 0},
+	} {
+		if got := cos(c.a, c.b); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("cosine(%q, %q) = %.4f, want %v", c.a, c.b, got, c.want)
+		}
+	}
+	// Words of a longer text that are labels still count; words that are not hash as before.
+	if got := cos("Voyages 2019", "Vacances 2019"); math.Abs(got-1) > 1e-9 {
+		t.Errorf("a label inside a text: %v", got)
+	}
+	again := NewOracle(m, OracleOptions{}).ConceptMap()
+	for k, v := range cm {
+		if again[k] != v {
+			t.Fatalf("the concepts changed between two builds: %q -> %q then %q", k, v, again[k])
+		}
+	}
+}
