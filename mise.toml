@@ -87,11 +87,6 @@ run = "scripts/verify-client-migration.sh"
 description = "Check the HTTP API with real images and curl (add --skip-revocation to save 65 s)"
 run = "scripts/smoke-api.sh"
 
-[tasks.web-build]
-description = "Install, check, test and build the web UI into web/dist (needs Node 24+)"
-dir = "web"
-run = "npm ci && npm run generate && npm run check && npm test && npm run build"
-
 [tasks.test-toolchain]
 description = "Run the content extraction acceptance tests against the real tools (OCR, poppler, ...) in a throwaway container"
 run = "scripts/test-toolchain.sh"
