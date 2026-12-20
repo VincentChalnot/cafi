@@ -16,7 +16,7 @@ In Go tests: `m, err := fixtures.Generate(dir, 42)` returns the manifest.
 Bigger corpora and damaged files are options of the same generator:
 
 ```bash
-mise run fixtures -- --out /tmp/home --seed 42 --profile medium   # small (default), medium, large
+mise run fixtures -- --out /tmp/home --seed 42 --profile medium   # small (default), medium, large, huge
 mise run fixtures -- --out /tmp/home --seed 42 --broken           # the small tree plus the damaged files
 ```
 
@@ -88,6 +88,28 @@ exercising an interface, not for benchmarking an index at a million files.
 Distinct pictures are random scenes, and among thousands of them a few unrelated pairs come closer than the 20 bits of
 the small tree (12 bits at the closest in `medium`): never within the default grouping threshold of 6 bits, which the tests
 check with a margin (8 bits).
+
+## The huge profile
+
+`--profile huge` writes about a million **tiny** files (`internal/fixtures/huge.go`), to see what the browser, the search, the
+duplicate and triage screens do at the size of a real archive (the brief's instance has about 1.2 M files, 735 k unique contents and
+142 k folders: figures from the brief, not measurements of this tool). It is not a labelled corpus: a manifest entry per file does
+not fit in memory at this size, and real pictures or PDFs would cost days and tens of GB. Instead:
+
+- **Shape** (design parameters, not a model of any real tree): photo events by year (copied whole to `Sauvegardes/` one time in
+  twelve); 44,000 customer folders (one per directory, one flat folder); flat dumps of 15,000 to 80,000 direct children (mail export,
+  phone camera, scans, downloads, logs); suppliers by year and month; 1,500 code projects sharing one `LICENSE` and one `.gitignore`;
+  1,500 chains of generic folders from 6 to 32 levels deep. About 3% of the file names are in other scripts (Japanese, Cyrillic, Greek,
+  Arabic, Hebrew, Chinese, Korean, Thai, Turkish, Polish), about 0.2% are longer than 200 bytes, and about 1% of the files are empty (one
+  content: one large cluster). Many contents are exact copies (backups, copies of downloads, templates).
+- **Content**: every file is a few dozen bytes to a few KiB of text derived from its content number; no picture, no PDF. Metadata
+  only: run the server **without `CAFI_PROCESSORS_FILE`** (content indexation off), so nothing waits for an extraction, embedding or
+  classification queue; duplicates are built from the hashes (`cafi-server duplicates build`), with no perceptual hashing.
+- **Determinism**: a pure function of `(--seed, --scale)`; the planner is single-threaded and the writers only differ in the order they
+  finish. `--scale 0.01` is about 10,000 files (tests, a quick look); `--dry-run` plans and counts without writing.
+- **Output**: no `*.manifest.json` of labels but a summary (`<out>.manifest.json`, see `HugeSummary`): files, empty files, directories,
+  bytes, distinct contents, duplicate clusters and the files in them, the largest directories, the depth, the names in other
+  scripts. The measured sizes, times and the scan are in D288.
 
 ## Broken files
 
