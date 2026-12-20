@@ -20,6 +20,16 @@ import (
 // of the Go toolchain's image/compress encoders, which only affects file
 // hashes and sizes, never labels).
 func Generate(root string, seed uint64) (*Manifest, error) {
+	return GenerateWith(root, Options{Seed: seed})
+}
+
+// GenerateWith is Generate with a corpus profile and the optional broken
+// files: see Options. The zero Options give exactly what Generate gives.
+func GenerateWith(root string, opts Options) (*Manifest, error) {
+	sc, err := opts.Profile.scale()
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
@@ -32,15 +42,26 @@ func Generate(root string, seed uint64) (*Manifest, error) {
 	}
 	b := &builder{
 		root:     root,
-		seed:     seed,
+		seed:     opts.Seed,
+		keep:     true,
 		files:    map[string]*FileLabel{},
 		dirs:     map[string]*DirLabel{},
 		projects: map[string]*ProjectLabel{}, depDirs: map[string]string{},
 		sources: map[string][]byte{},
 	}
+	if sc != nil {
+		b.profile = string(opts.Profile)
+	}
 	b.windows = append(b.windows, window{prefix: "", start: day(2018, 1, 1), span: 7 * 365 * 24 * time.Hour})
 	b.dir("", DirLabel{Kind: KindMixed})
 	b.buildAll()
+	if sc != nil {
+		b.keep = false // the bulk areas hold what they need to copy themselves
+		b.buildBulk(*sc)
+	}
+	if opts.Broken || sc != nil {
+		b.buildBroken()
+	}
 	if b.err != nil {
 		return nil, b.err
 	}
@@ -62,9 +83,13 @@ type builder struct {
 	// depDirs are the dependency directories (path -> name): see dependencyDir.
 	depDirs map[string]string
 	windows []window
-	// sources caches the bytes of files that are later copied.
+	// sources caches the bytes of files that are later copied (copyFile). It is
+	// switched off for the bulk areas, which would otherwise hold the whole corpus.
 	sources map[string][]byte
+	keep    bool
 	err     error
+	// profile is the name of the corpus profile, "" for the historical tree.
+	profile string
 	// corsePhoto is shared between the photo library and the downloads.
 	corsePhoto *photo
 }
@@ -133,9 +158,11 @@ func (b *builder) put(rel string, data []byte, at ...time.Time) *FileLabel {
 	if err := os.WriteFile(abs, data, 0o644); err != nil {
 		b.fail(err)
 	}
-	mt := b.mtimeFor(rel)
+	var mt time.Time
 	if len(at) > 0 {
 		mt = at[0]
+	} else {
+		mt = b.mtimeFor(rel)
 	}
 	if err := os.Chtimes(abs, mt, mt); err != nil {
 		b.fail(err)
@@ -156,7 +183,9 @@ func (b *builder) put(rel string, data []byte, at ...time.Time) *FileLabel {
 		b.fail(fmt.Errorf("fixtures: duplicate path %s", rel))
 	}
 	b.files[rel] = l
-	b.sources[rel] = data
+	if b.keep {
+		b.sources[rel] = data
+	}
 	return l
 }
 
@@ -319,7 +348,7 @@ func (b *builder) finalize() (*Manifest, error) {
 		}
 	}
 
-	m := &Manifest{Version: ManifestVersion, Seed: b.seed}
+	m := &Manifest{Version: ManifestVersion, Seed: b.seed, Profile: b.profile}
 	for _, d := range b.dirs {
 		m.Dirs = append(m.Dirs, d)
 	}

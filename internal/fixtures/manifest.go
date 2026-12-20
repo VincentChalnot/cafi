@@ -53,6 +53,9 @@ const (
 type Manifest struct {
 	Version int    `json:"version"`
 	Seed    uint64 `json:"seed"`
+	// Profile names the corpus profile (medium, large); absent for the
+	// historical tree, which is the small profile.
+	Profile string `json:"profile,omitempty"`
 	// Dirs lists every directory of the tree (the root is the empty path),
 	// sorted by path.
 	Dirs []*DirLabel `json:"dirs"`
@@ -156,6 +159,10 @@ type FileLabel struct {
 	NearGroup  string `json:"near_group,omitempty"`
 	// PDF is set on real PDF documents.
 	PDF *PDFLabel `json:"pdf,omitempty"`
+	// Broken names how a deliberately damaged file is broken (see the Broken*
+	// constants). Extraction, previews and decoders are expected to fail on it
+	// or to yield nothing; it must never take the pipeline down.
+	Broken string `json:"broken,omitempty"`
 }
 
 // PDFLabel describes a PDF document.
