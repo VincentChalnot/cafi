@@ -72,7 +72,7 @@ description = "Run cafi-server (gRPC on :50051, HTTP API on :8080)"
 run = "go run ./cmd/cafi-server serve"
 
 [tasks.fixtures]
-description = "Generate the fixture tree and its manifest (usage: mise run fixtures -- --out /tmp/home --seed 42)"
+description = "Generate the fixture tree and its manifest (usage: mise run fixtures -- --out /tmp/home --seed 42 [--profile medium|large] [--broken])"
 run = "go run ./cmd/cafi-fixtures"
 
 [tasks.fakellm]

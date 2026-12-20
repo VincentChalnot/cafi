@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"math"
 	"math/rand/v2"
+	"time"
 )
 
 // Picture variants used to build near-duplicates of one underlying image.
@@ -140,8 +141,12 @@ type photo struct {
 	orig []byte
 }
 
-func (b *builder) newPhoto(id string) *photo {
-	orig := encodeJPEG(b.renderScene(id, 640, 480), 90)
+func (b *builder) newPhoto(id string) *photo { return b.newPhotoSized(id, 640, 480) }
+
+// newPhotoSized is newPhoto for a picture of w x h pixels; its variants scale
+// with it (half for "resized", three quarters for the messaging app).
+func (b *builder) newPhotoSized(id string, w, h int) *photo {
+	orig := encodeJPEG(b.renderScene(id, w, h), 90)
 	img, err := jpeg.Decode(bytes.NewReader(orig))
 	if err != nil {
 		panic(err)
@@ -160,23 +165,27 @@ func (p *photo) original(rel string) *FileLabel {
 }
 
 // variant writes a derived copy: the extension of rel must match the format.
-func (p *photo) variant(rel, variant string) *FileLabel {
-	var data []byte
+// at overrides the derived modification time.
+func (p *photo) variant(rel, variant string, at ...time.Time) *FileLabel {
+	return p.label(p.b.put(rel, p.variantData(variant), at...), variant)
+}
+
+// variantData is the content of a derived copy.
+func (p *photo) variantData(variant string) []byte {
+	w, h := p.base.Bounds().Dx(), p.base.Bounds().Dy()
 	switch variant {
 	case VariantSmall:
-		data = encodeJPEG(resize(p.base, 320, 240), 85)
+		return encodeJPEG(resize(p.base, w/2, h/2), 85)
 	case VariantRecompressed:
-		data = encodeJPEG(p.base, 35)
+		return encodeJPEG(p.base, 35)
 	case VariantBright:
-		data = encodeJPEG(brighten(p.base, 10), 80)
+		return encodeJPEG(brighten(p.base, 10), 80)
 	case VariantPNG:
-		data = encodePNG(p.base)
+		return encodePNG(p.base)
 	case VariantMessaging:
-		data = encodeJPEG(resize(p.base, 480, 360), 60)
-	default:
-		panic("unknown variant " + variant)
+		return encodeJPEG(resize(p.base, w*3/4, h*3/4), 60)
 	}
-	return p.label(p.b.put(rel, data), variant)
+	panic("unknown variant " + variant)
 }
 
 // distinct writes a picture with its own identity (not a duplicate of

@@ -348,7 +348,7 @@ Common tasks are defined in `mise.toml`:
 | `mise run test`       | Unit tests in short mode (no Docker required).         |
 | `mise run test-integration` | All tests, including Docker-backed integration tests. |
 | `mise run docker-build` | Build the `cafi-server` and `cafi-client` Docker images. |
-| `mise run fixtures -- --out DIR` | Generate the fixture tree and its oracle manifest ([docs/fixtures.md](docs/fixtures.md)). |
+| `mise run fixtures -- --out DIR [--profile medium\|large] [--broken]` | Generate the fixture tree and its oracle manifest, optionally a bigger corpus or with damaged files ([docs/fixtures.md](docs/fixtures.md)). |
 | `mise run fakellm` | Run the fake OpenAI-compatible LLM server. |
 | `mise run verify-client-migration` | Check, with real containers, that the client state can move to another machine. |
 | `mise run test-toolchain` | Run the content extraction acceptance tests against the real tools (OCR, poppler…) in a throwaway container ([docs/processors.md](docs/processors.md)). |

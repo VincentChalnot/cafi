@@ -96,6 +96,8 @@ func (b *builder) projectFile(root, rel string) {
 	case ext == ".jpg":
 		l := b.put(full, encodeJPEG(b.renderScene("asset:"+full, 160, 120), 80))
 		l.ImageID = "asset:" + full
+	case base == "LICENSE":
+		b.text(full, "MIT License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software.\n")
 	case base == "go.mod":
 		b.text(full, "module example.com/"+name+"\n\ngo 1.22\n")
 	case base == "package.json":

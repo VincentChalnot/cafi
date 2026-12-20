@@ -13,6 +13,15 @@ mise run fixtures -- --out /tmp/home --seed 42
 
 In Go tests: `m, err := fixtures.Generate(dir, 42)` returns the manifest.
 
+Bigger corpora and damaged files are options of the same generator:
+
+```bash
+mise run fixtures -- --out /tmp/home --seed 42 --profile medium   # small (default), medium, large
+mise run fixtures -- --out /tmp/home --seed 42 --broken           # the small tree plus the damaged files
+```
+
+In Go: `fixtures.GenerateWith(dir, fixtures.Options{Seed: 42, Profile: fixtures.ProfileLarge})`.
+
 ## Determinism
 
 The tree and the manifest are a pure function of the seed. Every file's
@@ -51,6 +60,50 @@ with a 5×7 bitmap font (upper case, no accents): they have no text layer and
 need OCR. Tesseract (`fra`) reads them with a few character errors, so compare
 `expected_words` with a tolerance (edit distance, or a share of the words).
 
+## Profiles
+
+`small` is the tree above, exactly: other tests and acceptance suites are written against it, and it stays the
+default. `medium` and `large` generate that tree **plus a bulk** (`internal/fixtures/bulk.go`) of the same kinds of
+material, to stress navigation, pagination, duplicate review and classification. The bulk is a function of the seed and
+of the profile's scale table (`profile.go`); the manifest labels all of it (kind and theme of every directory, groups,
+PDF words), so every oracle test still applies, and its top-level `profile` field names the profile.
+
+| Area of the bulk | What it adds |
+|---|---|
+| `Photos/<year>/<event>` | Years of events (trips, week-ends, hikes, birthdays, weddings, Christmas) around the historical 2019-2021: protected thematic blocks, each with its theme. About a quarter of the pictures have a variant beside them (resized, recompressed, brightened, PNG, messaging resize): near duplicates. |
+| `Téléchargements/Reçues par messagerie` | Exact copies and messaging resizes of event pictures: duplicates that live far from their original. |
+| `Photos/Import téléphone` | A flat folder of thousands of small pictures, with the copies (`… (1).jpg`) and small versions an import tool leaves. |
+| `Téléchargements/Anciens téléchargements`, `Documents/Scans vrac` | Flat folders of thousands of mixed files (text, CSV, PDF with text layer, pictures, zip, installers, audio), with exact repeats. |
+| `Documents/Administratif/<supplier>/<year>` | Invoices and statements (telephony, internet, insurance, bank, health, tax, transport) as PDFs with a text layer, plus a few scans that need OCR. |
+| `Documents/Dossiers clients` | One folder per customer: thousands of sub-folders of one folder. |
+| `Projets/…`, `Créations/…` | Many code projects of eight ecosystems (some grouped by client, some large) and creative projects. Every project has the same `LICENSE`: one large exact-duplicate group. |
+| `Sauvegardes/Ancien PC n/…` | Chains of generic folders 14 (medium) or 26 (large) levels deep. |
+| `Documents/Correspondance internationale`, `Documents/Noms très longs`, `Divers/Sans extension` | Names in Japanese, Russian, Arabic, Greek and Korean, an emoji, names of up to 228 bytes, and files without an extension. |
+| `Archives/` | Zip archives of notes. |
+
+The scale of each profile is in `profile.go`; the measured cost of generating, scanning and processing them, and why
+those sizes, are in D276 of [decisions.md](decisions.md). They are a few percent of a real archive: a profile is for
+exercising an interface, not for benchmarking an index at a million files.
+
+Distinct pictures are random scenes, and among thousands of them a few unrelated pairs come closer than the 20 bits of
+the small tree (12 bits at the closest in `medium`): never within the default grouping threshold of 6 bits, which the tests
+check with a margin (8 bits).
+
+## Broken files
+
+`--broken` (and the medium and large profiles, always) adds `Téléchargements/Interrompus/`: files that processors and
+decoders must survive. Each carries `broken` in the manifest with the way it is damaged: `truncated_pdf`, `garbage_pdf`,
+`empty_file`, `encrypted_pdf`, `truncated_image`, `corrupt_image`, `corrupt_archive`, `garbage_video`, `invalid_text`. They
+are expected to fail extraction or previews, or to yield nothing, without stopping anything else; this is how an instance
+built from fixtures shows processing errors from real backend behaviour. They count in statistics and in exact groups
+like any file, and carry no picture or PDF label.
+
+With the reference processors and toolchain (`config/processors.toml`, `images/toolchain`), five of the nine end in `failed` in
+the content queue, with the tool's message: the garbage, truncated and encrypted PDFs (`pdftotext` and `pdf2md`: "Couldn't
+find trailer dictionary", "Incorrect password"…), the truncated JPEG ("Premature end of JPEG file") and the corrupt PNG
+(`tesseract`). The empty file, the corrupt archive, the garbage video and the Latin-1 text do not fail: they are skipped or
+yield nothing, which is also what a processor must be able to do. (Observed on `large`, one run.)
+
 ## Manifest format
 
 `<out>.manifest.json`, version 1:
@@ -59,6 +112,7 @@ need OCR. Tesseract (`fra`) reads them with a few character errors, so compare
 {
   "version": 1,
   "seed": 42,
+  "profile": "medium",           // absent for the small tree
   "dirs":   [ DirLabel, ... ],   // every directory, sorted by path; the root is ""
   "files":  [ FileLabel, ... ],  // every regular file, sorted by path
   "groups": [ Group, ... ]       // duplicate groups
@@ -117,6 +171,7 @@ and similar sub-folders of a thematic block are blocks of the same theme.
 | `variant` | How the file derives from the original picture. |
 | `exact_group`, `near_group` | References to `groups`. |
 | `pdf` | On PDFs: `pages`, `text_layer`, and `expected_words` (lowercase words the text layer, or OCR for a scan, must yield). |
+| `broken` | On a deliberately damaged file: how (see Broken files). |
 
 ### Group
 
@@ -130,6 +185,10 @@ group).
 `internal/fixtures` verifies that the manifest matches the disk (size, mtime,
 BLAKE3, sniffed MIME type, every directory labelled), determinism, project
 markers and nesting, statistics, duplicate groups against a perceptual hash,
-PDF text layers (and the xref table), misleading extensions. `cmd/cafi-client`
+PDF text layers (and the xref table), misleading extensions. `profiles_test.go` checks that the small profile is the
+historical tree byte for byte, that every kind of damage is really damaged (the JPEG does not decode, the archive does not
+open…), and, for `medium` (and `large` outside `-short`), that the manifest matches the disk, generation is deterministic,
+and the shapes a profile exists for are there: folders with thousands of direct children, depth, long and foreign names,
+files without extension, large exact groups, and near-duplicate pictures far from unrelated ones. `cmd/cafi-client`
 runs the real client over the tree and compares what it sends with the
 manifest.
