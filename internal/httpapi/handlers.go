@@ -96,6 +96,27 @@ type sourceDTO struct {
 	// Roots are the folders the visible tree starts at when the caller sees only
 	// part of the source; null when it sees all of it.
 	Roots []string `json:"roots"`
+	// Sync is what the sync sessions of the source are doing and did last.
+	Sync syncDTO `json:"sync"`
+}
+
+// syncDTO is the state of the scans of a source: idle, or syncing while a client has a session open.
+type syncDTO struct {
+	State      string  `json:"state"`
+	StartedAt  *string `json:"started_at"`
+	FinishedAt *string `json:"finished_at"`
+	// FilesReceived counts the events recorded since StartedAt; null when the caller sees only part of the source.
+	FilesReceived *int64 `json:"files_received"`
+	// Error is the class of the failure that ended a session, never a path or a message from the data.
+	Error *string `json:"error"`
+}
+
+func toSyncDTO(st db.SyncState) syncDTO {
+	state := "idle"
+	if st.Active {
+		state = "syncing"
+	}
+	return syncDTO{State: state, StartedAt: timePtr(st.StartedAt), FinishedAt: timePtr(st.FinishedAt), FilesReceived: st.FilesReceived, Error: st.Error}
 }
 
 // GET /api/v1/sources
@@ -115,7 +136,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *authn.Princi
 			LastSeenAt: timePtr(src.LastSeenAt), Online: s.sourceOnline(src.ID),
 			FoldersBuiltAt: timePtr(src.FoldersBuiltAt),
 			FoldersStale:   src.FoldersStale(),
-			Owner:          src.Owner, Roots: src.Roots,
+			Owner:          src.Owner, Roots: src.Roots, Sync: toSyncDTO(src.Sync),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": out})

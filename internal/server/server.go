@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/auth"
@@ -28,6 +29,9 @@ type IndexerServer struct {
 	// Folders, when set, is told which sources a sync session changed so that
 	// their folder statistics are recomputed.
 	Folders FolderScheduler
+	// SyncProgressInterval is how often a long session writes how many events it recorded
+	// (GET /sources, sync.files_received). The count is also written when the session ends.
+	SyncProgressInterval time.Duration
 	// FolderRefreshInterval is how often a long session asks for a refresh of
 	// the folders of the sources it changed. Zero disables it: they are then
 	// refreshed when the session ends.
@@ -58,13 +62,108 @@ type FolderRefresher interface {
 // refreshes the folder statistics of the sources it is changing.
 const DefaultFolderRefreshInterval = 2 * time.Minute
 
+// DefaultSyncProgressInterval is the period at which a session writes its event count.
+const DefaultSyncProgressInterval = 10 * time.Second
+
 // NewIndexerServer creates a new IndexerServer with the given database.
 func NewIndexerServer(database *db.DB, verbose bool) *IndexerServer {
-	return &IndexerServer{DB: database, Verbose: verbose, FolderRefreshInterval: DefaultFolderRefreshInterval}
+	return &IndexerServer{DB: database, Verbose: verbose, FolderRefreshInterval: DefaultFolderRefreshInterval, SyncProgressInterval: DefaultSyncProgressInterval}
+}
+
+// syncTracker records a session in the state of its sources (GET /sources, sync): it opens on the sources of
+// the handshake, counts the events recorded per source, and closes once, however the session ends.
+type syncTracker struct {
+	db       *db.DB
+	interval time.Duration
+	open     map[int]bool
+	received map[int]int64
+	flushed  time.Time
+	closed   bool
+}
+
+// begin opens the session on the sources it has not opened yet.
+func (t *syncTracker) begin(ctx context.Context, ids ...int) {
+	var fresh []int
+	for _, id := range ids {
+		if !t.open[id] {
+			t.open[id] = true
+			fresh = append(fresh, id)
+		}
+	}
+	if len(fresh) == 0 {
+		return
+	}
+	if err := t.db.BeginSourceSync(ctx, fresh); err != nil {
+		log.Printf("Recording the start of a sync session: %s", errorClass(err))
+	}
+}
+
+// recorded counts one event of a source (opening the session on it if the handshake did not name it), and writes
+// the counts when the progress interval has passed.
+func (t *syncTracker) recorded(ctx context.Context, id int) {
+	t.begin(ctx, id)
+	t.received[id]++
+	if time.Since(t.flushed) >= t.interval {
+		t.flush(ctx)
+	}
+}
+
+func (t *syncTracker) flush(ctx context.Context) {
+	t.flushed = time.Now()
+	if len(t.received) == 0 {
+		return
+	}
+	if err := t.db.AddSourceSyncProgress(ctx, t.received); err != nil {
+		log.Printf("Recording the progress of a sync session: %s", errorClass(err))
+		return
+	}
+	clear(t.received)
+}
+
+// end closes the session on every source it opened, with the class of its failure (nil: it ended well). It is
+// written even when the stream's context is gone, and only the first call counts.
+func (t *syncTracker) end(ctx context.Context, failure error) {
+	if t.closed {
+		return
+	}
+	t.closed = true
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	t.flush(ctx)
+	ids := make([]int, 0, len(t.open))
+	for id := range t.open {
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	class := ""
+	if failure != nil {
+		class = failureClass(failure)
+	}
+	if err := t.db.EndSourceSync(ctx, ids, class); err != nil {
+		log.Printf("Recording the end of a sync session: %s", errorClass(err))
+	}
+}
+
+// failureClass names why a session failed without quoting data: the gRPC code of a stream error, else the class
+// errorClass gives.
+func failureClass(err error) string {
+	if st, ok := status.FromError(err); ok && st.Code() != codes.Unknown {
+		return "grpc " + strings.ToLower(st.Code().String())
+	}
+	return errorClass(err)
 }
 
 // Sync handles the bidirectional streaming Sync RPC.
 func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
+	t := &syncTracker{db: s.DB, interval: s.SyncProgressInterval, open: map[int]bool{}, received: map[int]int64{}, flushed: time.Now()}
+	err := s.sync(stream, t)
+	t.end(stream.Context(), err)
+	return err
+}
+
+func (s *IndexerServer) sync(stream cafiv1.Indexer_SyncServer, t *syncTracker) error {
 	ctx := stream.Context()
 
 	_, ok := auth.UserIDFromContext(ctx)
@@ -99,6 +198,11 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 	if err := s.DB.TouchSourceSeen(ctx, sourceMap[hsSourceCode]); err != nil {
 		log.Printf("Recording handshake of source %s: %s", hsSourceCode, errorClass(err))
 	}
+	for _, c := range append([]string{hsSourceCode}, hs.GetSourceCodes()...) {
+		if id, ok := sourceMap[c]; ok {
+			t.begin(ctx, id)
+		}
+	}
 
 	pullSession := s.pullSession(ctx, hs, sourceMap)
 	if s.Content != nil && pullSession.CanPull() {
@@ -128,6 +232,8 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 		fe := msg.GetFileEvent()
 		if fe == nil {
 			if msg.GetEndOfQueue() != nil {
+				// The scan is over: what follows (pulling contents) is not part of it.
+				t.end(ctx, nil)
 				// A client that can serve pulls is drained of the blobs the server
 				// wants (it sends Stop itself); any other gets Stop at once.
 				if s.Content != nil && pullSession.CanPull() {
@@ -200,6 +306,7 @@ func (s *IndexerServer) Sync(stream cafiv1.Indexer_SyncServer) error {
 			continue
 		}
 
+		t.recorded(ctx, sourceID)
 		changed[sourceID] = true
 		// A first scan of a large tree is one session lasting hours: refresh the
 		// folders while it runs, not only at its end.

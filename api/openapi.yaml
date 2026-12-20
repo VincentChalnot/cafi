@@ -1208,7 +1208,7 @@ components:
             status: { type: string, enum: [ok, unavailable], description: "`unavailable` while the identity provider cannot be discovered; web tokens keep working" }
     Source:
       type: object
-      required: [id, code, strategy, path, file_count, total_size, last_seen_at, online, folders_built_at, folders_stale, owner, roots]
+      required: [id, code, strategy, path, file_count, total_size, last_seen_at, online, folders_built_at, folders_stale, owner, roots, sync]
       properties:
         id: { type: integer }
         code: { type: string }
@@ -1222,6 +1222,20 @@ components:
         folders_stale: { type: boolean }
         owner: { type: string, description: The user the source belongs to }
         roots: { type: array, nullable: true, items: { type: string }, description: "Folders the visible tree starts at when the caller sees only part of the source (prefix grants, hidden subtrees); null when all of it. `path` is shown to administrators of the source only." }
+        sync: { $ref: "#/components/schemas/SourceSync" }
+    SourceSync:
+      type: object
+      description: |
+        What the scans of the source are doing. A scan is a sync session of `cafi-client` (a stream of file events, from its handshake
+        to its end-of-queue, or to the failure that cut it short). Several sessions on one source count as one burst.
+        Content pulling that follows a scan is not part of it (see the extraction queue in `/dashboard`).
+      required: [state, started_at, finished_at, files_received, error]
+      properties:
+        state: { type: string, enum: [idle, syncing], description: "`syncing`: a session is open now" }
+        started_at: { type: string, format: date-time, nullable: true, description: When the current or the latest burst began; null if the source never synced }
+        finished_at: { type: string, format: date-time, nullable: true, description: When the latest burst ended; null while syncing or if it never synced }
+        files_received: { type: integer, format: int64, nullable: true, description: "Events (new or changed files, deletions) recorded since `started_at`; refreshed every few seconds while syncing. Null when the caller sees only part of the source" }
+        error: { type: string, nullable: true, description: "The class of the failure that ended a session of the burst (for example `grpc canceled`, `grpc unavailable`, `sqlstate 40001`, `server restarted`); never a path or a message from the data. Null when none failed" }
     Marker:
       type: object
       required: [name, type, category, weak]
