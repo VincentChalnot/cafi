@@ -434,6 +434,41 @@ const FolderDecisionLateral = `LEFT JOIN LATERAL (
 	     ORDER BY (d.source = 'human') DESC,
 	              (s.decision_policy = 'owner_priority' AND d.source = 'human' AND is_source_admin(d.source_id, d.decided_by)) DESC, d.id DESC LIMIT 1) cd ON true`
 
+// FolderDecisionsCTE is the CTE "cur": the effective decision of every folder of the given sources at once, as
+// FolderDecisionLateral gives it folder by folder (the same order: a human decision first, the owner's first under
+// owner_priority, then the latest; undone ones ignored), with the columns of cd plus source_id and path to join on
+// (FolderDecisionsJoin). A query that reads a large share of the folders of a source joins this by hashing
+// (a hundred thousand folders: 0.4 s) where a lookup per folder costs seventeen microseconds each (1.7 s, D291);
+// a query that reads a few folders keeps the lateral. srcs is the SQL of an int[] of source ids.
+func FolderDecisionsCTE(srcs string) string {
+	return `cur AS (
+	    SELECT DISTINCT ON (d.source_id, d.path) d.source_id, d.path, d.id, d.kind, d.theme, d.confidence::float8 AS confidence, d.source, d.created_at,
+	           d.needs_review OR rf.reason IS NOT NULL AS needs_review, rf.reason AS review_reason
+	      FROM decisions d JOIN sources ds ON ds.id = d.source_id
+	      LEFT JOIN review_flags rf ON rf.source_id = d.source_id AND rf.path = d.path AND d.source = 'human' AND rf.flagged_at > d.created_at
+	     WHERE d.node_type = 'folder' AND d.source_id = ANY(` + srcs + `)
+	       AND NOT EXISTS (SELECT 1 FROM decision_undos u WHERE u.decision_id = d.id)
+	     ORDER BY d.source_id, d.path, (d.source = 'human') DESC,
+	              (ds.decision_policy = 'owner_priority' AND d.source = 'human' AND is_source_admin(d.source_id, d.decided_by)) DESC, d.id DESC)`
+}
+
+// FolderDecisionsJoin joins the CTE of FolderDecisionsCTE as cd, in place of FolderDecisionLateral.
+const FolderDecisionsJoin = `LEFT JOIN cur cd ON cd.source_id = f.source_id AND cd.path = f.path`
+
+// folderFromSet is folderFrom over the CTE of FolderDecisionsCTE.
+const folderFromSet = `FROM folders f JOIN sources s ON s.id = f.source_id
+	` + FolderDecisionsJoin + `
+	LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path`
+
+// withDecisions is the WITH clause of the queries over folderFromSet: the decisions of the sources the scope shows.
+func withDecisions(sc authz.Scope, a *sqlArgs) string {
+	ids := make([]int32, 0)
+	for _, id := range sc.Sources(authz.Browse) {
+		ids = append(ids, int32(id))
+	}
+	return `WITH ` + FolderDecisionsCTE(a.add(ids)) + ` `
+}
+
 // folderFrom is the FROM clause of folderColumns: the folder, its source, its effective
 // classification and its coherence row.
 const folderFrom = `FROM folders f JOIN sources s ON s.id = f.source_id
