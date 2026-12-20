@@ -172,7 +172,8 @@ All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
 ### Duplicates (C5)
 
 `GET /api/v1/duplicates` (summary), `GET /api/v1/duplicates/clusters` (`kind`
-`exact`/`near`/`visual`, paging), `GET /api/v1/duplicates/clusters/{id}` (members,
+`exact`/`near`/`visual`, `state` `all`/`unresolved`/`decided`, paging; each cluster carries the caller's latest
+`decision`, or null), `GET /api/v1/duplicates/clusters/{id}` (members,
 likely original and why), `GET /api/v1/blobs/{blake3}/duplicates`. Read-only,
 scoped to the user's sources, capability `duplicates`; clusters are built by
 `cafi-server duplicates build` (`docs/specs/08-duplicates.md`).

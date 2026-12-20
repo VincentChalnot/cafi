@@ -257,6 +257,9 @@ func probes() []probe {
 	get("duplicates of a source", fixed("/api/v1/duplicates?source=home"))
 	get("clusters", fixed("/api/v1/duplicates/clusters"))
 	get("exact clusters", fixed("/api/v1/duplicates/clusters?kind=exact&order=members"))
+	for _, st := range []string{"unresolved", "decided"} {
+		get("clusters "+st, fixed("/api/v1/duplicates/clusters?state="+st))
+	}
 	get("duplicates of a blob", fixed("/api/v1/blobs/"+hexD+"/duplicates"))
 	get("duplicates of a document", fixed("/api/v1/blobs/"+hexA+"/duplicates"))
 	for _, q := range []string{"", "?who=all", "?min_bytes=5000", "?recheck=true", "?kind=thematic_block", "?path=docs", "?limit=2"} {
