@@ -164,7 +164,7 @@ after a rescan; it stands, but is to confirm again) and the coherence `score`, `
 | `PATCH /api/v1/taxonomy/categories/{id}` | `{canonical?, status?}`: rename; `validated` offers it to the model, `rejected` hides it |
 | `POST /api/v1/taxonomy/categories/{id}/merge` | `{into}`: move its labels to another category (pinned) |
 | `POST /api/v1/taxonomy/labels/move` | `{label, category_id \| null}`: put a label in a category (pinned) or in none |
-| `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it for the caller's folders, and the latest rescan (what changed, what was queued, which human decisions were flagged) |
+| `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it for the caller's folders, and the latest rescan (what changed, what was queued, which human decisions were flagged). Each queue (`extraction`, `embedding`, `classification`) carries `last_progress_at` (when a row last reached `done`) and `oldest_pending_at` (when the oldest `pending` row was queued), so a stage that moves can be told from one that does not; `extraction.awaiting_sources` names the sources the `awaiting_source` blobs wait for, with their count, since when, and whether a client is attached (`online`) |
 
 All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
 `classification.edit`, `taxonomy`, `dashboard`, `export`.
