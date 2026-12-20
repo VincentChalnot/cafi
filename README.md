@@ -68,6 +68,9 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
 
 - `cmd/cafi-server` — gRPC server (ingestion) and HTTP API (read side), database, auth.
 - `cmd/cafi-client` — CLI that scans local directories and syncs to the server.
+- `cmd/cafi-oidc-fake` — a fake OpenID Connect provider for demos and manual testing of single sign-on
+  (Docker target `cafi-oidc-fake`). **Demo and testing only**: it signs in anyone without a password; it
+  is not published, not in `compose.yaml`, and refuses to start without an explicit secret, account and redirect.
 - `internal/` — database layer, auth, gRPC handlers, scanner, HTTP API
   (`httpapi`), web tokens (`webauth`), folder statistics (`folders`).
 - `api/openapi.yaml` — the HTTP API contract; `docs/api.md` — how to use it.
