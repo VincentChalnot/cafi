@@ -10,8 +10,8 @@ import (
 // Sessions of the server's pool run with JIT off and custom plans unless the connection string says otherwise.
 func TestNewPoolSessionSettings(t *testing.T) {
 	url := os.Getenv("DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL is not set")
+	if testing.Short() || url == "" {
+		t.Skip("needs a database (DATABASE_URL, not -short)")
 	}
 	ctx := context.Background()
 	show := func(url string) (jit, plans string) {
