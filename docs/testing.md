@@ -228,7 +228,13 @@ cancellation.
   request keeps the extraction failure of a failed row. `internal/embed/claims_test.go`:
   a stale embedding worker (success, failure, release) cannot overwrite the newer
   claim's vectors; `--dry-run` and `--limit` share one bounded candidate set and
-  change nothing. Rationale: `docs/processing-integrity.md`.
+  change nothing. Rationale: `docs/processing-integrity.md`. `internal/embed/lease_test.go`:
+  an embedding batch that outlasts its lease keeps its rows (the service is held
+  by a gate, the lease is backdated), a renewal only extends rows still owned
+  under the same claim (reclaimed, claimed again and stored rows are not revived),
+  a dead worker's rows are still reclaimed, a lost claim stores nothing, a blob is
+  stored as soon as its chunks are embedded, an outage mid-batch releases only
+  the unfinished blobs, and a cancelled step releases its rows and returns.
 - `internal/indexer` (PostgreSQL): the local pipeline end to end; priorities;
   a changed file never indexed under the wrong hash; symlinks out of the source;
   an unmounted source; contained failing processors; the content policy and its

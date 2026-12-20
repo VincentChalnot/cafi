@@ -195,6 +195,7 @@ var unscopedMethods = map[string]string{
 	"ReleaseClassification":        "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"ReleaseEmbed":                 "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"RemoveTokenSources":           "administration: sources and machine tokens (operator or administrator, no archive rows)",
+	"RenewEmbedClaims":             "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"RenameCategory":               "one node the caller reached through a scoped function and holds the permission on (checked by the handler)",
 	"Requeue":                      "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"Rescan":                       "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
