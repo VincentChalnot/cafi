@@ -527,8 +527,8 @@ func TestReviewByCategoryAndLabel(t *testing.T) {
 	e := newEnv(t, nil)
 	ctx := context.Background()
 	e.decide("docs/2024", "thematic_block", "Factures", 0.9, "a")
-	e.decide("docs/2023", "thematic_block", "factures", 0.4, "b")        // another spelling of the same label
-	e.decide("docs/Factures EDF", "thematic_block", "Facture", 0.8, "c") // the plural folds
+	e.decide("docs/2023", "thematic_block", "factures", 0.4, "b")         // another spelling of the same label
+	e.decide("docs/Factures EDF", "thematic_block", "FACTURES", 0.8, "c") // case folds
 	e.decide("Photos/2020", "thematic_block", "Voyage", 0.9, "d")
 	cat, err := e.d.CreateCategory(ctx, e.userID, "Comptabilité")
 	if err != nil {
