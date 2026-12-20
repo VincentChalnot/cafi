@@ -421,35 +421,29 @@ const folderColumns = `f.id, f.source_id, s.code, f.path, f.name, f.parent_id, f
 	cd.id, cd.kind, cd.theme, cd.confidence, cd.source, cd.needs_review, cd.created_at, cd.review_reason,
 	co.score::float8, co.candidate, co.same_theme_children, co.disagreement`
 
-// FolderDecisionLateral joins the effective decision of folder f (source s) as cd: a human decision
-// first, else the latest. It reads the decisions index, not the whole view; the staleness sweep of
+// FolderDecisionLateral joins the effective decision of folder f as cd: the one stored in folder_current_decisions
+// (a derived table kept by triggers, D300), with the review flag raised since a human verdict. The staleness sweep of
 // tidy plans uses the same one.
 const FolderDecisionLateral = `LEFT JOIN LATERAL (
 	    SELECT d.id, d.kind, d.theme, d.confidence::float8 AS confidence, d.source, d.created_at,
 	           d.needs_review OR rf.reason IS NOT NULL AS needs_review, rf.reason AS review_reason
-	      FROM decisions d
+	      FROM folder_current_decisions c JOIN decisions d ON d.id = c.decision_id
 	      LEFT JOIN review_flags rf ON rf.source_id = d.source_id AND rf.path = d.path AND d.source = 'human' AND rf.flagged_at > d.created_at
-	     WHERE d.source_id = f.source_id AND d.node_type = 'folder' AND d.path = f.path
-	       AND NOT EXISTS (SELECT 1 FROM decision_undos u WHERE u.decision_id = d.id)
-	     ORDER BY (d.source = 'human') DESC,
-	              (s.decision_policy = 'owner_priority' AND d.source = 'human' AND is_source_admin(d.source_id, d.decided_by)) DESC, d.id DESC LIMIT 1) cd ON true`
+	     WHERE c.source_id = f.source_id AND c.path = f.path) cd ON true`
 
-// FolderDecisionsCTE is the CTE "cur": the effective decision of every folder of the given sources at once, as
-// FolderDecisionLateral gives it folder by folder (the same order: a human decision first, the owner's first under
-// owner_priority, then the latest; undone ones ignored), with the columns of cd plus source_id and path to join on
-// (FolderDecisionsJoin). A query that reads a large share of the folders of a source joins this by hashing
-// (a hundred thousand folders: 0.4 s) where a lookup per folder costs seventeen microseconds each (1.7 s, D291);
-// a query that reads a few folders keeps the lateral. srcs is the SQL of an int[] of source ids.
+// FolderDecisionsCTE is the CTE "cur": the effective decision of every folder of the given sources at once, with the
+// columns of cd plus source_id and path to join on (FolderDecisionsJoin). A query that reads a large share of the
+// folders of a source joins this by hashing where a lookup per folder is slower; a query that reads a few folders
+// keeps the lateral. srcs is the SQL of an int[] of source ids. Both read the stored table; the rule that fills it
+// (a human decision first, the owner's first under owner_priority, then the latest; undone ones ignored) is in
+// migration 00097.
 func FolderDecisionsCTE(srcs string) string {
 	return `cur AS (
-	    SELECT DISTINCT ON (d.source_id, d.path) d.source_id, d.path, d.id, d.kind, d.theme, d.confidence::float8 AS confidence, d.source, d.created_at,
+	    SELECT c.source_id, c.path, d.id, d.kind, d.theme, d.confidence::float8 AS confidence, d.source, d.created_at,
 	           d.needs_review OR rf.reason IS NOT NULL AS needs_review, rf.reason AS review_reason
-	      FROM decisions d JOIN sources ds ON ds.id = d.source_id
+	      FROM folder_current_decisions c JOIN decisions d ON d.id = c.decision_id
 	      LEFT JOIN review_flags rf ON rf.source_id = d.source_id AND rf.path = d.path AND d.source = 'human' AND rf.flagged_at > d.created_at
-	     WHERE d.node_type = 'folder' AND d.source_id = ANY(` + srcs + `)
-	       AND NOT EXISTS (SELECT 1 FROM decision_undos u WHERE u.decision_id = d.id)
-	     ORDER BY d.source_id, d.path, (d.source = 'human') DESC,
-	              (ds.decision_policy = 'owner_priority' AND d.source = 'human' AND is_source_admin(d.source_id, d.decided_by)) DESC, d.id DESC)`
+	     WHERE c.source_id = ANY(` + srcs + `))`
 }
 
 // FolderDecisionsJoin joins the CTE of FolderDecisionsCTE as cd, in place of FolderDecisionLateral.

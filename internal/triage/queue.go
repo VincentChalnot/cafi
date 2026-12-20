@@ -60,8 +60,8 @@ func (s *Store) candidateSQL(a *sqlArgs, sc authz.Scope, userID int, srcIDs []in
 	srcs := a.add(srcIDs)
 	q := `
 WITH hd AS MATERIALIZED (
-    SELECT c.source_id, c.path FROM current_decisions c
-     WHERE c.node_type = 'folder' AND c.source = 'human' AND c.kind IN ('thematic_block', 'project') AND c.source_id = ANY(` + srcs + `)
+    SELECT c.source_id, c.path FROM folder_current_decisions c JOIN decisions d ON d.id = c.decision_id
+     WHERE d.source = 'human' AND d.kind IN ('thematic_block', 'project') AND c.source_id = ANY(` + srcs + `)
 ), hdtop AS MATERIALIZED (
     SELECT h.source_id, h.path FROM hd h
      WHERE NOT EXISTS (SELECT 1 FROM hd o WHERE o.source_id = h.source_id AND o.path <> h.path AND (o.path = '' OR left(h.path, length(o.path) + 1) = o.path || '/'))
