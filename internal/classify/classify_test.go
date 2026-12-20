@@ -417,3 +417,47 @@ func writeFile(t *testing.T, p, content string) {
 		t.Fatal(err)
 	}
 }
+
+// ---- an imperfect model ---------------------------------------------------------
+
+// The oracle of internal/fakellm, with its noise on, gives a pipeline what the review screens exist for:
+// wrong verdicts, unsure ones, folders to review, synonyms of a theme; and the same seed gives the same
+// answers again.
+func TestAnImperfectModelGivesReviewSomethingToDo(t *testing.T) {
+	opts := fakellm.OracleOptions{Seed: 42, DisagreeRate: 0.2, LowConfidenceRate: 0.25, AliasRate: 0.3, InvalidRate: 0.1}
+	run := func() (rep *EvalReport, unsure, review int) {
+		s := newFixtures(t, "", false)
+		s.fake.UseOracle(fakellm.NewOracle(s.m, opts))
+		queued := s.enqueue("", false)
+		if n := s.drain(); int64(n) != queued {
+			t.Fatalf("classified %d of %d queued folders", n, queued)
+		}
+		rep, err := Evaluate(context.Background(), s.d, s.src, s.m, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.d.Pool.QueryRow(context.Background(), `
+			SELECT count(*) FILTER (WHERE confidence < 0.6), count(*) FILTER (WHERE needs_review)
+			  FROM decisions WHERE node_type = 'folder' AND source = 'llm'`).Scan(&unsure, &review); err != nil {
+			t.Fatal(err)
+		}
+		return rep, unsure, review
+	}
+	rep, unsure, review := run()
+	wrong := rep.Nodes - rep.KindCorrect
+	if wrong == 0 || wrong > rep.Nodes/2 {
+		t.Errorf("%d of %d folders have the wrong kind: want some, but not most", wrong, rep.Nodes)
+	}
+	if unsure == 0 || review == 0 {
+		t.Errorf("%d unsure decisions, %d to review: want both", unsure, review)
+	}
+	if rep.ThemeAgree == 0 {
+		t.Error("no theme agrees with the manifest")
+	}
+
+	again, unsure2, review2 := run()
+	if again.KindCorrect != rep.KindCorrect || again.ThemeAgree != rep.ThemeAgree || unsure2 != unsure || review2 != review {
+		t.Errorf("a second run with the same seed differs: kinds %d/%d, themes %d/%d, unsure %d/%d, review %d/%d",
+			again.KindCorrect, rep.KindCorrect, again.ThemeAgree, rep.ThemeAgree, unsure2, unsure, review2, review)
+	}
+}

@@ -13,6 +13,7 @@ import (
 //	{
 //	  "models": ["qwen-fake"],
 //	  "embedding_dim": 64,
+//	  "embedding_concepts": [["voyage", "voyages", "vacances"]],
 //	  "api_key": "",
 //	  "latency": "50ms",
 //	  "fault": "",
@@ -20,13 +21,15 @@ import (
 //	  "rules": [ {"contains": "Factures", "reply": {"json": {"kind": "thematic_block"}}} ]
 //	}
 type ScriptFile struct {
-	Models       []string   `json:"models"`
-	EmbeddingDim int        `json:"embedding_dim"`
-	APIKey       string     `json:"api_key"`
-	Latency      Duration   `json:"latency"`
-	Fault        Fault      `json:"fault"`
-	Queue        []Reply    `json:"queue"`
-	Rules        []FileRule `json:"rules"`
+	Models       []string `json:"models"`
+	EmbeddingDim int      `json:"embedding_dim"`
+	// EmbeddingConcepts are groups of words that mean the same thing to the embeddings.
+	EmbeddingConcepts [][]string `json:"embedding_concepts"`
+	APIKey            string     `json:"api_key"`
+	Latency           Duration   `json:"latency"`
+	Fault             Fault      `json:"fault"`
+	Queue             []Reply    `json:"queue"`
+	Rules             []FileRule `json:"rules"`
 }
 
 // FileRule is a rule of a ScriptFile; Contains matches message text.
@@ -59,6 +62,9 @@ func FromScript(data []byte) (*Server, error) {
 	}
 	if sf.EmbeddingDim > 0 {
 		opts = append(opts, WithEmbeddingDim(sf.EmbeddingDim))
+	}
+	if len(sf.EmbeddingConcepts) > 0 {
+		opts = append(opts, WithEmbeddingConcepts(sf.EmbeddingConcepts...))
 	}
 	if sf.APIKey != "" {
 		opts = append(opts, WithAPIKey(sf.APIKey))
