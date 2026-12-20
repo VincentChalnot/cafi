@@ -94,7 +94,7 @@ decision on this node and by whom** when there is one (re-checks).
 | `a` | **accept** the suggested verdict | records a human decision equal to the shown verdict (kind, theme); next card |
 | `c` | **correct**: open the theme chooser | typeahead over validated categories (`↑↓`, `Enter`), `Tab` cycles kind, `Esc` cancels |
 | `1`…`9` | pick the *n*-th suggested alternative | shown on the card with their number |
-| `p` / `b` / `m` / `u` | set the kind to project / thematic block / mixed / unknown | keeps the theme; `u` also clears it |
+| `p` / `b` / `m` | set the kind to project / thematic block / mixed | keeps the theme (`u` for *unknown* does not exist: `unknown` is the model's mark for "no usable answer" and a person cannot record it, D79 and D163; `POST /triage/decisions` refuses it) |
 | `s` | skip: put the card back at the end of **my** queue (per-user, not a decision) | `S` skip for the session |
 | `x` | toggle the card in the **selection** (for bulk) | `Shift+j/k` extends |
 | `A` | **apply this verdict to the similar siblings** (§A.4) | opens the sibling list, `Enter` applies |

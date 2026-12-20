@@ -223,8 +223,8 @@ explicitly approved, separate step run by the client. The specs: `specs/09-tidy-
 | 1 | **I1** identity layer: OIDC (Authentik reference), BFF session, validators, fake provider in CI | 11 | unblocks everything that has a second user; web tokens and gRPC machine tokens unchanged |
 | 1 | **V1** safe previews route (PDF page, video poster, non-Photos thumbnails, Immich proxy) | 10 §G | independent of the rest; the triage cards need it |
 | 1 | **T1** tidy layout + proposer + read-only plan | 09 | pure function of the index and the verdicts; needs no identity |
-| 2 | **I2** users, groups, grants, `authz.Scope` in every query | 11 | before a partner gets access |
-| 2 | **I3** attribution, conflicts, undo, audit | 11 | prerequisite of triage with two people |
+| 2 | **I2** users, `authz.Scope` in every query (groups and grants were part of the plan and are not implemented: one owner per source, D241) | 11 | before a partner gets access |
+| 2 | **I3** attribution, undo, audit (disagreements between people no longer arise: one owner decides, D241) | 11 | prerequisite of triage with two people |
 | 2 | **V2** triage queue (impact order, cards, keyboard, bulk on similar siblings) | 10 §A | the main working surface |
 | 2 | **T2, T3** conflicts, state machine, staleness | 09 | |
 | 3 | **V3, V4, T4** dedup decisions, project catalogue, approval + revision + dry-run rendering | 10 §B–C, 09 | v1 ends here: *everything proposed and approved, nothing executed* |
