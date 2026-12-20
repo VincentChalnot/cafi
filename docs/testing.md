@@ -396,43 +396,49 @@ needs no Authentik.
 
 ## Identity: access control (I2)
 
+Each source has one owner and nobody else reads or decides on it (D240, D241; `docs/identity.md`). There are no grants, no
+groups and no delegation: what the tests check is that a person reaches only their own sources, and what a *narrowed*
+credential of the owner may do.
+
 - `internal/authz`: evaluation (allow and deny, whole path elements: `Perso` is not `Personal`, content
   implies browse, a deny of browse denies content, narrowing only reduces, `read` cap), roots and holes, the
   SQL condition (empty scope is FALSE, whole sources collapse to one `= ANY`, prefixes are escaped).
 - `internal/db/scope_lint_test.go`: every exported method of `DB` takes an `authz.Scope` or is listed with
   the reason it does not; a new method fails until classified. The same for `duplicates.Store`.
-- `internal/httpapi/authz_test.go` is the leak matrix. Two worlds are built from the same files, one with two
-  hidden subtrees (one of them under a visible folder, with a copy of a visible photo and a visible document
-  inside, the newest file of the source, a project, a classification and a taxonomy label of their own) and
-  one that never had them. The partner (group grant plus two user denies) sees of the first exactly what the
-  owner sees of the second, on every data endpoint with every order, filter and facet (about 90 requests:
-  sources, stats, dashboard, folders, children, files, export, classification, review, projects, taxonomy,
-  duplicates, blobs, search by name and by content), and no answer contains a word that exists only in the
-  hidden part. Also: hidden folders, blobs, categories and labels are "not found" for reading and acting and
-  nothing is recorded; a stranger sees nothing; viewer, reader and curator get what their permissions open;
-  a content-only deny keeps names; a prefix grant shows a subtree as the tree (no parent); narrowed and
-  disabled tokens; the figures above a hole (counts, sizes, MIME types, dates, folder count).
-  Disabling the hole adjustment makes 18 of these fail.
-- Groups: membership follows the provider's claim at login and revalidation, hand-made members and groups are
-  left alone, and a grant to the group follows.
+- `internal/httpapi/authz_test.go` is the leak matrix. The owner has two hidden-looking subtrees (`Perso`, and
+  `docs/Confidentiel` under a visible folder), a partner owns another source (some of its files have the same digests as
+  the owner's) and a stranger owns nothing. `TestAnotherPersonSeesNothingOfTheOwnersWorld` checks that the partner and the
+  stranger get, on every data endpoint with every order, filter and facet (about 90 requests: sources, stats, dashboard,
+  folders, children, files, export, classification, review, projects, taxonomy, duplicates, blobs, search by name and by
+  content), only their own, and that no answer contains a word that exists only in the owner's part
+  (`TestTheSameDigestInTwoInventoriesLeaksNothing`: the same digest in two inventories is two blobs). Another owner's folders,
+  blobs, categories and labels are "not found" for reading and acting and nothing is recorded
+  (`TestAnotherOwnersFoldersAreNotFound`).
+- `TestNarrowedAndDisabledTokens`: a narrowed web token of the owner shows its subtree as the tree (no parent), finds nothing
+  outside it, has no content or decide permission it was not given; a narrowing onto somebody else's source gives nothing and
+  an empty narrowing is the narrowest; disabling the user stops their tokens once the verdict cache (a minute) expires.
+- Spaces (what people give each other instead of grants, D242): `internal/httpapi/spaces_test.go`.
 
-## Identity: attribution, conflicts, audit (I3)
+## Identity: attribution, undo, audit (I3)
 
-- `internal/httpapi/attribution_test.go`: two people decide the same folder (both in the history with their names,
-  the latest effective, the disagreement listed with both sides and their notes, closed by either, `voyage` and `Voyages`
-  being the same theme, `conflict_resolved` audited); undo (the previous verdict returns, history keeps its rows,
-  author or administrator only, refused after a newer decision, once, for a model, for a hidden folder, without the decide
-  permission, and the model's verdict comes back when the last human one is undone); batch undo leaving alone the node
-  decided since; `owner_priority` (the owner's decision holds against a newer one, in the tree as in the detail, until he
-  changes it) and the default policy; the migration (existing human decisions become the owner's, model decisions keep no
-  author, decisions stay append-only); the audit log (who reads it, rows of administrators and one's own, filters, JSON
-  lines, no credential, query text, theme or content in any row, the query as a digest).
-- `TestAuthEventsAreAudited` (fake provider): login, second login, provisioning, group sync, `login_denied`,
-  `bearer_rejected`, `identity_linked`, `session_revoked`, `logout`, each exactly once, with no cookie, CSRF token or access token.
-- `cmd/cafi-server`: the operator's commands (`group`, `grant add|list|rm --effective`, `policy`, `user disable|enable`,
-  `webtoken create --narrow|revoke`, `audit purge`) against a database: the effective-rights report names the origin of
-  each right, bad input is refused, each action leaves one `cli` row without a secret, the log refuses `UPDATE` and `DELETE`,
-  a retention under 400 days is refused and the purge is itself logged.
+One person decides a source's folders, its owner (D241). Disagreements between people no longer arise; the endpoint that
+listed them is kept for decisions made before the ownership change and is empty afterwards.
+
+- `internal/httpapi/attribution_test.go`: `TestOnlyTheOwnerDecidesAndItIsAttributed` (the owner decides a folder twice: both
+  rows are in the history with his name and the latest is effective, `conflicts` is empty, the partner cannot decide on or
+  read the folder, `decision` is audited); undo (`TestUndoRestoresThePreviousVerdictWithoutRewritingHistory`: the previous
+  verdict returns, history keeps its rows, conflict after a newer decision, once (a second undo is a conflict), and for a model's decision; not found for another
+  person and for an unknown id; the model's verdict comes back when the last human one is undone); `TestUndoingABatchRespectsLaterDecisions`
+  (a batch undo leaves alone the node decided since); `TestMigrationAttributesExistingHumanDecisionsToTheOwner` (existing
+  human decisions become the owner's, model decisions keep no author, decisions stay append-only);
+  `TestTheAuditLogIsReadByWhoMayAndHoldsNoSecret` (who reads it, filters, JSON lines, no credential, query text, theme or
+  content in any row, the query as a digest).
+- `TestAuthEventsAreAudited` (fake provider): login, second login, provisioning, `login_denied`, `bearer_rejected`,
+  `identity_linked`, `session_revoked`, `logout`, each exactly once, with no cookie, CSRF token or access token.
+- `cmd/cafi-server` (`TestSourceRetirementAndTheAuditTrailOfTheOperator`): the operator's commands (`source add|remove`,
+  `user disable|enable`, `webtoken create --narrow|revoke`) against a database: each action leaves one `cli` row without a
+  secret, the log refuses `UPDATE` and `DELETE`; `audit purge` refuses a retention under 400 days and is itself logged.
+  The commands `group`, `grant` and `policy` no longer exist (D241).
 
 ## Tidy plans (T1–T4)
 
