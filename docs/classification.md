@@ -61,6 +61,12 @@ or a file of a mixed folder), kind (`project`, `thematic_block`, `mixed`, `file`
 `human`), prompt version, model, input hash, summary version, *needs review*,
 date. The view `current_decisions` gives the effective one: **a human decision
 beats everything**, otherwise the latest.
+The effective decision of every *folder* is also stored, in `folder_current_decisions`
+(one row per folder: the id of the decision that wins). It is derived, never edited: triggers
+recompute a folder's row in the transaction that writes a decision or an undo (and a source's rows when its
+decision policy changes or it is retired), so the lists that read many folders at once do not
+recompute it. `cafi-server classify rebuild-current [--source S]` recomputes it from the history
+(`--check` only counts the folders where it differs). D301.
 
 - `marker`: the baseline verdict on a detected project root (theme from the tool:
   "Montage vidéo", "Développement logiciel"...), recorded before the model runs.
