@@ -216,7 +216,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 	} else if lr != nil {
 		rescan = map[string]any{"at": lr.At.UTC().Format(time.RFC3339), "changed": lr.Changed, "requeued": lr.Requeued, "flagged": lr.Flagged, "baselined": lr.Baseline}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	return writeJSONRevalidated(w, r, map[string]any{
 		"source": source,
 		"inventory": map[string]any{
 			"paths": st.Paths, "blobs": st.Blobs, "total_bytes": st.TotalBytes, "folders": folders, "folders_stale_sources": st.FoldersStaleCount,
@@ -233,7 +233,6 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 		"llm":    llmState,
 		"rescan": rescan,
 	})
-	return nil
 }
 
 func rfc3339Ptr2(t *time.Time) *string {

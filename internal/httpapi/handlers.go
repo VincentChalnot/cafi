@@ -139,8 +139,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request, p *authn.Princi
 			Owner:          src.Owner, Roots: src.Roots, Sync: toSyncDTO(src.Sync),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
-	return nil
+	return writeJSONRevalidated(w, r, map[string]any{"sources": out})
 }
 
 // sourceOnline says whether a client is attached right now for this source

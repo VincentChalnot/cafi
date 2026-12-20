@@ -820,11 +820,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The user's sources with counters, ordered by code */
+        /**
+         * The user's sources with counters, ordered by code
+         * @description Tagged with an `ETag` (a digest of the answer the caller gets) and `Cache-Control private, no-cache`; send it back in `If-None-Match` to poll cheaply.
+         */
         get: {
             parameters: {
                 query?: never;
-                header?: never;
+                header?: {
+                    /** @description The `ETag` of a previous answer: if it still matches, the answer is 304 with no body */
+                    "If-None-Match"?: string;
+                };
                 path?: never;
                 cookie?: never;
             };
@@ -833,6 +839,7 @@ export interface paths {
                 /** @description Sources */
                 200: {
                     headers: {
+                        ETag?: string;
                         [name: string]: unknown;
                     };
                     content: {
@@ -840,6 +847,14 @@ export interface paths {
                             sources: components["schemas"]["Source"][];
                         };
                     };
+                };
+                /** @description Unchanged since the `ETag` given */
+                304: {
+                    headers: {
+                        ETag?: string;
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 401: components["responses"]["Error"];
             };
@@ -2097,13 +2112,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Progress of the pipeline (inventoried, extracted, embedded, classified), the queues and the state of the model endpoint */
+        /**
+         * Progress of the pipeline (inventoried, extracted, embedded, classified), the queues and the state of the model endpoint
+         * @description Tagged with an `ETag` (a digest of the answer the caller gets) and `Cache-Control private, no-cache`; send it back in `If-None-Match` to poll cheaply.
+         */
         get: {
             parameters: {
                 query?: {
                     source?: string;
                 };
-                header?: never;
+                header?: {
+                    /** @description The `ETag` of a previous answer: if it still matches, the answer is 304 with no body */
+                    "If-None-Match"?: string;
+                };
                 path?: never;
                 cookie?: never;
             };
@@ -2112,11 +2133,20 @@ export interface paths {
                 /** @description The dashboard */
                 200: {
                     headers: {
+                        ETag?: string;
                         [name: string]: unknown;
                     };
                     content: {
                         "application/json": components["schemas"]["Dashboard"];
                     };
+                };
+                /** @description Unchanged since the `ETag` given */
+                304: {
+                    headers: {
+                        ETag?: string;
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 404: components["responses"]["Error"];
             };
