@@ -270,6 +270,9 @@ func probes() []probe {
 	for _, q := range []string{"", "?stage=extraction", "?stage=classification", "?stage=embedding", "?source=home", "?limit=1"} {
 		get("index failures"+q, fixed("/api/v1/index/failures"+q))
 	}
+	for _, q := range []string{"category_id=1", "category_id=2", "label=divorce", "label=Factures"} {
+		get("review by theme "+q, fixed("/api/v1/classification/review?"+q))
+	}
 	get("taxonomy", fixed("/api/v1/taxonomy"))
 	get("duplicates", fixed("/api/v1/duplicates"))
 	get("duplicates of a source", fixed("/api/v1/duplicates?source=home"))

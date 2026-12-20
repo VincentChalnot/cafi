@@ -1527,7 +1527,7 @@ export interface paths {
         };
         /**
          * Folders to review, by filter
-         * @description Folders worth a verdict (they hold files and are not inside a project). Human-decided folders are in `all` only. Each folder's `classification` carries the `reasons` of its decision, so a list can be read without opening every folder.
+         * @description Folders worth a verdict (they hold files and are not inside a project). Human-decided folders are in `all` only. Each folder's `classification` carries the `reasons` of its decision, so a list can be read without opening every folder. `category_id` or `label` narrows the list (and its `counts`) to the folders carrying a theme, paged like any list.
          */
         get: {
             parameters: {
@@ -1537,6 +1537,10 @@ export interface paths {
                     path?: string;
                     filter?: "all" | "unclassified" | "low_confidence" | "disagreement" | "needs_review" | "candidates";
                     kind?: "project" | "thematic_block" | "mixed" | "unknown";
+                    /** @description Only the folders whose theme is one of the labels of this category of the caller's taxonomy (`404` when it is not theirs). Not with `label` */
+                    category_id?: number;
+                    /** @description Only the folders whose theme is this label (case, accents and spacing folded as the taxonomy does; a plural is another label). Not with `category_id` */
+                    label?: string;
                     /** @description For `low_confidence`: verdicts under this confidence */
                     max_confidence?: number;
                     limit?: number;
@@ -1557,6 +1561,7 @@ export interface paths {
                         "application/json": components["schemas"]["ReviewList"];
                     };
                 };
+                404: components["responses"]["Error"];
                 422: components["responses"]["Error"];
             };
         };
