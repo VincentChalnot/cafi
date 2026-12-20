@@ -39,30 +39,84 @@ func (s *Server) sourceFolder(w http.ResponseWriter, r *http.Request, p *authn.P
 	if perr != nil {
 		return perr
 	}
-	code := r.PathValue("code")
+	f, e := s.folderAtPath(r, p, r.PathValue("code"), path, sid)
+	if e != nil {
+		return e
+	}
+	writeJSON(w, http.StatusOK, s.toFolderDTO(*f))
+	return nil
+}
+
+// folderAtPath resolves a source code and a normalised path to a folder the caller may see (sid, when not 0, must
+// be the id of its source).
+func (s *Server) folderAtPath(r *http.Request, p *authn.Principal, code, path string, sid int) (*db.Folder, *apiError) {
 	f, err := s.cfg.DB.GetFolderByPath(r.Context(), p.Access, code, path)
 	switch {
 	case err == nil:
 		if sid != 0 && sid != f.SourceID {
-			return errf(404, CodeFolderNotFound, "no such folder")
+			return nil, errf(404, CodeFolderNotFound, "no such folder")
 		}
-		writeJSON(w, http.StatusOK, s.toFolderDTO(*f))
-		return nil
+		return f, nil
 	case !errors.Is(err, db.ErrNotFound):
-		return internalErr(err)
+		return nil, internalErr(err)
 	}
 	// Distinguish "unknown source", "folders not computed yet" and "no such folder".
 	st, err := s.cfg.DB.GetSourceFolderState(r.Context(), p.Access, code)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
-		return errf(http.StatusNotFound, CodeSourceNotFound, "no such source").with("source", code)
+		return nil, errf(http.StatusNotFound, CodeSourceNotFound, "no such source").with("source", code)
 	case err != nil:
-		return internalErr(err)
+		return nil, internalErr(err)
 	case st.FoldersBuiltAt == nil:
-		return errf(http.StatusConflict, CodeFoldersNotBuilt, "the folder statistics of this source are not computed yet; retry shortly").
+		return nil, errf(http.StatusConflict, CodeFoldersNotBuilt, "the folder statistics of this source are not computed yet; retry shortly").
 			with("source", code)
 	}
-	return errf(http.StatusNotFound, CodeFolderNotFound, "no such folder").with("source", code).with("path", path)
+	return nil, errf(http.StatusNotFound, CodeFolderNotFound, "no such folder").with("source", code).with("path", path)
+}
+
+// GET /api/v1/sources/{code}/folder/chain?path=&order=&limit=
+//
+// The folders from the top of what the caller sees down to the folder at path, each with its direct sub-folders
+// (the first limit in order): everything a client needs to draw a tree opened on a deep path, in one request.
+func (s *Server) sourceFolderChain(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
+	q := newQuery(r, "path", "source_id", "order", "limit")
+	sid := q.integer("source_id", 0, 1, 1<<31-1)
+	order := q.enum("order", "name", "name", "-size", "-file_count", "-mtime")
+	limit := q.integer("limit", 100, 1, 500)
+	if q.err != nil {
+		return q.err
+	}
+	path, perr := normalizePath(q.str("path"))
+	if perr != nil {
+		return perr
+	}
+	f, e := s.folderAtPath(r, p, r.PathValue("code"), path, sid)
+	if e != nil {
+		return e
+	}
+	ancestors, err := s.cfg.DB.FolderAncestors(r.Context(), p.Access, f)
+	if err != nil {
+		return internalErr(err)
+	}
+	type level struct {
+		Folder   folderDTO   `json:"folder"`
+		Children []folderDTO `json:"children"`
+		Total    int         `json:"total"`
+	}
+	levels := make([]level, 0, len(ancestors)+1)
+	for _, fo := range append(ancestors, *f) {
+		kids, err := s.cfg.DB.ListChildFolders(r.Context(), p.Access, &fo, order, limit, 0)
+		if err != nil {
+			return internalErr(err)
+		}
+		lv := level{Folder: s.toFolderDTO(fo), Children: make([]folderDTO, 0, len(kids)), Total: fo.FolderCount}
+		for _, k := range kids {
+			lv.Children = append(lv.Children, s.toFolderDTO(k))
+		}
+		levels = append(levels, lv)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"order": order, "levels": levels})
+	return nil
 }
 
 // GET /api/v1/folders/{id}

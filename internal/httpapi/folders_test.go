@@ -152,6 +152,52 @@ func TestFolderFilesOrderAndFilters(t *testing.T) {
 	}
 }
 
+// A tree opened on a deep path comes in one request: the levels are the folders and sub-folders the per-level requests give.
+func TestFolderChain(t *testing.T) {
+	e := newEnv(t, nil)
+	chain := e.get("/api/v1/sources/home/folder/chain?path=" + url.QueryEscape("/docs/Impôts/"))
+	e.expect(chain, 200, "")
+	levels := list(chain.body["levels"])
+	if chain.body["order"] != "name" || len(levels) != 3 {
+		t.Fatalf("chain: %s", chain.raw)
+	}
+	for i, path := range []string{"", "docs", "docs/Impôts"} {
+		lv := levels[i].(map[string]any)
+		folder := lv["folder"].(map[string]any)
+		want := e.folder("home", path)
+		if folder["id"] != want["id"] || folder["path"] != path {
+			t.Errorf("level %d is %v, want %q", i, folder["path"], path)
+		}
+		kids := e.get("/api/v1/folders/" + itoa(int(want["id"].(float64))) + "/children")
+		if names(lv["children"], "path") != names(kids.body["folders"], "path") || lv["total"] != kids.body["total"] {
+			t.Errorf("level %d children: %v, want %v", i, lv["children"], kids.body["folders"])
+		}
+	}
+	if got := names(levels[0].(map[string]any)["children"], "name"); got != "Downloads|Photos|code|docs" {
+		t.Errorf("root children: %s", got)
+	}
+	// order and limit apply to every level; total still counts them all.
+	page := e.get("/api/v1/sources/home/folder/chain?path=docs&order=-size&limit=2")
+	e.expect(page, 200, "")
+	root := list(page.body["levels"])[0].(map[string]any)
+	if page.body["order"] != "-size" || names(root["children"], "name") != "docs|Downloads" || root["total"] != float64(4) {
+		t.Errorf("root level: %v", root)
+	}
+	// The root is a chain of one level.
+	one := e.get("/api/v1/sources/home/folder/chain")
+	e.expect(one, 200, "")
+	if len(list(one.body["levels"])) != 1 {
+		t.Errorf("root chain: %s", one.raw)
+	}
+	// The errors of the folder lookup.
+	e.expect(e.get("/api/v1/sources/nowhere/folder/chain"), 404, CodeSourceNotFound)
+	e.expect(e.get("/api/v1/sources/home/folder/chain?path=docs/missing"), 404, CodeFolderNotFound)
+	e.expect(e.get("/api/v1/sources/home/folder/chain?path=a/../b"), 422, CodeInvalidQuery)
+	e.expect(e.get("/api/v1/sources/home/folder/chain?limit=0"), 422, CodeInvalidQuery)
+	e.expect(e.get("/api/v1/sources/home/folder/chain?order=colour"), 422, CodeInvalidQuery)
+	e.expect(e.get("/api/v1/sources/home/folder/chain?bogus=1"), 400, CodeBadRequest)
+}
+
 func TestFolderMarkers(t *testing.T) {
 	e := newEnv(t, nil)
 	ctx := context.Background()

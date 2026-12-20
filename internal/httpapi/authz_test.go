@@ -232,6 +232,7 @@ func probes() []probe {
 	get("dashboard of a source", fixed("/api/v1/dashboard?source=home"))
 	for _, p := range []string{"", "docs", "docs/2024", "Photos"} {
 		get("folder "+p, func(w *world) string { return "/api/v1/sources/home/folder?path=" + url.QueryEscape(p) })
+		get("chain to "+p, func(w *world) string { return "/api/v1/sources/home/folder/chain?path=" + url.QueryEscape(p) })
 	}
 	for _, p := range []string{"", "docs"} {
 		for _, order := range []string{"name", "-size", "-file_count", "-mtime"} {
@@ -414,6 +415,13 @@ func TestNarrowedAndDisabledTokens(t *testing.T) {
 	}
 	w.expect(w.do("GET", "/api/v1/sources/home/folder?path=Photos", "", narrow), 404, CodeFolderNotFound)
 	w.expect(w.do("GET", "/api/v1/sources/home/folder?path=docs", "", narrow), 404, CodeFolderNotFound)
+	// The chain of a narrowed token starts at the top of its subtree and names nothing above it.
+	if r := w.do("GET", "/api/v1/sources/home/folder/chain?path=docs/2024", "", narrow); r.status != 200 || len(list(r.body["levels"])) != 1 ||
+		list(r.body["levels"])[0].(map[string]any)["folder"].(map[string]any)["path"] != "docs/2024" {
+		t.Errorf("narrowed chain: %s", r.raw)
+	}
+	w.expect(w.do("GET", "/api/v1/sources/home/folder/chain?path=docs", "", narrow), 404, CodeFolderNotFound)
+	w.expect(w.do("GET", "/api/v1/sources/home/folder/chain?path=Photos", "", narrow), 404, CodeFolderNotFound)
 	if n := w.searchTotal(narrow, `{"q":"IMG_2041"}`); n != 0 {
 		t.Errorf("the narrowed token finds %v outside its subtree", n)
 	}

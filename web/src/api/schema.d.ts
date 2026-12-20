@@ -897,6 +897,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sources/{code}/folder/chain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The folders from the top of what the caller sees down to a path, each with its sub-folders, in one request
+         * @description For a client that opens a tree on a deep path: `levels` run from the source root (or, when the caller sees only
+         *     part of the source, from the topmost folder they see) down to the folder at `path`, which is the last level.
+         *     Each level carries its folder and its first `limit` direct sub-folders in `order`; `total` is the number of
+         *     sub-folders, so a client knows when a level needs more pages (`GET /folders/{id}/children?offset=`).
+         *     Errors are those of `GET /sources/{code}/folder`.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    source_id?: number;
+                    /** @description Folder path relative to the source root; slashes around it are ignored */
+                    path?: string;
+                    /** @description Order of the sub-folders of every level, as for `/folders/{id}/children` */
+                    order?: "name" | "-size" | "-file_count" | "-mtime";
+                    /** @description Sub-folders returned per level */
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    code: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The levels */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["FolderChain"];
+                    };
+                };
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects": {
         parameters: {
             query?: never;
@@ -3808,6 +3864,17 @@ export interface components {
             stale: boolean;
             /** Format: date-time */
             computed_at: string;
+        };
+        FolderChain: {
+            /** @enum {string} */
+            order: "name" | "-size" | "-file_count" | "-mtime";
+            /** @description From the topmost visible folder down to the requested one (the last) */
+            levels: {
+                folder: components["schemas"]["Folder"];
+                children: components["schemas"]["Folder"][];
+                /** @description Direct sub-folders of `folder` (`children` holds at most `limit` of them) */
+                total: number;
+            }[];
         };
         /** @description Project detection result; null for a folder that is not in a project */
         Project: {

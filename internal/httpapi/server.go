@@ -219,6 +219,7 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/v1/session", h: s.session},
 		{pattern: "GET /api/v1/sources", h: s.sources},
 		{pattern: "GET /api/v1/sources/{code}/folder", h: s.sourceFolder},
+		{pattern: "GET /api/v1/sources/{code}/folder/chain", h: s.sourceFolderChain},
 		{pattern: "GET /api/v1/stats", h: s.stats},
 		{pattern: "POST /api/v1/search", h: s.search},
 		{pattern: "GET /api/v1/blobs/{blake3}", h: s.blob},

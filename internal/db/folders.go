@@ -578,6 +578,31 @@ func (d *DB) GetFolderByPath(ctx context.Context, sc authz.Scope, sourceCode, pa
 		  ORDER BY (s.user_id = `+a.add(sc.UserID)+`) DESC, s.id LIMIT 1`, a.vals...))
 }
 
+// FolderAncestors returns the folders above f that the scope shows, the topmost
+// first: the root of the source when it is visible, otherwise the first folder a
+// grant starts at. f itself is not part of it.
+func (d *DB) FolderAncestors(ctx context.Context, sc authz.Scope, f *Folder) ([]Folder, error) {
+	if f.Depth == 0 {
+		return nil, nil
+	}
+	paths := make([]string, 0, f.Depth)
+	paths = append(paths, "")
+	for i := 0; i < len(f.Path); i++ {
+		if f.Path[i] == '/' {
+			paths = append(paths, f.Path[:i])
+		}
+	}
+	var a sqlArgs
+	rows, err := d.Pool.Query(ctx,
+		`SELECT `+folderColumns+` `+folderFrom+`
+		  WHERE f.source_id = `+a.add(f.SourceID)+` AND f.path = ANY(`+a.add(paths)+`) AND `+sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")+`
+		  ORDER BY f.depth`, a.vals...)
+	if err != nil {
+		return nil, err
+	}
+	return d.collectFolders(ctx, sc, rows)
+}
+
 // FolderOrders maps the documented order values to SQL.
 var FolderOrders = map[string]string{
 	"name":        `f.name COLLATE "C", f.id`,
