@@ -221,7 +221,7 @@ func (s *Service) Step(ctx context.Context) (int, error) {
 		delete(byBlob, c.BlobID)
 		if why, ok := bad[c.BlobID]; ok {
 			s.Log.Warn("a blob cannot be embedded", "blob", c.BlobID, "why", why)
-			if err := s.DB.HardFailEmbed(bg, c, why); err != nil {
+			if err := s.DB.HardFailEmbed(bg, c, db.ClassRejectedInput, why); err != nil {
 				s.Log.Warn("recording an embedding failure", "blob", c.BlobID, "error", err)
 			}
 			return
@@ -233,7 +233,7 @@ func (s *Service) Step(ctx context.Context) (int, error) {
 			s.Log.Info("the content changed while embedding: the vectors are not stored, the blob is embedded again", "blob", c.BlobID)
 		default:
 			s.Log.Warn("storing embeddings", "blob", c.BlobID, "error", err)
-			if _, ferr := s.DB.FailEmbed(bg, c, time.Minute, s.cfg.MaxAttempts, err.Error()); ferr != nil && !errors.Is(ferr, db.ErrLostEmbedClaim) {
+			if _, ferr := s.DB.FailEmbed(bg, c, time.Minute, s.cfg.MaxAttempts, db.ClassStorageError, err.Error()); ferr != nil && !errors.Is(ferr, db.ErrLostEmbedClaim) {
 				s.Log.Warn("recording an embedding failure", "blob", c.BlobID, "error", ferr)
 			}
 		}
@@ -256,7 +256,7 @@ func (s *Service) Step(ctx context.Context) (int, error) {
 			var dim *DimensionError
 			if errors.As(err, &dim) {
 				for _, c := range claims {
-					_ = s.DB.HardFailEmbed(bg, c, err.Error())
+					_ = s.DB.HardFailEmbed(bg, c, db.ClassServiceError, err.Error())
 				}
 			} else {
 				_ = s.DB.ReleaseEmbed(bg, claims, time.Duration(s.cfg.PollInterval)/4)

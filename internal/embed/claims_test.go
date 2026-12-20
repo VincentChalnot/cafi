@@ -39,11 +39,11 @@ func TestAStaleEmbeddingWorkerCannotOverwriteTheNewerClaim(t *testing.T) {
 			return s.d.StoreEmbeddings(ctx, c, s.svc.Model.ID, v)
 		},
 		"failure": func(s *stack, c db.EmbedClaim, _ []db.ChunkVector) error {
-			_, err := s.d.FailEmbed(ctx, c, time.Minute, 3, "late failure")
+			_, err := s.d.FailEmbed(ctx, c, time.Minute, 3, db.ClassOther, "late failure")
 			return err
 		},
 		"hard failure": func(s *stack, c db.EmbedClaim, _ []db.ChunkVector) error {
-			return s.d.HardFailEmbed(ctx, c, "late failure")
+			return s.d.HardFailEmbed(ctx, c, db.ClassOther, "late failure")
 		},
 		"release": func(s *stack, c db.EmbedClaim, _ []db.ChunkVector) error {
 			if err := s.d.ReleaseEmbed(ctx, []db.EmbedClaim{c}, 0); err != nil {

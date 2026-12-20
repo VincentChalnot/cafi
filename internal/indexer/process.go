@@ -1,10 +1,12 @@
 package indexer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -73,6 +75,7 @@ func (s *Service) process(ctx context.Context, c *db.Claim, staged bool) {
 	in := processors.Input{Path: path, MIME: c.Mime, Blake3: c.Blake3, Size: c.Size, Filename: c.Filename}
 
 	var failures []string
+	class := "" // of the first failure
 	for _, p := range procs {
 		if ctx.Err() != nil {
 			_ = d.Release(context.WithoutCancel(ctx), c)
@@ -80,7 +83,7 @@ func (s *Service) process(ctx context.Context, c *db.Claim, staged bool) {
 		}
 		why, err := s.skipReason(ctx, c.BlobID, p)
 		if err != nil {
-			_, rerr := d.Retry(ctx2(ctx), c, failedRetry, s.opts.MaxAttempts, err.Error())
+			_, rerr := d.Retry(ctx2(ctx), c, failedRetry, s.opts.MaxAttempts, db.ClassStorageError, err.Error())
 			s.settle(ctx, c, rerr)
 			return
 		}
@@ -96,6 +99,7 @@ func (s *Service) process(ctx context.Context, c *db.Claim, staged bool) {
 		case err == nil:
 			if err := d.StoreClaimResult(ctx, c, toResult(p, res)); err != nil {
 				failures = append(failures, fmt.Sprintf("%s: storing the result: %v", p.Code, err))
+				class = cmp.Or(class, db.ClassStorageError)
 				_ = d.RecordError(ctx2(ctx), c, p.Code, db.StepPersist, err.Error())
 			}
 		case errors.Is(err, processors.ErrNotApplicable):
@@ -110,15 +114,34 @@ func (s *Service) process(ctx context.Context, c *db.Claim, staged bool) {
 				msg += ": " + strings.TrimSpace(res.Stderr)
 			}
 			failures = append(failures, p.Code+": "+firstLine(msg))
+			class = cmp.Or(class, processorClass(err))
 			_ = d.RecordError(ctx2(ctx), c, p.Code, db.StepProcess, msg)
 			_ = d.RecordRun(ctx2(ctx), c, p.Code, p.Hash(), "failed", 0)
 		}
 	}
 	if len(failures) > 0 {
-		s.settle(ctx, c, d.MarkFailed(ctx2(ctx), c, strings.Join(failures, "; ")))
+		s.settle(ctx, c, d.MarkFailed(ctx2(ctx), c, class, strings.Join(failures, "; ")))
 		return
 	}
 	s.settle(ctx, c, d.MarkDone(ctx2(ctx), c))
+}
+
+// processorClass is the class of a processor's failure (db.Class constants).
+func processorClass(err error) string {
+	var exit *exec.ExitError
+	switch {
+	case errors.Is(err, processors.ErrTimeout):
+		return db.ClassTimeout
+	case errors.Is(err, processors.ErrOutputLimit):
+		return db.ClassOutputLimit
+	case errors.Is(err, processors.ErrToolMissing):
+		return db.ClassToolMissing
+	case errors.Is(err, processors.ErrNoOutput):
+		return db.ClassNoOutput
+	case errors.As(err, &exit):
+		return db.ClassToolError
+	}
+	return db.ClassOther
 }
 
 // ctx2 is a context that outlives the shutdown signal, for the writes that
@@ -197,19 +220,19 @@ func (s *Service) acquireFailed(ctx context.Context, c *db.Claim, err error) {
 		_ = d.AwaitSource(bg, c, err.Error())
 	case errors.Is(err, staging.ErrUnsafePath):
 		_ = d.RecordError(bg, c, "", db.StepAcquire, err.Error())
-		_ = d.MarkFailed(bg, c, err.Error())
+		_ = d.MarkFailed(bg, c, db.ClassUnsafePath, err.Error())
 	case errors.Is(err, staging.ErrChanged):
 		// A scan will give the path its new hash; this blob then has no path left
 		// and the sweep skips it.
 		_ = d.RecordError(bg, c, "", db.StepVerify, err.Error())
-		_, _ = d.Retry(bg, c, changedRetry, s.opts.MaxAttempts, err.Error())
+		_, _ = d.Retry(bg, c, changedRetry, s.opts.MaxAttempts, db.ClassSourceChanged, err.Error())
 	default:
 		_ = d.RecordError(bg, c, "", db.StepAcquire, err.Error())
-		delay := failedRetry
+		delay, class := failedRetry, db.ClassReadError
 		if errors.Is(err, fs.ErrNotExist) {
-			delay = changedRetry
+			delay, class = changedRetry, db.ClassSourceChanged
 		}
-		_, _ = d.Retry(bg, c, delay, s.opts.MaxAttempts, err.Error())
+		_, _ = d.Retry(bg, c, delay, s.opts.MaxAttempts, class, err.Error())
 	}
 }
 

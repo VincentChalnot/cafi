@@ -188,3 +188,42 @@ func TestIndexFailuresStayInTheCallersScope(t *testing.T) {
 		t.Errorf("a blob seen through a narrowed credential: %v", p)
 	}
 }
+
+// The error text of a failure never shows the server's own directories (the tool's message carries them), the
+// class is what the stage recorded, and a path cut by the length bound is not left half visible.
+func TestIndexFailuresHideServerPathsAndSayTheClass(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ServerDirs = []string{"/var/lib/cafi/staging", "/tmp"} })
+	raw := "pdftotext: exit status 1: Error: open /var/lib/cafi/staging/ab/cd.part: no such file; and /tmp/cafi-run-7/out.txt (kept docs/a.pdf)"
+	e.failedRow("index_queue", "blobB", "2024-01-05T12:00:00Z", raw, 0)
+	e.failedRow("index_queue", "blobF", "2024-01-04T12:00:00Z", strings.Repeat("x", 495)+" /var/lib/cafi/staging/ab/cd.part", 2)
+	if _, err := e.d.Pool.Exec(context.Background(), `UPDATE index_queue SET error_class = 'tool_error' WHERE blob_id = (SELECT id FROM blobs WHERE blake3 = 'blobB')`); err != nil {
+		t.Fatal(err)
+	}
+	e.failedFolder("docs/2024", "2024-03-01T08:00:00Z", "the model answered nothing usable", 2)
+
+	r := e.do("GET", "/api/v1/index/failures", "", e.token)
+	e.expect(r, 200, "")
+	e.validate("GET", "/api/v1/index/failures", "200", r)
+	byStage := map[string][]map[string]any{}
+	for _, it := range list(r.body["items"]) {
+		m := it.(map[string]any)
+		byStage[m["stage"].(string)] = append(byStage[m["stage"].(string)], m)
+	}
+	ex := byStage["extraction"]
+	if len(ex) != 2 {
+		t.Fatalf("extraction failures: %v", ex)
+	}
+	if got, want := ex[0]["error"], "pdftotext: exit status 1: Error: open <server path>: no such file; and <server path> (kept docs/a.pdf)"; got != want {
+		t.Fatalf("error text:\n got %v\nwant %v", got, want)
+	}
+	if ex[0]["error_class"] != "tool_error" || ex[1]["error_class"] != nil {
+		t.Fatalf("classes: %v / %v", ex[0]["error_class"], ex[1]["error_class"])
+	}
+	// A path that starts before the 500-character cut is replaced before the cut, not shown half.
+	if got := ex[1]["error"].(string); strings.Contains(got, "/var") || strings.Contains(got, "staging") || len([]rune(got)) != 500 {
+		t.Fatalf("a path at the cut: %q", got[len(got)-30:])
+	}
+	if c := byStage["classification"][0]; c["error_class"] != nil || c["error"] != "the model answered nothing usable" {
+		t.Fatalf("classification: %v", c)
+	}
+}

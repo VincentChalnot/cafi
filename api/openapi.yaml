@@ -1449,7 +1449,7 @@ components:
         can_consolidate: { type: boolean }
     IndexFailure:
       type: object
-      required: [stage, source, path, path_count, blake3, size, mime_type, attempts, error, last_attempt_at]
+      required: [stage, source, path, path_count, blake3, size, mime_type, attempts, error, error_class, last_attempt_at]
       properties:
         stage: { type: string, enum: [extraction, embedding, classification] }
         source: { type: string, description: Source code }
@@ -1459,7 +1459,20 @@ components:
         size: { type: integer, format: int64, nullable: true }
         mime_type: { type: string, nullable: true }
         attempts: { type: integer }
-        error: { type: string, nullable: true, maxLength: 500 }
+        error: { type: string, nullable: true, maxLength: 500, description: "What the stage recorded, with the paths under the server's own directories replaced by `<server path>`" }
+        error_class:
+          type: string
+          nullable: true
+          description: |
+            Coarse class of the failure, set where it was recorded (the text is never parsed); null when the stage records none
+            (classification, and rows that failed before classes existed). Extraction: `timeout`, `output_limit` (a processor
+            ran over its time or output bounds), `tool_missing` (its executable was not found), `tool_error` (it exited with an
+            error: a damaged, encrypted or unsupported file looks like this), `no_output`, `read_error` (the file could not be
+            read or staged), `source_changed` (the file is gone, or no longer has the indexed content), `unsafe_path`,
+            `storage_error` (the result could not be stored), `interrupted` (the server restarted during the work),
+            `lease_expired` (the worker died or hung), `other`. Embedding: `rejected_input` (the service refuses a chunk),
+            `service_error` (it answered with a vector of the wrong size), `storage_error`. A client must tolerate a value it
+            does not know.
         last_attempt_at: { type: string, format: date-time }
     IndexFailureList:
       type: object

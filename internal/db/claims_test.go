@@ -105,11 +105,11 @@ func TestStaleWorkerCannotWriteOrSettleANewerClaim(t *testing.T) {
 	}
 	// Everything A does now is refused, whether it succeeded or failed.
 	stale := ProcessorResult{Code: "p", ConfigHash: "h", Status: "ok", Blocks: []Block{{Text: "A stale"}}}
-	_, retryErr := e.d.Retry(ctx, a, 0, 5, "x")
+	_, retryErr := e.d.Retry(ctx, a, 0, 5, ClassOther, "x")
 	for name, err := range map[string]error{
 		"store":   e.d.StoreClaimResult(ctx, a, stale),
 		"done":    e.d.MarkDone(ctx, a),
-		"failed":  e.d.MarkFailed(ctx, a, "x"),
+		"failed":  e.d.MarkFailed(ctx, a, ClassOther, "x"),
 		"skipped": e.d.MarkSkipped(ctx, a, "too_large"),
 		"retry":   retryErr,
 		"release": e.d.Release(ctx, a),
@@ -178,10 +178,10 @@ func TestPreviewBackfillKeepsTheExtractionFailure(t *testing.T) {
 	for name, settle := range map[string]func(*claimEnv, *Claim) error{
 		"preview made": func(e *claimEnv, c *Claim) error { return e.d.MarkDone(ctx, c) },
 		"preview failed": func(e *claimEnv, c *Claim) error {
-			return e.d.MarkFailed(ctx, c, "preview: boom")
+			return e.d.MarkFailed(ctx, c, ClassOther, "preview: boom")
 		},
 		"preview attempts exhausted": func(e *claimEnv, c *Claim) error {
-			failed, err := e.d.Retry(ctx, c, 0, 1, "preview: boom")
+			failed, err := e.d.Retry(ctx, c, 0, 1, ClassOther, "preview: boom")
 			if err == nil && !failed {
 				t.Error("the retry limit was not reached")
 			}
