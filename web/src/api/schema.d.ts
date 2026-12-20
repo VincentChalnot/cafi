@@ -1458,7 +1458,7 @@ export interface paths {
                     kind?: "project" | "thematic_block" | "mixed" | "unknown";
                     /** @description Only the folders whose theme is one of the labels of this category of the caller's taxonomy (`404` when it is not theirs). Not with `label` */
                     category_id?: number;
-                    /** @description Only the folders whose theme is this label (spelling, case, accents and plural folded as the taxonomy does). Not with `category_id` */
+                    /** @description Only the folders whose theme is this label (case, accents and spacing folded as the taxonomy does; a plural is another label). Not with `category_id` */
                     label?: string;
                     /** @description For `low_confidence`: verdicts under this confidence */
                     max_confidence?: number;
