@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -519,4 +520,74 @@ func TestAFlaggedHumanDecisionIsReportedAndCanBeConfirmedAgain(t *testing.T) {
 	if rs["at"] == nil || rs["flagged"] != float64(0) {
 		t.Errorf("rescan: %v", rs)
 	}
+}
+
+// category_id and label list the folders carrying a theme, paged, within what the caller sees; the counts follow.
+func TestReviewByCategoryAndLabel(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	e.decide("docs/2024", "thematic_block", "Factures", 0.9, "a")
+	e.decide("docs/2023", "thematic_block", "factures", 0.4, "b")        // another spelling of the same label
+	e.decide("docs/Factures EDF", "thematic_block", "Facture", 0.8, "c") // the plural folds
+	e.decide("Photos/2020", "thematic_block", "Voyage", 0.9, "d")
+	cat, err := e.d.CreateCategory(ctx, e.userID, "Comptabilité")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.d.AssignLabel(ctx, e.userID, classify.Normalize("Factures"), "Factures", &cat, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	paths := func(q string) (string, resp) {
+		r := e.get("/api/v1/classification/review?" + q)
+		e.expect(r, 200, "")
+		var out []string
+		for _, f := range list(r.body["folders"]) {
+			out = append(out, f.(map[string]any)["path"].(string))
+		}
+		sort.Strings(out)
+		return strings.Join(out, "|"), r
+	}
+	want := "docs/2023|docs/2024|docs/Factures EDF"
+	if got, r := paths(fmt.Sprintf("category_id=%d", cat)); got != want || r.body["total"] != float64(3) {
+		t.Errorf("by category: %s (%v)", got, r.body["total"])
+	}
+	if got, _ := paths("label=FACTURES"); got != want {
+		t.Errorf("by label, folded: %s", got)
+	}
+	if got, _ := paths("label=voyage"); got != "Photos/2020" {
+		t.Errorf("a label in no category: %s", got)
+	}
+	if got, _ := paths("label=nothing"); got != "" {
+		t.Errorf("an unknown label lists nothing: %q", got)
+	}
+	// Paging counts the folders of the theme, and the counts follow the theme.
+	r := e.get(fmt.Sprintf("/api/v1/classification/review?category_id=%d&limit=2&offset=2", cat))
+	e.expect(r, 200, "")
+	if r.body["total"] != float64(3) || len(list(r.body["folders"])) != 1 || r.body["counts"].(map[string]any)["all"] != float64(3) {
+		t.Errorf("page: %v", r.body)
+	}
+	// It combines with the other filters.
+	if got, _ := paths(fmt.Sprintf("category_id=%d&filter=low_confidence", cat)); got != "docs/2023" {
+		t.Errorf("with low_confidence: %s", got)
+	}
+	// A human decision changes the theme the folder carries.
+	if _, err := e.curatorFor(t).Correct(ctx, e.userID, e.home, db.NodeFolder, "docs/2023", db.KindBlock, "Voyage", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := paths(fmt.Sprintf("category_id=%d", cat)); got != "docs/2024|docs/Factures EDF" {
+		t.Errorf("after a correction: %s", got)
+	}
+	e.expect(e.get("/api/v1/classification/review?category_id=999"), 404, "not_found")
+	e.expect(e.get(fmt.Sprintf("/api/v1/classification/review?category_id=%d&label=x", cat)), 422, "invalid_query")
+	e.expect(e.get("/api/v1/classification/review?category_id=0"), 422, "invalid_query")
+	// Somebody else's category does not exist for the caller.
+	stranger, err := e.d.CreateUser(ctx, "stranger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.d.CreateCategory(ctx, stranger, "Autre")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.expect(e.get(fmt.Sprintf("/api/v1/classification/review?category_id=%d", other)), 404, "not_found")
 }

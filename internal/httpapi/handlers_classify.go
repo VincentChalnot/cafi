@@ -356,11 +356,16 @@ func (s *Server) prioritizeFolder(w http.ResponseWriter, r *http.Request, p *aut
 
 // GET /api/v1/classification/review
 func (s *Server) classificationReview(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
-	q := newQuery(r, "source", "path", "filter", "kind", "max_confidence", "limit", "offset")
+	q := newQuery(r, "source", "path", "filter", "kind", "category_id", "label", "max_confidence", "limit", "offset")
 	filter := q.enum("filter", db.ReviewAll, db.ReviewAll, db.ReviewUnclassified, db.ReviewLowConfidence, db.ReviewDisagreement, db.ReviewNeedsReview, db.ReviewCandidates)
 	kind := q.enum("kind", "", db.KindProject, db.KindBlock, db.KindMixed, db.KindUnknown)
 	limit := q.integer("limit", 100, 1, 500)
 	offset := q.integer("offset", 0, 0, 1_000_000)
+	categoryID := q.integer("category_id", 0, 1, 1<<30)
+	label := strings.TrimSpace(q.str("label"))
+	if categoryID != 0 && label != "" {
+		q.fail(errf(http.StatusUnprocessableEntity, CodeInvalidQuery, "category_id and label cannot be combined").with("parameter", "label"))
+	}
 	maxConf := 0.6
 	if v := q.str("max_confidence"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)
@@ -378,6 +383,16 @@ func (s *Server) classificationReview(w http.ResponseWriter, r *http.Request, p 
 	}
 	rf := db.ReviewFilter{Source: q.str("source"), Path: path, Filter: filter, Kind: kind, MaxConfidence: maxConf}
 	ctx := r.Context()
+	if categoryID != 0 || label != "" {
+		themes, err := s.curator.ThemesOf(ctx, p.Access, categoryID, label)
+		if errors.Is(err, db.ErrNotFound) {
+			return taxonomyError(err)
+		}
+		if err != nil {
+			return internalErr(err)
+		}
+		rf.ByTheme, rf.Themes = true, themes
+	}
 	folders, total, err := s.cfg.DB.ListReview(ctx, p.Access, rf, limit, offset)
 	if err != nil {
 		return internalErr(err)
