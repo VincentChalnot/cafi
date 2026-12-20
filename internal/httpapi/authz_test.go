@@ -252,6 +252,9 @@ func probes() []probe {
 		get("review "+f, fixed("/api/v1/classification/review?filter="+f))
 	}
 	get("review of a source", fixed("/api/v1/classification/review?source=home&path=docs"))
+	for _, q := range []string{"category_id=1", "category_id=2", "label=divorce", "label=Factures"} {
+		get("review by theme "+q, fixed("/api/v1/classification/review?"+q))
+	}
 	get("taxonomy", fixed("/api/v1/taxonomy"))
 	get("duplicates", fixed("/api/v1/duplicates"))
 	get("duplicates of a source", fixed("/api/v1/duplicates?source=home"))

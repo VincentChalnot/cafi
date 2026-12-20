@@ -98,6 +98,45 @@ type LabelView struct {
 // folders using each, and the labels in use that belong to no category yet, as the
 // scope sees them: counts are those of visible folders, and a label used only
 // below hidden folders is not shown, nor a category whose labels all are.
+// ThemesOf returns the spellings of the themes, as the effective decisions of the folders the scope shows write
+// them, that belong to a category of the caller (every label it holds) or, when categoryID is 0, that fold to the
+// label: the same match the taxonomy counts uses with. db.ErrNotFound when the category is not the caller's.
+func (c *Curator) ThemesOf(ctx context.Context, sc authz.Scope, categoryID int, label string) ([]string, error) {
+	keys := map[string]bool{}
+	if categoryID != 0 {
+		cats, _, err := c.DB.Taxonomy(ctx, sc.UserID)
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for _, cat := range cats {
+			if cat.ID != categoryID {
+				continue
+			}
+			found = true
+			for _, l := range cat.Labels {
+				keys[l.Label] = true
+			}
+		}
+		if !found {
+			return nil, db.ErrNotFound
+		}
+	} else {
+		keys[Normalize(label)] = true
+	}
+	uses, err := c.DB.VisibleThemeUses(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, u := range uses {
+		if keys[Normalize(u.Display)] {
+			out = append(out, u.Display)
+		}
+	}
+	return out, nil
+}
+
 func (c *Curator) TaxonomyView(ctx context.Context, sc authz.Scope) ([]CategoryView, []LabelView, error) {
 	cats, _, err := c.DB.Taxonomy(ctx, sc.UserID)
 	if err != nil {

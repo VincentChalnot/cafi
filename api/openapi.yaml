@@ -442,17 +442,20 @@ paths:
     get:
       tags: [classification]
       summary: Folders to review, by filter
-      description: Folders worth a verdict (they hold files and are not inside a project). Human-decided folders are in `all` only.
+      description: Folders worth a verdict (they hold files and are not inside a project). Human-decided folders are in `all` only. `category_id` or `label` narrows the list (and its `counts`) to the folders carrying a theme, paged like any list.
       parameters:
         - { name: source, in: query, schema: { type: string } }
         - { name: path, in: query, schema: { type: string }, description: This folder and below }
         - { name: filter, in: query, schema: { type: string, enum: [all, unclassified, low_confidence, disagreement, needs_review, candidates], default: all } }
         - { name: kind, in: query, schema: { type: string, enum: [project, thematic_block, mixed, unknown] } }
+        - { name: category_id, in: query, schema: { type: integer, minimum: 1 }, description: "Only the folders whose theme is one of the labels of this category of the caller's taxonomy (`404` when it is not theirs). Not with `label`" }
+        - { name: label, in: query, schema: { type: string }, description: "Only the folders whose theme is this label (case, accents and spacing folded as the taxonomy does; a plural is another label). Not with `category_id`" }
         - { name: max_confidence, in: query, schema: { type: number, minimum: 0, maximum: 1, default: 0.6 }, description: "For `low_confidence`: verdicts under this confidence" }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
         "200": { description: A page, content: { application/json: { schema: { $ref: "#/components/schemas/ReviewList" } } } }
+        "404": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /api/v1/classification/conflicts:
     get:

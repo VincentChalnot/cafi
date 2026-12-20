@@ -29,6 +29,10 @@ type ReviewFilter struct {
 	Filter        string
 	MaxConfidence float64 // for low_confidence
 	Kind          string  // optional: only this kind of effective decision
+	// ByTheme keeps the folders whose effective decision carries one of Themes (the theme as written, exactly).
+	// Empty Themes with ByTheme set matches nothing.
+	ByTheme bool
+	Themes  []string
 }
 
 // conditions builds the WHERE clause of a filter: folders worth a verdict in the
@@ -46,6 +50,13 @@ func (f ReviewFilter) conditions(sc authz.Scope, a *sqlArgs) (string, error) {
 	}
 	if f.Kind != "" {
 		w += ` AND cd.kind = ` + a.add(f.Kind)
+	}
+	if f.ByTheme {
+		themes := f.Themes
+		if themes == nil {
+			themes = []string{}
+		}
+		w += ` AND cd.theme = ANY(` + a.add(themes) + `)`
 	}
 	switch f.Filter {
 	case ReviewAll, "":
