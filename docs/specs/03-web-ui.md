@@ -4,30 +4,22 @@ A fully static bundle — HTML, CSS, JS, no server-side rendering, no build-time
 coupling to the backend. Deployable to any static host, an object store, or a
 directory behind the same reverse proxy as the API.
 
-> **Implementation status (C2).** `web/` is in this repository: TypeScript,
-> Svelte 5, Vite, client types generated from `api/openapi.yaml`
-> (`openapi-typescript` + `openapi-fetch`). Built so far: runtime `config.json`,
-> the token setup screen (validated against `GET /api/v1/session`, server
+> **Implementation status (C2).** The web UI is an external client in [VincentChalnot/cafi-webui](https://github.com/VincentChalnot/cafi-webui):
+> TypeScript, Svelte 5, Vite, client types generated from `api/openapi.yaml`
+> (`openapi-typescript` + `openapi-fetch`). The UI repo pins cafi as a git submodule and regenerates
+> its client in CI. Built so far: runtime `config.json`, the token setup screen (validated against `GET /api/v1/session`, server
 > message shown verbatim, 401 anywhere returns to it), the navigable folder tree
 > with project badges, and the project list (filters and sort on the server,
 > state in the URL). Search, sources and blob-detail screens come with later
 > milestones. `config.json`'s `api_base_url` may be given with or without the
-> `/api/v1` suffix. See `docs/decisions.md` D33 and `web/README.md`.
+> `/api/v1` suffix. See `docs/decisions.md` D275.
 
 ## 1. Repository and framework
 
-**Open question.** Two options:
-
-- **`web/` in this repository.** API and UI evolve together, one PR per feature,
-  one CI pipeline. The risk is discipline: it becomes tempting to add an
-  endpoint "for the UI".
-- **Separate repository.** Enforces the UI-agnostic boundary structurally — you
-  cannot casually reach into the server. Costs a coordinated release dance.
-
-Recommendation: `web/` in this repo, with the boundary enforced by review and
-by the rules in `02-web-api.md` §8 rather than by repository topology. A
-one-person project does not need the coordination overhead, and the phase map
-already keeps API and UI work in separate phases.
+**Decision (D275): separate repository [VincentChalnot/cafi-webui](https://github.com/VincentChalnot/cafi-webui).**
+The web UI is an external client that pins cafi as a git submodule, generates its client
+from `api/openapi.yaml` in CI, and evolves at its own pace. The contract is the OpenAPI
+document only; cafi CI no longer guards against API changes breaking the UI. See `docs/decisions.md` D275.
 
 Framework: whatever you are fastest in. The requirements are modest — one search
 box, a result list, a detail panel, a filter sidebar. Any of Svelte, Vue, React

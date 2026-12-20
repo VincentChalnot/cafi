@@ -50,8 +50,8 @@ deduplication tracking across multiple sources (a laptop, a NAS, …).
 - **Next** (specifications only, [roadmap](docs/architecture.md#7-roadmap-after-v1)): the tidy plan
   ([09](docs/specs/09-tidy-plan.md)), triage workflows and previews ([10](docs/specs/10-triage-workflows.md)),
   OIDC identity and multi-user ([11](docs/specs/11-identity-and-multi-user.md)), inbox filing and transfer ([12](docs/specs/12-inbox-filing-and-transfer.md)): every source has one owner and a private organization, shared as read-only spaces ([docs/spaces.md](docs/spaces.md)).
-- **HTTP API and web UI** — folder tree with statistics, search, project list
-  ([docs/api.md](docs/api.md), [`web/`](web/README.md)).
+- **HTTP API** — folder tree with statistics, search, project list
+  ([docs/api.md](docs/api.md)); the **web UI** is an external client ([VincentChalnot/cafi-webui](https://github.com/VincentChalnot/cafi-webui)).
 - **Content extraction** on the server with sandboxed, declarative processors
   (PDF text and Markdown, OCR only when there is no text layer, docx, odt, text),
   pulling file contents from remote clients under a per-session budget
@@ -352,7 +352,6 @@ Common tasks are defined in `mise.toml`:
 | `mise run fakellm` | Run the fake OpenAI-compatible LLM server. |
 | `mise run verify-client-migration` | Check, with real containers, that the client state can move to another machine. |
 | `mise run test-toolchain` | Run the content extraction acceptance tests against the real tools (OCR, poppler…) in a throwaway container ([docs/processors.md](docs/processors.md)). |
-| `mise run web-build` | Install, check, test and build the web UI into `web/dist` ([web/README.md](web/README.md)). |
 | `mise run smoke-api` | Check the HTTP API with real images and `curl` (web token life cycle and revocation included; `--skip-revocation` saves 65 s). |
 
 `mise run test` skips the integration tests so it stays green on a machine without
