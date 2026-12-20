@@ -46,6 +46,7 @@ var scopedMethods = []string{
 	"LastRescan",
 	"ListChildFolders",
 	"ListFolderFiles",
+	"FolderAncestors",
 	"ListReview",
 	"ListSourcesWithStats",
 	"PrioritizeSubtreeFor",

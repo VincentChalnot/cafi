@@ -134,6 +134,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | `GET /api/v1/sources` | The user's sources, by code, with `file_count`, `total_size`, `last_seen_at`, `online` (a client is attached for the source right now, serving downloads or only present: `cafi-client daemon --presence`; says nothing about originals, whose availability is per file), `folders_built_at`, `folders_stale` |
 | `GET /api/v1/stats` | Index-wide counters: paths, blobs, bytes, deduplicated bytes, queue by status, extraction coverage |
 | `GET /api/v1/sources/{code}/folder?path=` | The folder at `path` (the source root when empty) |
+| `GET /api/v1/sources/{code}/folder/chain?path=&order=&limit=` | The folders from the top of what the caller sees (the source root, or the first folder of their grant) down to `path`, each with its first `limit` sub-folders (≤ 500, 100) in `order` (as for `children`) and their `total`: a tree opened on a deep path in one request |
 | `GET /api/v1/folders/{id}` | One folder |
 | `GET /api/v1/folders/{id}/children?order=&limit=&offset=` | Direct sub-folders with their statistics. `order`: `name` (default, byte order), `-size`, `-file_count`, `-mtime`. `limit` ≤ 500 (100) |
 | `GET /api/v1/folders/{id}/files?limit=&offset=` | Files directly inside, ordered by filename (byte order) |
