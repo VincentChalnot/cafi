@@ -498,6 +498,7 @@ implementation made a choice the spec left open (full rationale in
   `GET /sources/{code}/folder`, `/folders/{id}`, `/folders/{id}/children`,
   `/folders/{id}/files` and `/folders?q=`. Statistics are derived data, recomputed
   per source after each sync session and by `cafi-server folders rebuild`.
+  `/sources/{code}/folder/chain` returns the folders down to a path with the sub-folders of each level, for a tree opened on a deep path in one request (D279).
 - **No `source_stats` table.** The per-source counters of §4.2 are read from the
   source's root folder, which already holds them; `folders_built_at` and
   `folders_stale` tell how fresh they are. `sources.last_seen_at` is updated on

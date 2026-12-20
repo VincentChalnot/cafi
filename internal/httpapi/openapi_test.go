@@ -200,6 +200,7 @@ func TestResponsesMatchOpenAPI(t *testing.T) {
 		{"GET", "/api/v1/sources", "/api/v1/sources", "", 200},
 		{"GET", "/api/v1/stats", "/api/v1/stats", "", 200},
 		{"GET", "/api/v1/sources/{code}/folder", "/api/v1/sources/home/folder?path=docs", "", 200},
+		{"GET", "/api/v1/sources/{code}/folder/chain", "/api/v1/sources/home/folder/chain?path=docs/2024&limit=2&order=-size", "", 200},
 		{"GET", "/api/v1/folders", "/api/v1/folders?q=docs", "", 200},
 		{"GET", "/api/v1/projects", "/api/v1/projects?role=any", "", 200},
 		{"GET", "/api/v1/folders/{id}", "/api/v1/folders/" + id, "", 200},

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/VincentChalnot/cafi/internal/authz"
 	"github.com/VincentChalnot/cafi/internal/testdb"
 )
 
@@ -332,4 +333,60 @@ func writeMarkers(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// The ancestors of a folder are the visible ones only, topmost first: a person who was given a subtree sees the chain
+// start at it, never at the folders above.
+func TestFolderAncestorsStartWhereTheScopeStarts(t *testing.T) {
+	ctx := context.Background()
+	d := New(testdb.Pool(t))
+	if err := d.RunMigrations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ownerID, sourceID := seedSource(t, d, []seedFile{
+		{"a/b/c/d", "x.txt", "h1", "text/plain", 1, 1},
+		{"a/b/c", "y.txt", "h2", "text/plain", 1, 1},
+		{"a", "z.txt", "h3", "text/plain", 1, 1},
+	})
+	if _, err := d.RebuildFolders(ctx, sourceID); err != nil {
+		t.Fatal(err)
+	}
+	guestID, err := d.CreateUser(ctx, "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := authz.Compile(ownerID, []int{sourceID}, nil, nil, false)
+	guest := authz.Compile(guestID, nil, []authz.Grant{{SourceID: sourceID, Prefix: "a/b", Perms: []authz.Perm{authz.Browse}}}, nil, false)
+
+	chain := func(sc authz.Scope, path string) []string {
+		t.Helper()
+		f, err := d.GetFolderByPath(ctx, sc, "home", path)
+		if err != nil {
+			t.Fatalf("%q: %v", path, err)
+		}
+		as, err := d.FolderAncestors(ctx, sc, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, a := range as {
+			out = append(out, fmt.Sprintf("%q", a.Path))
+		}
+		return out
+	}
+	if got := chain(owner, "a/b/c/d"); !reflect.DeepEqual(got, []string{`""`, `"a"`, `"a/b"`, `"a/b/c"`}) {
+		t.Errorf("owner: %v", got)
+	}
+	if got := chain(owner, ""); len(got) != 0 {
+		t.Errorf("the root has no ancestor: %v", got)
+	}
+	if got := chain(owner, "a"); !reflect.DeepEqual(got, []string{`""`}) {
+		t.Errorf("a: %v", got)
+	}
+	if got := chain(guest, "a/b/c/d"); !reflect.DeepEqual(got, []string{`"a/b"`, `"a/b/c"`}) {
+		t.Errorf("guest: %v", got)
+	}
+	if got := chain(guest, "a/b"); len(got) != 0 {
+		t.Errorf("the top of a grant has no visible ancestor: %v", got)
+	}
 }

@@ -276,6 +276,27 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+  /api/v1/sources/{code}/folder/chain:
+    get:
+      tags: [folders]
+      summary: The folders from the top of what the caller sees down to a path, each with its sub-folders, in one request
+      description: |
+        For a client that opens a tree on a deep path: `levels` run from the source root (or, when the caller sees only
+        part of the source, from the topmost folder they see) down to the folder at `path`, which is the last level.
+        Each level carries its folder and its first `limit` direct sub-folders in `order`; `total` is the number of
+        sub-folders, so a client knows when a level needs more pages (`GET /folders/{id}/children?offset=`).
+        Errors are those of `GET /sources/{code}/folder`.
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string } }
+        - { name: source_id, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: path, in: query, schema: { type: string, default: "" }, description: Folder path relative to the source root; slashes around it are ignored }
+        - { name: order, in: query, schema: { type: string, enum: [name, -size, -file_count, -mtime], default: name }, description: "Order of the sub-folders of every level, as for `/folders/{id}/children`" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 }, description: Sub-folders returned per level }
+      responses:
+        "200": { description: The levels, content: { application/json: { schema: { $ref: "#/components/schemas/FolderChain" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /api/v1/projects:
     get:
       tags: [projects]
@@ -1258,6 +1279,21 @@ components:
         classification: { $ref: "#/components/schemas/Classification" }
         stale: { type: boolean, description: The source changed since these statistics were computed }
         computed_at: { type: string, format: date-time }
+    FolderChain:
+      type: object
+      required: [order, levels]
+      properties:
+        order: { type: string, enum: [name, -size, -file_count, -mtime] }
+        levels:
+          type: array
+          description: From the topmost visible folder down to the requested one (the last)
+          items:
+            type: object
+            required: [folder, children, total]
+            properties:
+              folder: { $ref: "#/components/schemas/Folder" }
+              children: { type: array, items: { $ref: "#/components/schemas/Folder" } }
+              total: { type: integer, description: Direct sub-folders of `folder` (`children` holds at most `limit` of them) }
     Project:
       type: object
       nullable: true
