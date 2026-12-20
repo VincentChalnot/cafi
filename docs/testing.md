@@ -13,6 +13,7 @@ against a ParadeDB service container (`DATABASE_URL`), and builds both Docker
 images.
 
 Nothing here touches real data: tests work on generated fixtures only.
+The web UI and its tests live in VincentChalnot/cafi-webui (D275).
 
 ## Integration tests and `DATABASE_URL`
 
@@ -192,7 +193,7 @@ cancellation.
   with the fixture manifest (see `docs/decisions.md` D26).
 - `scripts/smoke-api.sh`: the same API with the real images, driven by `curl`.
 
-## Project detection and the web UI
+## Project detection
 
 - `internal/markers`: the table (breadth, requirements such as `.tex` + `.bib`,
   priorities, weak markers), extension by a configuration file and its
@@ -206,9 +207,7 @@ cancellation.
   object against the manifest (100 % of the marker-detectable projects, nested
   ones as sub-projects, nothing on thematic blocks, the marker-less project not
   detected) and the project list (`compareProjectList`).
-- `web/`: `npm test` (vitest, pure functions), `npm run check` (svelte-check, TypeScript
-  against the generated client), `npm run build`. CI also fails when
-  `web/src/api/schema.d.ts` is stale (regenerated from `api/openapi.yaml`).
+- CI also fails when the generated API client is out of date.
 
 ## Content indexation (C4)
 
@@ -311,7 +310,7 @@ cancellation.
   (`CAFI_EVAL_LLM_TOML` replaces them; `LLM_API_KEY` for a bearer token). It prints the
   confusion matrix, theme agreement, throughput and the unusable-answer rate.
 
-## Review API and screens (C8)
+## Review API (C8)
 
 - `internal/httpapi/review_test.go`, on PostgreSQL: the classification on every
   folder and in the children listing (a human decision wins whatever comes later);
@@ -326,18 +325,8 @@ cancellation.
   a label and pin it, merge) and without it (422); the Markdown export (content
   type, no file names, escaping, depth and reasons options); the dashboard
   (numbers, per source, the endpoint state down then up).
-- The OpenAPI conformance test keeps the routes and `api/openapi.yaml` in step;
-  CI regenerates `web/src/api/schema.d.ts` and fails on a diff.
-- `web/`: vitest on the marker (colour by kind, shade by confidence, human is
-  certain, flags), the filters, the routes and the export file name;
-  `svelte-check` and the build.
-- The duplicates view (C12): vitest on its pure helpers (`duplicates.test.ts`: the score
-  weights of spec 08 §5, the breakdown, EXIF count, resolution and path labels, the
-  documented kinds and orders). It was also driven in a headless Chromium against the real
-  images with the fixtures: `scan`, `duplicates phash --root`, `duplicates build`, then the
-  list (9 exact, 4 near, 0 visual), the kind tabs, the sort, a near cluster of 4 images, an
-  exact cluster, back to the same page, an unknown cluster (the server's 404 message) and
-  the empty states. Not part of CI: the component has no browser test.
+- The OpenAPI conformance test keeps the routes and `api/openapi.yaml` in step.
+- The duplicates view (C12) is tested in the web UI repository (D275). With the fixtures (`scan`, `duplicates phash --root`, `duplicates build`) the list held 9 exact, 4 near and 0 visual clusters when it was driven in a headless Chromium against the real images.
 - `duplicates phash --skip-local-prefix` (D270): `internal/duplicates/skip_test.go` (the exact prefix and its descendants, same-prefix
   siblings, a file path as prefix, an unavailable preview with no fallback on the original (root override and source path), a copy
   outside the subtree found past more than five skipped ones, two owners with the same source code, every malformed or ambiguous
@@ -392,7 +381,6 @@ needs no Authentik.
   key rotation, a retired key after a refetch, invented key ids, an unreachable JWKS (503, not 401); a server that boots
   with the provider down and recovers; and, with no `[auth.oidc]`, the behaviour of before.
 - `internal/db`: users, identities, adoption links, sessions and login flows.
-- `web`: the API client sends the CSRF token for sessions only, the bearer token alone otherwise.
 
 ## Identity: access control (I2)
 
@@ -479,7 +467,6 @@ needs no Authentik.
 - `internal/httpapi/triage_test.go`: the flow over HTTP with every answer validated against `api/openapi.yaml`; the leak
   matrix (`authz_test.go`) now probes the queue, its variants, cards, similar lists and stats: the partner's view is the
   owner's view of a world without the hidden subtrees.
-- `web`: the key map and the decision it sends (`triage.test.ts`).
 
 ## Previews (V1)
 

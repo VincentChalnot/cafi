@@ -203,8 +203,8 @@ more than one phase. Each is flagged at its point of use.
 3. **Embedding backend** — HTTP service (Ollama / TEI / OpenAI-compatible) vs.
    another shell command. Recommendation: HTTP, for batching. See
    `specs/06-vector-search.md` §3.
-4. **Web UI repository and framework** — same repo under `web/`, or separate.
-   See `specs/03-web-ui.md` §1.
+4. **Web UI repository** — decided separate [VincentChalnot/cafi-webui](https://github.com/VincentChalnot/cafi-webui),
+   pinning cafi as submodule. See `specs/03-web-ui.md` §1 and `docs/decisions.md` D275.
 5. **Orphan retention** — how long a blob's derived data survives after its last
    path is deleted. See `specs/01-foundations.md` §6.
 
@@ -294,7 +294,7 @@ It is **revisited only if a measured criterion fails**, which makes the benchmar
   API, because the session is a cookie, spec 11 §3.3). **Not hosted on Cloudflare (Pages/Workers)** or any third-party
   edge: the bundle is the code that handles the user's session and sees the whole archive's metadata, so a supply-chain or
   account compromise there is out of proportion; dependency pinning, lockfile review and a build with no postinstall
-  scripts are the front-end's own supply-chain rules. The Svelte `web/` stays until the new front reaches parity.
+  scripts are the front-end's own supply-chain rules. The existing Svelte UI has moved to [VincentChalnot/cafi-webui](https://github.com/VincentChalnot/cafi-webui) (D275) and the redesign will use Svelte 5 for now, with the same OpenAPI contract.
 - **Email / mbox processor**: `mbox`, `eml`, Maildir as a source type: messages become blobs (headers + text parts, attachments
   as their own blobs linked to the message), thread grouping, extracted by the same sandboxed processor mechanism as C4;
   addresses are PII, so the processor goes behind a content-policy switch and the audit log counts reads.
