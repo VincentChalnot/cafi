@@ -105,11 +105,15 @@ func (s *Server) folderChildren(w http.ResponseWriter, r *http.Request, p *authn
 	return nil
 }
 
-// GET /api/v1/folders/{id}/files?limit=&offset=
+// GET /api/v1/folders/{id}/files?order=&mime_prefix=&q=&limit=&offset=
 //
-// The files directly inside a folder, ordered by filename (byte order).
+// The files directly inside a folder, by filename (byte order) unless order says otherwise,
+// narrowed to a MIME type prefix and to a filename substring (case-insensitive). total counts
+// the files that match, not the whole folder.
 func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *authn.Principal) *apiError {
-	q := newQuery(r, "limit", "offset")
+	q := newQuery(r, "order", "mime_prefix", "q", "limit", "offset")
+	order := q.enum("order", "name", "name", "-size", "-mtime")
+	flt := db.FolderFileFilter{MimePrefix: q.str("mime_prefix"), Name: q.str("q")}
 	limit := q.integer("limit", 100, 1, 500)
 	offset := q.integer("offset", 0, 0, 1_000_000)
 	if q.err != nil {
@@ -119,9 +123,15 @@ func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *authn.Pr
 	if e != nil {
 		return e
 	}
-	files, err := s.cfg.DB.ListFolderFiles(r.Context(), p.Access, f, limit, offset)
+	files, err := s.cfg.DB.ListFolderFiles(r.Context(), p.Access, f, flt, order, limit, offset)
 	if err != nil {
 		return internalErr(err)
+	}
+	total := f.DirectFileCount
+	if flt.Any() {
+		if total, err = s.cfg.DB.CountFolderFiles(r.Context(), p.Access, f, flt); err != nil {
+			return internalErr(err)
+		}
 	}
 	type fileDTO struct {
 		FileID   string  `json:"file_id"`
@@ -135,7 +145,7 @@ func (s *Server) folderFiles(w http.ResponseWriter, r *http.Request, p *authn.Pr
 	for _, ff := range files {
 		out = append(out, fileDTO{FileID: ff.FileID, Filename: ff.Filename, Blake3: ff.Blake3, Size: ff.Size, MimeType: ff.MimeType, Mtime: rfc3339(ff.Mtime)})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"total": f.DirectFileCount, "order": "filename", "files": out})
+	writeJSON(w, http.StatusOK, map[string]any{"total": total, "order": order, "files": out})
 	return nil
 }
 

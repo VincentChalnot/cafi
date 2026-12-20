@@ -365,9 +365,15 @@ paths:
   /api/v1/folders/{id}/files:
     get:
       tags: [folders]
-      summary: The files directly inside a folder, ordered by filename (byte order)
+      summary: The files directly inside a folder, by filename (byte order) unless ordered otherwise, optionally narrowed by MIME type and name
+      description: |
+        `total` counts the files that match `mime_prefix` and `q`, not the whole folder, so a client can page a filtered list.
+        Every order ends by the filename (byte order) and the file's row, so paging is stable.
       parameters:
         - { $ref: "#/components/parameters/FolderID" }
+        - { name: order, in: query, schema: { type: string, enum: [name, -size, -mtime], default: name }, description: "`name` is the byte order of the filename; `-size` the biggest first; `-mtime` the most recently modified first" }
+        - { name: mime_prefix, in: query, schema: { type: string }, description: "Only files whose MIME type starts with this, e.g. `image/` or `application/pdf`. Files without a MIME type never match" }
+        - { name: q, in: query, schema: { type: string }, description: Only files whose name contains this (case-insensitive) }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
