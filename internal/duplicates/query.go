@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -52,8 +53,9 @@ func scopedClusters(sc authz.Scope, a *args, source, kind string, clusterID int6
          row_number() OVER (PARTITION BY m.cluster_id ORDER BY m.is_original DESC, m.score DESC NULLS LAST, m.id) AS rn
     FROM duplicate_clusters c JOIN duplicate_members m ON m.cluster_id = c.id JOIN blobs b ON b.id = m.blob_id
    WHERE ` + where + `
-     AND EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = m.blob_id AND fp.deleted_at IS NULL
-                  AND (m.file_path_id IS NULL OR fp.id = m.file_path_id) AND ` + pathCond + `)
+     AND CASE WHEN m.file_path_id IS NOT NULL
+              THEN EXISTS (SELECT 1 FROM file_paths fp WHERE fp.id = m.file_path_id AND fp.blob_id = m.blob_id AND fp.deleted_at IS NULL AND ` + pathCond + `)
+              ELSE EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = m.blob_id AND fp.deleted_at IS NULL AND ` + pathCond + `) END
 ), agg AS (
   SELECT v.cluster_id, v.kind, count(*)::int AS member_count,
          CASE WHEN v.kind = 'exact' THEN (count(*) - 1) * max(v.size)
@@ -65,6 +67,45 @@ func scopedClusters(sc authz.Scope, a *args, source, kind string, clusterID int6
   -- stands: showing it would tell them that a copy exists where they cannot look.
   HAVING count(*) >= 2
 )`
+}
+
+// storedClusters is scopedClusters for the case where the stored figures of the last build are what the caller
+// would compute: it reads agg straight from duplicate_clusters, which an index serves in order. See StoredFiguresHold.
+func storedClusters(sc authz.Scope, a *args, kind string) string {
+	where := "c.build_id = (SELECT id FROM duplicate_builds WHERE owner_id = " + a.add(sc.UserID) + ")"
+	if kind != "" {
+		where += " AND c.kind = " + a.add(kind)
+	}
+	return `WITH agg AS (
+  SELECT c.id AS cluster_id, c.kind, c.member_count, c.reclaimable_bytes AS reclaimable, c.max_distance, c.original_blob_id AS original_blob
+    FROM duplicate_clusters c WHERE ` + where + ` AND c.member_count >= 2
+)`
+}
+
+// StoredFiguresHold says whether the figures stored with the clusters of the last build are exactly what the visible
+// members would give: the caller sees all of their own active sources, and only those, whole, and no source of
+// theirs has changed its paths since the build. Then listing needs no pass over the members and their paths
+// (D289); otherwise the figures are computed from the live paths, as always.
+func (s *Store) StoredFiguresHold(ctx context.Context, sc authz.Scope, source string) (bool, error) {
+	if source != "" || !sc.Unrestricted() {
+		return false, nil
+	}
+	full := sc.FullSources(authz.Browse)
+	if len(full) != len(sc.Sources(authz.Browse)) {
+		return false, nil
+	}
+	ids := make([]int32, len(full))
+	for i, id := range full {
+		ids[i] = int32(id)
+	}
+	var ok bool
+	err := s.Pool.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM duplicate_builds b WHERE b.owner_id = $1)
+   AND NOT EXISTS (SELECT 1 FROM sources s JOIN duplicate_builds b ON b.owner_id = $1
+                    WHERE s.user_id = $1 AND s.retired_at IS NULL AND s.index_changed_at > b.built_at)
+   AND coalesce((SELECT array_agg(s.id ORDER BY s.id) FROM sources s WHERE s.user_id = $1 AND s.retired_at IS NULL), '{}'::int[])
+     = (SELECT coalesce(array_agg(x ORDER BY x), '{}'::int[]) FROM unnest($2::int[]) x)`, sc.UserID, ids).Scan(&ok)
+	return ok, err
 }
 
 // decisionJoin is the SQL "LEFT JOIN LATERAL ... dc ON true" that gives each row of the clusters named by alias
@@ -180,7 +221,7 @@ type Blobby struct {
 const clusterColumns = `a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type,
   dc.id, dc.action, dc.plan_id, dc.decided_at`
 
-func scanClusterRow(row pgx.Row) (ClusterRow, error) {
+func scanClusterRow(row pgx.Row, extra ...any) (ClusterRow, error) {
 	var r ClusterRow
 	var b3 *string
 	var size *int64
@@ -189,7 +230,7 @@ func scanClusterRow(row pgx.Row) (ClusterRow, error) {
 	var action *string
 	var plan *int64
 	var at *time.Time
-	if err := row.Scan(&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime, &did, &action, &plan, &at); err != nil {
+	if err := row.Scan(append([]any{&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime, &did, &action, &plan, &at}, extra...)...); err != nil {
 		return r, err
 	}
 	if b3 != nil {
@@ -208,22 +249,38 @@ func (s *Store) Clusters(ctx context.Context, f ClusterFilter) ([]ClusterRow, in
 		order = "a.member_count DESC, a.cluster_id"
 	}
 	var a args
-	cte := scopedClusters(f.Scope, &a, f.Source, f.Kind, 0)
-	// The clusters of the page, narrowed by the state before paging; the decision shown is joined to the page only.
-	page := `SELECT a.* FROM agg a`
-	switch f.State {
-	case "unresolved":
-		page += ` ` + decisionJoin(f.Scope, &a, "a") + ` WHERE dc.id IS NULL`
-	case "decided":
-		page += ` ` + decisionJoin(f.Scope, &a, "a") + ` WHERE dc.id IS NOT NULL`
-	}
-	var total int
-	if err := s.Pool.QueryRow(ctx, cte+` SELECT count(*) FROM (`+page+`) a`, a.vals...).Scan(&total); err != nil {
+	stored, err := s.StoredFiguresHold(ctx, f.Scope, f.Source)
+	if err != nil {
 		return nil, 0, err
 	}
+	var cte string
+	if stored {
+		cte = storedClusters(f.Scope, &a, f.Kind)
+	} else {
+		cte = scopedClusters(f.Scope, &a, f.Source, f.Kind, 0)
+	}
+	// The clusters of the page, narrowed by the state before paging; the decision shown is joined to the page only.
+	page := `SELECT a.* FROM agg a`
+	if f.State == "unresolved" || f.State == "decided" {
+		// Without a decision of theirs no cluster is decided: the join that finds them is skipped.
+		var any bool
+		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM dedup_reviews WHERE decided_by = $1)`, f.Scope.UserID).Scan(&any); err != nil {
+			return nil, 0, err
+		}
+		switch {
+		case f.State == "unresolved" && any:
+			page += ` ` + decisionJoin(f.Scope, &a, "a") + ` WHERE dc.id IS NULL`
+		case f.State == "decided" && any:
+			page += ` ` + decisionJoin(f.Scope, &a, "a") + ` WHERE dc.id IS NOT NULL`
+		case f.State == "decided":
+			page += ` WHERE false`
+		}
+	}
+	pageArgs := len(a.vals)
+	// The total comes with the page (a window count over the narrowed clusters, before the limit): one pass.
 	rows, err := s.Pool.Query(ctx, cte+`
-SELECT `+clusterColumns+`
-  FROM (`+page+` ORDER BY `+order+` LIMIT `+a.add(f.Limit)+` OFFSET `+a.add(f.Offset)+`) a
+SELECT `+clusterColumns+`, a.total
+  FROM (SELECT p.*, count(*) OVER () AS total FROM (`+page+`) p ORDER BY `+strings.ReplaceAll(order, "a.", "p.")+` LIMIT `+a.add(f.Limit)+` OFFSET `+a.add(f.Offset)+`) a
   LEFT JOIN blobs ob ON ob.id = a.original_blob
   `+decisionJoin(f.Scope, &a, "a")+`
  ORDER BY `+order, a.vals...)
@@ -232,14 +289,24 @@ SELECT `+clusterColumns+`
 	}
 	defer rows.Close()
 	out := []ClusterRow{}
+	total := 0
 	for rows.Next() {
-		r, err := scanClusterRow(rows)
+		r, err := scanClusterRow(rows, &total)
 		if err != nil {
 			return nil, 0, err
 		}
 		out = append(out, r)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(out) == 0 && f.Offset > 0 {
+		// A page past the end carries no total: count.
+		if err := s.Pool.QueryRow(ctx, cte+` SELECT count(*) FROM (`+page+`) p`, a.vals[:pageArgs]...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
 }
 
 // Member is one member of a cluster in detail.
