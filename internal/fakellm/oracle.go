@@ -70,51 +70,113 @@ func NewOracle(m *fixtures.Manifest, o OracleOptions) *Oracle {
 	return or
 }
 
-// Concepts returns groups of words that mean the same to the embedding service
-// of a server that uses this Oracle: the single-word aliases of every theme and
-// the first word of the theme itself, so "Voyages", "Vacances" and "Voyage au
-// Japon" label the same thing for the taxonomy. The first group to claim a word
-// keeps it.
-func (o *Oracle) Concepts() [][]string {
-	type theme struct {
-		name    string
-		aliases []string
-	}
-	byName := map[string]*theme{}
+// ConceptMap tells the embedding service of a server that uses this Oracle what every label of the manifest means:
+// it maps each label (a theme's name or one of its aliases, as a normalized phrase, see EmbedWith) to the tokens it
+// stands for, so that
+//
+//   - all the labels that only one theme carries ("Voyage au Japon", "Japon", "Séjour au Japon") get the same vector
+//     (cosine 1), and the taxonomy puts them in one category;
+//   - the themes of one family, those that share a label (every "Voyage à ...", "Week-end à ..." and "Voyages" have the
+//     alias "Voyages" or "Vacances"; "Impôts" and "Impôts locaux" share "Impôts"), get a vector that is half theirs
+//     and half the family's, so two of them have a cosine of 0.5: close enough to be proposed as similar, not
+//     close enough to be merged;
+//   - themes of different families have nothing in common.
+//
+// A label that more than one theme claims as an alias is the family's: it means the family's head, the theme that is
+// named like the label ("Vacances", an alias of every trip, means "Voyages"). Words that are not labels hash as before.
+func (o *Oracle) ConceptMap() map[string]string {
+	aliases := map[string]map[string]bool{} // theme -> aliases
 	for _, d := range o.dirs {
 		if d.Kind == "" || d.Theme == "" {
 			continue
 		}
-		if t := byName[d.Theme]; t == nil {
-			byName[d.Theme] = &theme{d.Theme, d.ThemeAliases}
+		if aliases[d.Theme] == nil {
+			aliases[d.Theme] = map[string]bool{}
+		}
+		for _, a := range d.ThemeAliases {
+			aliases[d.Theme][a] = true
 		}
 	}
-	names := make([]string, 0, len(byName))
-	for n := range byName {
+	names := make([]string, 0, len(aliases))
+	for n := range aliases {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	claimed := map[string]bool{}
-	var groups [][]string
+	phrase := func(label string) string { return strings.Join(wordsOf(label), " ") }
+
+	// Who carries which label, and who is named so.
+	carriers := map[string][]string{}
+	named := map[string]string{}
 	for _, n := range names {
-		t := byName[n]
-		first := wordsOf(t.name)
-		if len(first) == 0 || claimed[first[0]] {
-			continue
+		if p := phrase(n); p != "" {
+			named[p] = n
+			carriers[p] = append(carriers[p], n)
 		}
-		group := []string{first[0]}
-		claimed[first[0]] = true
-		for _, a := range t.aliases {
-			if w := wordsOf(a); len(w) == 1 && !claimed[w[0]] {
-				claimed[w[0]] = true
-				group = append(group, w[0])
+		for a := range aliases[n] {
+			if p := phrase(a); p != "" && !slices.Contains(carriers[p], n) {
+				carriers[p] = append(carriers[p], n)
 			}
 		}
-		if len(group) > 1 {
-			groups = append(groups, group)
+	}
+
+	// Families: themes that share a label.
+	parent := map[string]string{}
+	var find func(string) string
+	find = func(x string) string {
+		if parent[x] == "" || parent[x] == x {
+			parent[x] = x
+			return x
+		}
+		parent[x] = find(parent[x])
+		return parent[x]
+	}
+	for _, c := range carriers {
+		for _, t := range c[1:] {
+			if a, b := find(c[0]), find(t); a != b {
+				parent[max(a, b)] = min(a, b)
+			}
 		}
 	}
-	return groups
+	members := map[string][]string{}
+	for _, n := range names {
+		r := find(n)
+		members[r] = append(members[r], n)
+	}
+	// The head of a family: the theme most other members use as a label.
+	head := map[string]string{}
+	for r, ms := range members {
+		best, bestN := ms[0], -1
+		for _, m := range ms {
+			n := 0
+			for _, c := range carriers[phrase(m)] {
+				if c != m {
+					n++
+				}
+			}
+			if n > bestN {
+				best, bestN = m, n
+			}
+		}
+		head[r] = best
+	}
+
+	out := map[string]string{}
+	for p, c := range carriers {
+		t := named[p]
+		if t == "" {
+			t = c[0]
+			if len(c) > 1 {
+				t = head[find(c[0])]
+			}
+		}
+		slug := func(s string) string { return strings.Join(strings.Fields(s), "_") } // one token each
+		theme, family := "theme:"+slug(t), "theme:"+slug(t)
+		if len(members[find(t)]) > 1 {
+			family = "family:" + slug(head[find(t)])
+		}
+		out[p] = theme + " " + family
+	}
+	return out
 }
 
 // wordsOf splits like EmbedWith does, so concepts line up with the tokens it hashes.
@@ -134,12 +196,7 @@ func (s *Server) UseOracle(o *Oracle) {
 		return defaultReply(r)
 	}
 	if s.concepts == nil {
-		s.concepts = map[string]string{}
-		for _, g := range o.Concepts() {
-			for _, w := range g {
-				s.concepts[w] = g[0]
-			}
-		}
+		s.concepts = o.ConceptMap()
 	}
 }
 

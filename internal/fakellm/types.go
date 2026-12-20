@@ -91,10 +91,12 @@ type JSONSchema struct {
 // all clustering tests need.
 func Embed(text string, dim int) []float64 { return EmbedWith(text, dim, nil) }
 
-// EmbedWith is Embed with concepts: every word of a group is replaced by the
-// first word of the group before hashing, so texts that share a concept but no
-// word ("car", "vehicle") get close vectors. A leading "query:" or "passage:"
-// (the prefixes e5 models need) is ignored.
+// EmbedWith is Embed with concepts: a word that is a key of concepts is replaced
+// by the space-separated tokens of its value before hashing, so texts that share
+// a concept but no word ("car", "vehicle") get close vectors. A key with several
+// words is a phrase: a text that is exactly that phrase (once split and lowered)
+// is replaced as a whole. A leading "query:" or "passage:" (the prefixes e5
+// models need) is ignored.
 func EmbedWith(text string, dim int, concepts map[string]string) []float64 {
 	v := make([]float64, dim)
 	text = strings.TrimSpace(text)
@@ -102,10 +104,20 @@ func EmbedWith(text string, dim int, concepts map[string]string) []float64 {
 		text = strings.TrimPrefix(text, p)
 	}
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	for _, w := range words {
-		if c, ok := concepts[w]; ok {
-			w = c
+	tokens := words
+	if c, ok := concepts[strings.Join(words, " ")]; ok && len(words) > 1 {
+		tokens = strings.Fields(c) // a whole phrase that is a known label
+	} else if len(concepts) > 0 {
+		tokens = make([]string, 0, len(words))
+		for _, w := range words {
+			if c, ok := concepts[w]; ok {
+				tokens = append(tokens, strings.Fields(c)...)
+			} else {
+				tokens = append(tokens, w)
+			}
 		}
+	}
+	for _, w := range tokens {
 		h := fnv.New64a()
 		_, _ = h.Write([]byte(w))
 		sum := h.Sum64()
