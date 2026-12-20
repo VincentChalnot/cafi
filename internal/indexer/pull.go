@@ -470,7 +470,10 @@ func (d *drain) chunkDone(ctx context.Context, tr *pullTransfer) error {
 
 func (d *drain) clientError(ctx context.Context, tr *pullTransfer, e *cafiv1.BlobError) error {
 	delete(d.active, tr.req)
-	tr.up.Abort()
+	// A whole-file transfer has an upload to abort; a chunked one that the client has not opened yet has a partial
+	// copy (nothing in it is worth keeping when the file is gone or changed, the groups of an earlier session are
+	// otherwise parked for a resume).
+	tr.abort(e.GetCode() == cafiv1.PullErrorCode_PULL_ERROR_NOT_FOUND || e.GetCode() == cafiv1.PullErrorCode_PULL_ERROR_CHANGED)
 	c := tr.claim
 	bg := context.WithoutCancel(ctx)
 	db_ := d.p.s.opts.DB

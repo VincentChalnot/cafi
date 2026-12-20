@@ -313,6 +313,33 @@ func TestClientErrorsAreHandledPerCode(t *testing.T) {
 	}
 }
 
+// A client that refuses a chunked pull before opening the file (it is gone, changed, too large, busy) must not take the
+// server down: the transfer has a partial copy and no upload yet (the bug was a nil upload in clientError).
+func TestClientErrorsBeforeAChunkedTransferOpensAreHandledPerCode(t *testing.T) {
+	r := newRemoteEnv(t, remoteConfig)
+	gone, hg := r.remoteFile("D", "gone.txt", "gone\n")
+	big, hb := r.remoteFile("D", "big.txt", "big\n")
+	busy, hy := r.remoteFile("D", "busy.txt", "busy\n")
+	r.client.behavior[hg], r.client.behavior[hb], r.client.behavior[hy] = "notfound", "toolarge", "busy"
+	sess := r.session()
+	sess.Chunked = true
+	if err := r.drain(sess); err != nil {
+		t.Fatal(err)
+	}
+	if row := r.row(gone); row.Status != db.QueuePending || row.Attempts != 1 || !strings.Contains(row.LastError, "gone") {
+		t.Errorf("not found: %+v", row)
+	}
+	if row := r.row(big); row.Status != db.QueueSkipped || row.Reason != "too_large" {
+		t.Errorf("too large: %+v", row)
+	}
+	if row := r.row(busy); row.Status != db.QueuePending || row.Attempts != 0 {
+		t.Errorf("busy: %+v", row)
+	}
+	if len(r.stagedFiles()) != 0 {
+		t.Errorf("leftovers: %v", r.stagedFiles())
+	}
+}
+
 func TestClientDisappearingMidTransferLeavesNothingBehind(t *testing.T) {
 	r := newRemoteEnv(t, remoteConfig)
 	blob, hash := r.remoteFile("D", "a.txt", strings.Repeat("0123456789", 10))
