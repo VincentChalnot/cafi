@@ -2188,6 +2188,8 @@ export interface paths {
                     kind?: "exact" | "near" | "visual";
                     source?: string;
                     order?: "reclaimable" | "members";
+                    /** @description `unresolved`: the caller has not decided the cluster; `decided`: they have (`decision` is set). `total` counts the clusters that match */
+                    state?: "all" | "unresolved" | "decided";
                     limit?: number;
                     offset?: number;
                 };
@@ -4342,7 +4344,22 @@ export interface components {
             /** @description Largest pairwise pHash distance (near clusters) */
             max_distance: number | null;
             original: components["schemas"]["DuplicateBlob"] | null;
+            decision: components["schemas"]["DuplicateDecision"];
         };
+        /** @description The caller's latest decision on the cluster (`POST /duplicates/clusters/{id}/decision`), which survives rebuilds; null when there is none, or when it names a location the credential cannot see */
+        DuplicateDecision: {
+            /** Format: int64 */
+            review_id: number;
+            /** @enum {string} */
+            action: "keep" | "keep_all" | "not_duplicates";
+            /**
+             * Format: int64
+             * @description The plan holding the operations the decision created
+             */
+            plan_id: number | null;
+            /** Format: date-time */
+            decided_at: string;
+        } | null;
         DuplicateClusterList: {
             total: number;
             order: string;
@@ -4379,6 +4396,7 @@ export interface components {
             reclaimable_bytes: number;
             max_distance: number | null;
             original: components["schemas"]["DuplicateBlob"] | null;
+            decision: components["schemas"]["DuplicateDecision"];
             members: components["schemas"]["DuplicateMember"][];
         };
         DuplicateNeighbour: {

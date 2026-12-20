@@ -189,14 +189,15 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request, sc authz.Scope)
 	writeJSON(w, http.StatusOK, sum)
 }
 
-// GET /api/v1/duplicates/clusters?kind=&source=&order=&limit=&offset=
+// GET /api/v1/duplicates/clusters?kind=&source=&order=&state=&limit=&offset=
 func (s *Server) clusters(w http.ResponseWriter, r *http.Request, sc authz.Scope) {
-	p := newParams(w, r, "kind", "source", "order", "limit", "offset")
+	p := newParams(w, r, "kind", "source", "order", "state", "limit", "offset")
 	f := duplicates.ClusterFilter{
 		Scope:  sc,
 		Source: p.str("source"),
 		Kind:   p.enum("kind", "", "exact", "near", "visual"),
 		Order:  p.enum("order", "reclaimable", "reclaimable", "members"),
+		State:  p.enum("state", "all", "all", "unresolved", "decided"),
 		Limit:  p.integer("limit", 50, 1, 200),
 		Offset: p.integer("offset", 0, 0, 1_000_000),
 	}

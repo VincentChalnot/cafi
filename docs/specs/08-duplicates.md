@@ -170,7 +170,7 @@ only those paths are returned.
 | endpoint | content |
 |---|---|
 | `GET /api/v1/duplicates?source=` | build date, threshold, per kind: clusters, members, reclaimable bytes |
-| `GET /api/v1/duplicates/clusters?kind=&source=&order=&limit=&offset=` | clusters (`order` = `reclaimable`, default, or `members`); each with its original |
+| `GET /api/v1/duplicates/clusters?kind=&source=&order=&state=&limit=&offset=` | clusters (`order` = `reclaimable`, default, or `members`; `state` = `all`, default, `unresolved` or `decided` by the caller's own latest decision); each with its original and its `decision` (null when none; D281) |
 | `GET /api/v1/duplicates/clusters/{id}` | members, the likely original first, with score components, dimensions and paths |
 | `GET /api/v1/blobs/{blake3}/duplicates?threshold=&limit=` | clusters containing the blob, and its live near neighbours |
 
