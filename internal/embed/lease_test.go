@@ -48,10 +48,16 @@ func (s *stack) gatedService(before func(n int, ctx context.Context)) *Service {
 	s.t.Helper()
 	var n atomic.Int32
 	fake := s.fake.Handler()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.serviceAt(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		before(int(n.Add(1)), r.Context())
 		fake.ServeHTTP(w, r)
 	}))
+}
+
+// serviceAt is a service of the stack that talks to the handler instead of the fake.
+func (s *stack) serviceAt(h http.Handler) *Service {
+	s.t.Helper()
+	ts := httptest.NewServer(h)
 	s.t.Cleanup(ts.Close)
 	cfg := s.cfg
 	cfg.Endpoint = ts.URL

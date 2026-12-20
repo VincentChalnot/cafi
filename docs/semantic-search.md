@@ -66,7 +66,10 @@ cafi-server embed retry                     # queue the failed blobs again
 The server does the same in the background; the HNSW index is built at startup
 up to `index_max_rows` vectors, beyond that by `embed index`, run after the
 backfill. An unreachable service is polled every `poll_interval`; nothing fails
-because of it.
+because of it. Only an answer about the input itself (HTTP 400, 413, 422) marks
+a text as refused (the batch is halved to find it, its blob fails); every other
+error, including 401, 403 and 404 from a wrong key or route, counts as an
+unavailable service (`decisions.md` D274).
 
 A worker stores a blob as soon as all its chunks are embedded (the `done` count
 moves while a batch runs), and renews the leases of its batch every third of the
