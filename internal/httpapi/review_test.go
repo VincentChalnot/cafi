@@ -82,6 +82,49 @@ func TestFoldersCarryTheirClassification(t *testing.T) {
 	}
 }
 
+// The review list carries the reasons of each verdict (or the note of a human decision), and only there.
+func TestReviewListCarriesTheReasons(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	e.decide("docs/2024", "thematic_block", "Factures", 0.4, "a")
+	if _, _, err := e.d.InsertDecision(ctx, db.Decision{SourceID: e.home, NodeType: db.NodeFolder, Path: "docs/Impôts", Kind: db.KindBlock, Theme: "Impôts", Confidence: 0.3,
+		Reasons: []string{"first reason", "second reason"}, Source: db.SrcLLM, PromptVersion: "x", InputHash: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.d.InsertDecision(ctx, db.Decision{SourceID: e.home, NodeType: db.NodeFolder, Path: "docs/2023", Kind: db.KindBlock, Theme: "Factures", Confidence: 0.2,
+		Source: db.SrcLLM, PromptVersion: "x", InputHash: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.curatorFor(t).Correct(ctx, e.userID, e.home, db.NodeFolder, "Photos/2020/Corse", db.KindBlock, "Voyage", "my own note"); err != nil {
+		t.Fatal(err)
+	}
+	r := e.get("/api/v1/classification/review?filter=all")
+	e.expect(r, 200, "")
+	got := map[string]any{}
+	for _, f := range list(r.body["folders"]) {
+		fm := f.(map[string]any)
+		if c, ok := fm["classification"].(map[string]any); ok {
+			got[fm["path"].(string)] = c["reasons"]
+		}
+	}
+	for path, want := range map[string]string{"docs/2024": "because of docs/2024", "docs/Impôts": "first reason|second reason", "Photos/2020/Corse": "my own note"} {
+		var rs []string
+		for _, x := range list(got[path]) {
+			rs = append(rs, x.(string))
+		}
+		if strings.Join(rs, "|") != want {
+			t.Errorf("%s: reasons %v, want %s", path, got[path], want)
+		}
+	}
+	if v, present := got["docs/2023"]; !present || v != nil {
+		t.Errorf("a verdict without reasons: %v (present: %v)", v, present)
+	}
+	// Elsewhere the classification stays as it was.
+	if c := e.folder("home", "docs/2024")["classification"].(map[string]any); c["reasons"] != nil {
+		t.Errorf("folder lookup carries reasons: %v", c)
+	}
+}
+
 func TestReviewFiltersAndCounts(t *testing.T) {
 	e := newEnv(t, nil)
 	ctx := context.Background()

@@ -1512,7 +1512,7 @@ export interface paths {
         };
         /**
          * Folders to review, by filter
-         * @description Folders worth a verdict (they hold files and are not inside a project). Human-decided folders are in `all` only.
+         * @description Folders worth a verdict (they hold files and are not inside a project). Human-decided folders are in `all` only. Each folder's `classification` carries the `reasons` of its decision, so a list can be read without opening every folder.
          */
         get: {
             parameters: {
@@ -3929,6 +3929,8 @@ export interface components {
             candidate: boolean;
             /** @enum {string|null} */
             disagreement: "candidate_vs_llm" | "low_vs_block" | null;
+            /** @description Why the model gave this verdict, or the note of a human decision. Only `GET /classification/review` fills it (omitted elsewhere, and when there is nothing to say); `GET /folders/{id}/classification` has the full decision */
+            reasons?: string[];
         } | null;
         Decision: {
             /** Format: int64 */
