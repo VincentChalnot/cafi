@@ -156,8 +156,12 @@ anything else keeps the default answer, and a queued reply, a rule or a fault st
 All the noise is a function of the seed, the folder path and what the number is for: two runs with the same seed, a request
 and its retry, and two servers give the same answers. The files of a mixed folder get a theme from their name and type
 (pictures, documents, archives, media, installers, texts, "Divers") with a varying confidence. The embeddings of a server that
-uses an oracle know the single-word aliases of each theme as synonyms of the first word of the theme (`Oracle.Concepts`), unless
-the script gave its own concepts.
+uses an oracle know the labels of the manifest (`Oracle.ConceptMap`), unless the script gave its own concepts: the labels that
+only one theme carries (its name, its own aliases, whatever their number of words) are one vector (cosine 1); the themes of a
+family, those that share a label ("Voyages" and "Vacances" are aliases of every trip; "Impôts" is the name of one theme and an
+alias of "Impôts locaux"), have a cosine of 0.5 with each other, and a label shared by a family means the family's head (the
+theme named like it); other themes have none. So the taxonomy puts the alias wordings of a theme in its category and proposes
+related themes as similar without merging them.
 
 `internal/fakellm/oracle_test.go` checks the shape of the noise on a hand-made manifest (rates, bands, reproducibility, the
 retry, the files batch, the embeddings); `TestAnImperfectModelGivesReviewSomethingToDo` in `internal/classify` runs the real

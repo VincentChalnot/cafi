@@ -461,3 +461,67 @@ func TestAnImperfectModelGivesReviewSomethingToDo(t *testing.T) {
 			again.KindCorrect, rep.KindCorrect, again.ThemeAgree, rep.ThemeAgree, unsure2, unsure, review2, review)
 	}
 }
+
+// What the demo's `done` state relies on: after a consolidation, folders classified later bring labels that wait for
+// the next one, and the labels the model words as aliases of a theme ("Voyages" for "Voyage au Japon") join the
+// category of the theme because the fake embeddings know the manifest's labels.
+func TestLabelsClassifiedAfterAConsolidationWaitForTheNextOne(t *testing.T) {
+	s := newFixtures(t, "", true)
+	s.fake.UseOracle(fakellm.NewOracle(s.m, fakellm.OracleOptions{Seed: 42, AliasRate: 0.6}))
+	ctx := context.Background()
+	owner, err := s.d.SourceOwner(ctx, s.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The top-level folder with the most thematic blocks is classified last.
+	blocks := map[string]int{}
+	tops := map[string]bool{}
+	for _, d := range s.m.Dirs {
+		if d.Path == "" || d.Kind == "" {
+			continue
+		}
+		top := strings.SplitN(d.Path, "/", 2)[0]
+		tops[top] = true
+		if d.Kind == fixtures.KindThematicBlock {
+			blocks[top]++
+		}
+	}
+	late := ""
+	for top, n := range blocks {
+		if n > blocks[late] || (n == blocks[late] && top < late) {
+			late = top
+		}
+	}
+	if late == "" {
+		t.Fatal("the fixtures have no thematic block")
+	}
+	for top := range tops {
+		if top != late {
+			s.enqueue(top, false)
+		}
+	}
+	s.drain()
+	first, err := s.svc.Consolidate(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Labels == 0 || first.Labels != first.Attached+first.NewCategories {
+		t.Fatalf("first consolidation: %+v", first)
+	}
+	if again, _ := s.svc.Consolidate(ctx, owner); again.Attached+again.NewCategories != 0 {
+		t.Fatalf("a second consolidation with nothing new does something: %+v", again)
+	}
+
+	s.enqueue(late, false)
+	s.drain()
+	second, err := s.svc.Consolidate(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Attached+second.NewCategories == 0 {
+		t.Fatalf("the labels of %q, classified after the consolidation, have nothing to consolidate: %+v", late, second)
+	}
+	if second.Attached == 0 {
+		t.Fatalf("none of the labels of %q joined an existing category: %+v", late, second)
+	}
+}
