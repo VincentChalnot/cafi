@@ -93,7 +93,7 @@ func (d *DB) ListReview(ctx context.Context, sc authz.Scope, f ReviewFilter, lim
 		order = `cd.confidence, ` + order
 	}
 	var total int64
-	if f.Kind == "" && (f.Filter == "" || f.Filter == ReviewAll) {
+	if f.Kind == "" && !f.ByTheme && (f.Filter == "" || f.Filter == ReviewAll) {
 		// Nothing in the filter reads a decision: count the folders, pick the page, and only then look up the
 		// decisions of the page (D291).
 		if err := d.Pool.QueryRow(ctx, `SELECT count(*) FROM folders f JOIN sources s ON s.id = f.source_id WHERE `+w, a.vals...).Scan(&total); err != nil {
