@@ -68,7 +68,7 @@ WITH hd AS MATERIALIZED (
 ), imm AS MATERIALIZED (
     SELECT DISTINCT im.source_id, i.folder FROM imported_files i JOIN imports im ON im.id = i.import_id
      WHERE im.kind = 'immich' AND im.source_id = ANY(` + srcs + `)
-), ex AS MATERIALIZED (
+), ` + db.FolderDecisionsCTE(srcs) + `, ex AS MATERIALIZED (
     -- What is not in question below a folder: dependency directories, subtrees a person already decided as a
     -- whole, and the hidden ones (so a hidden size never moves the rank of a visible folder).
     SELECT f.source_id, f.path, f.total_size, f.file_count FROM folders f
@@ -85,7 +85,7 @@ WITH hd AS MATERIALIZED (
                 ELSE least(1.0, (1 - cd.confidence) + (CASE WHEN cd.needs_review THEN 0.2 ELSE 0 END) + (CASE WHEN co.disagreement IS NOT NULL THEN 0.2 ELSE 0 END)) END AS uncertainty,
            (k.user_id IS NOT NULL) AS skipped
       FROM folders f JOIN sources s ON s.id = f.source_id
-      ` + db.FolderDecisionLateral + `
+      ` + db.FolderDecisionsJoin + `
       LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path
       LEFT JOIN LATERAL (SELECT sum(e.total_size) AS sz, sum(e.file_count) AS fc FROM ex e
                           WHERE e.source_id = f.source_id AND e.path COLLATE "C" >= f.path || '/' AND e.path COLLATE "C" < f.path || '0') x ON true
