@@ -1993,6 +1993,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/index/failures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the pipeline gave up on (failed rows of the extraction, embedding and classification queues)
+         * @description One entry per failed row, the latest attempt first, for the files and folders the caller can browse. An extraction
+         *     or embedding failure is about a blob: `path` is its first visible live path (by source code, folder and name) and
+         *     `path_count` how many it has; a classification failure is about a folder (`blake3`, `size`, `mime_type` and
+         *     `path_count` are null). `error` is what the stage recorded, cut to 500 characters: it can name a path or quote a
+         *     tool's output, so it is for the person who owns the file. Capability `index.failures`.
+         *     Paged by `cursor` (the `next_cursor` of the previous page): a row that fails meanwhile never shifts the page.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Only this stage */
+                    stage?: "extraction" | "embedding" | "classification";
+                    /** @description Only files and folders of this source (code). An unknown or invisible source gives an empty list */
+                    source?: string;
+                    limit?: number;
+                    cursor?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description A page */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["IndexFailureList"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stats": {
         parameters: {
             query?: never;
@@ -3999,6 +4052,30 @@ export interface components {
             /** @description The validated categories offered to the model */
             vocabulary: string[];
             can_consolidate: boolean;
+        };
+        IndexFailure: {
+            /** @enum {string} */
+            stage: "extraction" | "embedding" | "classification";
+            /** @description Source code */
+            source: string;
+            /** @description Path of the file (blob stages) or of the folder (classification), relative to the source */
+            path: string;
+            /** @description Visible live paths of the blob */
+            path_count: number | null;
+            blake3: string | null;
+            /** Format: int64 */
+            size: number | null;
+            mime_type: string | null;
+            attempts: number;
+            error: string | null;
+            /** Format: date-time */
+            last_attempt_at: string;
+        };
+        IndexFailureList: {
+            /** @description All the failures that match the filters */
+            total: number;
+            items: components["schemas"]["IndexFailure"][];
+            next_cursor: string | null;
         };
         Dashboard: {
             source: string;

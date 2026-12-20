@@ -142,6 +142,17 @@ func buildWorldWith(t *testing.T, hidden bool, cfg func(*Config)) *world {
 	if _, err := duplicates.BuildClusters(ctx, e.d.Pool, duplicates.BuildOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	if hidden {
+		// Failures the pipeline recorded inside the hidden subtrees: their errors quote what they are about.
+		for _, q := range []string{
+			`INSERT INTO index_queue (blob_id, status, attempts, last_error) SELECT id, 'failed', 3, 'cannot read Perso/projet/.git/HEAD: SECRET' FROM blobs WHERE blake3 = 'blobH3'`,
+			`INSERT INTO classify_queue (source_id, path, depth, status, attempts, last_error) VALUES (` + fmt.Sprint(e.home) + `, 'Perso/Avocat', 2, 'failed', 2, 'the model refused Perso/Avocat: divorce')`,
+		} {
+			if _, err := e.d.Pool.Exec(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 
 	pid, err := e.d.CreateUser(ctx, "partner")
 	if err != nil {
@@ -252,6 +263,9 @@ func probes() []probe {
 		get("review "+f, fixed("/api/v1/classification/review?filter="+f))
 	}
 	get("review of a source", fixed("/api/v1/classification/review?source=home&path=docs"))
+	for _, q := range []string{"", "?stage=extraction", "?stage=classification", "?stage=embedding", "?source=home", "?limit=1"} {
+		get("index failures"+q, fixed("/api/v1/index/failures"+q))
+	}
 	get("taxonomy", fixed("/api/v1/taxonomy"))
 	get("duplicates", fixed("/api/v1/duplicates"))
 	get("duplicates of a source", fixed("/api/v1/duplicates?source=home"))
