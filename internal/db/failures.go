@@ -16,8 +16,28 @@ const (
 	StageClassification = "classification"
 )
 
-// maxFailureError bounds the error text of a failure (characters).
-const maxFailureError = 500
+// MaxFailureError bounds the error text of a failure (characters) once the API has scrubbed it; the query reads
+// more, so that a server path cut by the bound is not left half visible.
+const MaxFailureError = 500
+const ReadFailureError = 4000
+
+// Classes of a failure (api: error_class), set where the failure is recorded.
+const (
+	ClassTimeout       = "timeout"        // a processor ran out of time
+	ClassOutputLimit   = "output_limit"   // a processor produced more than it may
+	ClassToolMissing   = "tool_missing"   // the processor's executable was not found
+	ClassToolError     = "tool_error"     // the processor ran and exited with an error
+	ClassNoOutput      = "no_output"      // the processor ended without writing its output
+	ClassReadError     = "read_error"     // the file could not be read or staged
+	ClassSourceChanged = "source_changed" // the file is gone or no longer has the indexed content
+	ClassUnsafePath    = "unsafe_path"    // the path was refused
+	ClassStorageError  = "storage_error"  // the result could not be stored
+	ClassInterrupted   = "interrupted"    // the server restarted while the row was being processed
+	ClassLeaseExpired  = "lease_expired"  // the worker died or hung
+	ClassRejectedInput = "rejected_input" // the embedding service refuses the input
+	ClassServiceError  = "service_error"  // the embedding service failed
+	ClassOther         = "other"
+)
 
 // IndexFailure is one row a queue gave up on.
 type IndexFailure struct {
@@ -33,8 +53,10 @@ type IndexFailure struct {
 	Size     int64
 	MimeType *string
 	Attempts int
-	// Error is the last error the stage recorded, cut to maxFailureError characters.
-	Error         *string
+	// Error is the last error the stage recorded; the API scrubs it and cuts it to MaxFailureError characters.
+	Error *string
+	// ErrorClass is its class (one of the Class constants); nil when the stage records none.
+	ErrorClass    *string
 	LastAttemptAt time.Time
 
 	// tie identifies the row inside its stage, for the cursor.
@@ -158,7 +180,7 @@ func (d *DB) blobFailures(ctx context.Context, sc authz.Scope, stage string, f F
 		cursorVals = []any{f.After.ID}
 	}
 	page := f.after(&a, stage, "q.updated_at", []string{"q.blob_id"}, cursorVals)
-	rows, err := d.Pool.Query(ctx, `SELECT q.updated_at, q.blob_id, b.blake3, b.size, b.mime_type, q.attempts, left(q.last_error, `+a.add(maxFailureError)+`),
+	rows, err := d.Pool.Query(ctx, `SELECT q.updated_at, q.blob_id, b.blake3, b.size, b.mime_type, q.attempts, left(q.last_error, `+a.add(ReadFailureError)+`), q.error_class,
 		       p.code, p.folder, p.filename, p.n
 		  FROM `+table+` q JOIN blobs b ON b.id = q.blob_id
 		  JOIN LATERAL (SELECT s.code, fp.folder, fp.filename, (count(*) OVER ())::int AS n
@@ -174,7 +196,7 @@ func (d *DB) blobFailures(ctx context.Context, sc authz.Scope, stage string, f F
 	for rows.Next() {
 		it := IndexFailure{Stage: stage}
 		var folder, filename string
-		if err := rows.Scan(&it.LastAttemptAt, &it.tieID, &it.Blake3, &it.Size, &it.MimeType, &it.Attempts, &it.Error, &it.Source, &folder, &filename, &it.PathCount); err != nil {
+		if err := rows.Scan(&it.LastAttemptAt, &it.tieID, &it.Blake3, &it.Size, &it.MimeType, &it.Attempts, &it.Error, &it.ErrorClass, &it.Source, &folder, &filename, &it.PathCount); err != nil {
 			return nil, 0, err
 		}
 		it.Path = cafipaths.JoinPath(folder, filename)
@@ -199,7 +221,7 @@ func (d *DB) classificationFailures(ctx context.Context, sc authz.Scope, f Failu
 		cursorVals = []any{f.After.ID, f.After.Path}
 	}
 	page := f.after(&a, StageClassification, "q.updated_at", []string{"q.source_id", `q.path COLLATE "C"`}, cursorVals)
-	rows, err := d.Pool.Query(ctx, `SELECT q.updated_at, q.source_id, s.code, q.path, q.attempts, left(q.last_error, `+a.add(maxFailureError)+`)
+	rows, err := d.Pool.Query(ctx, `SELECT q.updated_at, q.source_id, s.code, q.path, q.attempts, left(q.last_error, `+a.add(ReadFailureError)+`)
 		  FROM classify_queue q JOIN sources s ON s.id = q.source_id WHERE `+where+page+`
 		 ORDER BY q.updated_at DESC, q.source_id DESC, q.path COLLATE "C" DESC LIMIT `+a.add(f.Limit+1), a.vals...)
 	if err != nil {

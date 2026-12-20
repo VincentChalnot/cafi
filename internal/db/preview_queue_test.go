@@ -65,7 +65,7 @@ func TestPreviewOnlyRows(t *testing.T) {
 	if err != nil || claim == nil || claim.BlobID != done {
 		t.Fatalf("claim: %+v %v", claim, err)
 	}
-	if _, err := d.Retry(ctx, claim, 0, 5, "x"); err != nil {
+	if _, err := d.Retry(ctx, claim, 0, 5, ClassOther, "x"); err != nil {
 		t.Fatal(err)
 	}
 	if _, only := state(done); !only {

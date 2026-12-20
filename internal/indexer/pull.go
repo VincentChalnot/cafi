@@ -381,13 +381,13 @@ func (d *drain) complete(ctx context.Context, tr *pullTransfer, e *cafiv1.BlobEn
 	switch {
 	case int64(e.GetTotalSize()) != c.Size || tr.up.Written() != c.Size:
 		tr.up.Abort()
-		return d.record(ctx, c, db.StepVerify, fmt.Errorf("the file is %d bytes now, the index says %d (it changed since the scan)", tr.up.Written(), c.Size), changedRetry)
+		return d.record(ctx, c, db.StepVerify, db.ClassSourceChanged, fmt.Errorf("the file is %d bytes now, the index says %d (it changed since the scan)", tr.up.Written(), c.Size), changedRetry)
 	case e.GetBlake3() != c.Blake3 || tr.up.Sum() != c.Blake3:
 		tr.up.Abort()
-		return d.record(ctx, c, db.StepVerify, errors.New("the content no longer matches its hash (the file changed since the scan)"), changedRetry)
+		return d.record(ctx, c, db.StepVerify, db.ClassSourceChanged, errors.New("the content no longer matches its hash (the file changed since the scan)"), changedRetry)
 	}
 	if err := tr.up.Commit(c.Blake3); err != nil {
-		return d.record(ctx, c, db.StepVerify, err, failedRetry)
+		return d.record(ctx, c, db.StepVerify, db.ClassStorageError, err, failedRetry)
 	}
 	return d.staged(ctx, c)
 }
@@ -446,7 +446,7 @@ func (d *drain) chunkDone(ctx context.Context, tr *pullTransfer) error {
 	case err == nil:
 		s.log.Debug("chunked pull done", "blob", c.BlobID, "groups", tr.stats.Groups, "bytes", tr.stats.Bytes, "retries", tr.stats.Retries)
 		if err := tr.part.Commit(c.ClaimID); err != nil {
-			return d.record(ctx, c, db.StepVerify, err, failedRetry)
+			return d.record(ctx, c, db.StepVerify, db.ClassStorageError, err, failedRetry)
 		}
 		return d.staged(ctx, c)
 	case errors.Is(err, context.Canceled):
@@ -460,12 +460,12 @@ func (d *drain) chunkDone(ctx context.Context, tr *pullTransfer) error {
 	case errors.As(err, &ce) && ce.e.GetCode() == cafiv1.PullErrorCode_PULL_ERROR_TOO_LARGE:
 		return s.opts.DB.MarkSkipped(bg, c, "too_large")
 	case errors.Is(err, transfer.ErrChanged):
-		return d.record(ctx, c, db.StepVerify, fmt.Errorf("the content no longer matches its hash (the file changed since the scan): %w", err), changedRetry)
+		return d.record(ctx, c, db.StepVerify, db.ClassSourceChanged, fmt.Errorf("the content no longer matches its hash (the file changed since the scan): %w", err), changedRetry)
 	case errors.Is(err, transfer.ErrOffline):
 		_ = s.opts.DB.AwaitSource(bg, c, "the client disconnected during the transfer")
 		return fmt.Errorf("client gone during the pull phase: %w", err)
 	}
-	return d.record(ctx, c, db.StepAcquire, tr.err, failedRetry)
+	return d.record(ctx, c, db.StepAcquire, db.ClassReadError, tr.err, failedRetry)
 }
 
 func (d *drain) clientError(ctx context.Context, tr *pullTransfer, e *cafiv1.BlobError) error {
@@ -487,9 +487,9 @@ func (d *drain) clientError(ctx context.Context, tr *pullTransfer, e *cafiv1.Blo
 	case cafiv1.PullErrorCode_PULL_ERROR_TOO_LARGE:
 		return db_.MarkSkipped(bg, c, "too_large")
 	case cafiv1.PullErrorCode_PULL_ERROR_NOT_FOUND, cafiv1.PullErrorCode_PULL_ERROR_CHANGED:
-		return d.record(ctx, c, db.StepVerify, fmt.Errorf("%v (%s)", err, e.GetCode()), changedRetry)
+		return d.record(ctx, c, db.StepVerify, db.ClassSourceChanged, fmt.Errorf("%v (%s)", err, e.GetCode()), changedRetry)
 	default:
-		return d.record(ctx, c, db.StepAcquire, fmt.Errorf("%v (%s)", err, e.GetCode()), failedRetry)
+		return d.record(ctx, c, db.StepAcquire, db.ClassReadError, fmt.Errorf("%v (%s)", err, e.GetCode()), failedRetry)
 	}
 }
 
@@ -501,15 +501,15 @@ func (d *drain) fail(ctx context.Context, tr *pullTransfer, cancelClient bool, c
 	if cancelClient {
 		_ = d.send(&cafiv1.ServerMessage{Message: &cafiv1.ServerMessage_CancelPull{CancelPull: &cafiv1.CancelPull{RequestId: tr.req}}})
 	}
-	return d.record(ctx, tr.claim, db.StepAcquire, cause, delay)
+	return d.record(ctx, tr.claim, db.StepAcquire, db.ClassReadError, cause, delay)
 }
 
 // record notes a failed acquisition and schedules the retry.
-func (d *drain) record(ctx context.Context, c *db.Claim, step int, cause error, delay time.Duration) error {
+func (d *drain) record(ctx context.Context, c *db.Claim, step int, class string, cause error, delay time.Duration) error {
 	s, bg := d.p.s, context.WithoutCancel(ctx)
 	s.log.Warn("pull failed", "blob", c.BlobID, "source", c.SourceCode, "error", cause)
 	_ = s.opts.DB.RecordError(bg, c, "", step, cause.Error())
-	_, err := s.opts.DB.Retry(bg, c, delay, s.opts.MaxAttempts, cause.Error())
+	_, err := s.opts.DB.Retry(bg, c, delay, s.opts.MaxAttempts, class, cause.Error())
 	return err
 }
 

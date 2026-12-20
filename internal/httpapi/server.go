@@ -84,6 +84,9 @@ type Config struct {
 	// built when nil: everything works but theme consolidation and the
 	// nearest-by-meaning few-shot examples.
 	Curator *classify.Curator
+	// ServerDirs are the server's own working directories (staging, previews, temporary files): paths under them are
+	// replaced by "<server path>" in the error text of `GET /index/failures`.
+	ServerDirs []string
 	// Previews serves renditions of files (spec 10 §G); nil: the route answers preview_unavailable and the capability is not advertised.
 	Previews *previews.Service
 	// Downloads relays an original from the one source holding it (internal/download); nil: availability is false and downloads answer source_offline.
@@ -128,6 +131,7 @@ func (f Fusion) withDefaults() Fusion {
 
 // Server is the HTTP API.
 type Server struct {
+	scrub   func(string) string
 	curator *classify.Curator
 	triage  *triage.Store
 	cfg     Config
@@ -161,7 +165,7 @@ func New(cfg Config) *Server {
 	if now == nil {
 		now = time.Now
 	}
-	s := &Server{cfg: cfg, log: cfg.Logger, now: now, origins: map[string]bool{}, curator: cfg.Curator}
+	s := &Server{cfg: cfg, scrub: newPathScrubber(cfg.ServerDirs), log: cfg.Logger, now: now, origins: map[string]bool{}, curator: cfg.Curator}
 	if s.curator == nil {
 		defaults, err := aiconfig.Parse(nil, "defaults")
 		if err != nil {

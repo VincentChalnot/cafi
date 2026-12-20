@@ -4365,7 +4365,20 @@ export interface components {
             size: number | null;
             mime_type: string | null;
             attempts: number;
+            /** @description What the stage recorded, with the paths under the server's own directories replaced by `<server path>` */
             error: string | null;
+            /**
+             * @description Coarse class of the failure, set where it was recorded (the text is never parsed); null when the stage records none
+             *     (classification, and rows that failed before classes existed). Extraction: `timeout`, `output_limit` (a processor
+             *     ran over its time or output bounds), `tool_missing` (its executable was not found), `tool_error` (it exited with an
+             *     error: a damaged, encrypted or unsupported file looks like this), `no_output`, `read_error` (the file could not be
+             *     read or staged), `source_changed` (the file is gone, or no longer has the indexed content), `unsafe_path`,
+             *     `storage_error` (the result could not be stored), `interrupted` (the server restarted during the work),
+             *     `lease_expired` (the worker died or hung), `other`. Embedding: `rejected_input` (the service refuses a chunk),
+             *     `service_error` (it answered with a vector of the wrong size), `storage_error`. A client must tolerate a value it
+             *     does not know.
+             */
+            error_class: string | null;
             /** Format: date-time */
             last_attempt_at: string;
         };

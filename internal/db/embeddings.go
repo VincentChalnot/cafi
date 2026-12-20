@@ -177,7 +177,7 @@ func (d *DB) EnqueueEmbeddings(ctx context.Context, modelID, limit int) (int64, 
 		INSERT INTO embed_queue (blob_id, model_id)
 		SELECT id, $1 FROM (`+embedCandidates+`) cand
 		ON CONFLICT (blob_id) DO UPDATE SET model_id = EXCLUDED.model_id, status = 'pending', attempts = 0,
-		       available_after = now(), locked_by = NULL, claim_id = NULL, locked_at = NULL, last_error = NULL, updated_at = now()
+		       available_after = now(), locked_by = NULL, claim_id = NULL, locked_at = NULL, last_error = NULL, error_class = NULL, updated_at = now()
 		 WHERE embed_queue.model_id <> EXCLUDED.model_id`, modelID, limitArg(limit))
 	return tag.RowsAffected(), err
 }
@@ -204,7 +204,7 @@ func (d *DB) FindModel(ctx context.Context, code string) (*EmbedModel, error) {
 // RetryFailedEmbeddings puts the failed rows of the model back to pending.
 func (d *DB) RetryFailedEmbeddings(ctx context.Context, modelID int) (int64, error) {
 	tag, err := d.Pool.Exec(ctx, `
-		UPDATE embed_queue SET status = 'pending', attempts = 0, available_after = now(), last_error = NULL, updated_at = now()
+		UPDATE embed_queue SET status = 'pending', attempts = 0, available_after = now(), last_error = NULL, error_class = NULL, updated_at = now()
 		 WHERE status = 'failed' AND model_id = $1`, modelID)
 	return tag.RowsAffected(), err
 }
@@ -338,7 +338,7 @@ func (d *DB) StoreEmbeddings(ctx context.Context, c EmbedClaim, modelID int, chu
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE embed_queue SET status = 'done', locked_by = NULL, claim_id = NULL, locked_at = NULL, last_error = NULL, updated_at = now()
+		UPDATE embed_queue SET status = 'done', locked_by = NULL, claim_id = NULL, locked_at = NULL, last_error = NULL, error_class = NULL, updated_at = now()
 		 WHERE blob_id = $1 AND claim_id = $2`, c.BlobID, c.ClaimID); err != nil {
 		return err
 	}
@@ -373,14 +373,14 @@ func (d *DB) ReleaseEmbed(ctx context.Context, claims []EmbedClaim, delay time.D
 
 // FailEmbed records a failure of one blob: retried after delay while attempts
 // remain, then failed. A claim that was lost returns ErrLostEmbedClaim.
-func (d *DB) FailEmbed(ctx context.Context, c EmbedClaim, delay time.Duration, maxAttempts int, msg string) (failed bool, err error) {
+func (d *DB) FailEmbed(ctx context.Context, c EmbedClaim, delay time.Duration, maxAttempts int, class, msg string) (failed bool, err error) {
 	var status string
 	err = d.Pool.QueryRow(ctx, `
-		UPDATE embed_queue SET attempts = attempts + 1, last_error = $3, locked_by = NULL, claim_id = NULL, locked_at = NULL, updated_at = now(),
+		UPDATE embed_queue SET attempts = attempts + 1, last_error = $3, error_class = $6, locked_by = NULL, claim_id = NULL, locked_at = NULL, updated_at = now(),
 		       available_after = now() + make_interval(secs => $2),
 		       status = CASE WHEN attempts + 1 >= $4 THEN 'failed' ELSE 'pending' END
 		 WHERE blob_id = $1 AND claim_id = $5 AND status = 'processing' RETURNING status`,
-		c.BlobID, delay.Seconds(), strings.ToValidUTF8(msg, ""), maxAttempts, c.ClaimID).Scan(&status)
+		c.BlobID, delay.Seconds(), strings.ToValidUTF8(msg, ""), maxAttempts, c.ClaimID, class).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrLostEmbedClaim
 	}
@@ -388,8 +388,8 @@ func (d *DB) FailEmbed(ctx context.Context, c EmbedClaim, delay time.Duration, m
 }
 
 // HardFailEmbed fails a blob at once (an input the model will never accept).
-func (d *DB) HardFailEmbed(ctx context.Context, c EmbedClaim, msg string) error {
-	n, err := d.settleEmbed(ctx, []EmbedClaim{c}, `status = 'failed', last_error = $1`, strings.ToValidUTF8(msg, ""))
+func (d *DB) HardFailEmbed(ctx context.Context, c EmbedClaim, class, msg string) error {
+	n, err := d.settleEmbed(ctx, []EmbedClaim{c}, `status = 'failed', last_error = $1, error_class = $2`, strings.ToValidUTF8(msg, ""), class)
 	if err == nil && n != 1 {
 		return ErrLostEmbedClaim
 	}
