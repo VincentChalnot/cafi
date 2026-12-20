@@ -207,7 +207,6 @@ cancellation.
   object against the manifest (100 % of the marker-detectable projects, nested
   ones as sub-projects, nothing on thematic blocks, the marker-less project not
   detected) and the project list (`compareProjectList`).
-- CI also fails when the generated API client is out of date.
 
 ## Content indexation (C4)
 

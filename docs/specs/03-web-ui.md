@@ -14,7 +14,6 @@ directory behind the same reverse proxy as the API.
 > milestones. `config.json`'s `api_base_url` may be given with or without the
 > `/api/v1` suffix. See `docs/decisions.md` D275.
 
-
 ## 1. Repository and framework
 
 **Decision (D275): separate repository [VincentChalnot/cafi-webui](https://github.com/VincentChalnot/cafi-webui).**
