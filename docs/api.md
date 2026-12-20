@@ -165,9 +165,10 @@ after a rescan; it stands, but is to confirm again) and the coherence `score`, `
 | `POST /api/v1/taxonomy/categories/{id}/merge` | `{into}`: move its labels to another category (pinned) |
 | `POST /api/v1/taxonomy/labels/move` | `{label, category_id \| null}`: put a label in a category (pinned) or in none |
 | `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it for the caller's folders, and the latest rescan (what changed, what was queued, which human decisions were flagged) |
+| `GET /api/v1/index/failures?stage=&source=&limit=&cursor=` | What the pipeline gave up on: the failed rows of the extraction, embedding and classification queues, newest attempt first, for the files and folders the caller can browse. Each has `stage`, `source`, `path` (the file's first visible path, or the folder), `path_count`, `blake3`/`size`/`mime_type` (null for a folder), `attempts`, `error` (what the stage recorded, cut to 500 characters) and `last_attempt_at`. Paged by `cursor`; `total` counts every match. Capability `index.failures` |
 
 All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
-`classification.edit`, `taxonomy`, `dashboard`, `export`.
+`classification.edit`, `taxonomy`, `dashboard`, `index.failures`, `export`.
 
 ### Duplicates (C5)
 

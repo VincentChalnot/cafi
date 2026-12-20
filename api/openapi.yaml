@@ -589,6 +589,26 @@ paths:
       responses:
         "200": { description: The dashboard, content: { application/json: { schema: { $ref: "#/components/schemas/Dashboard" } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/index/failures:
+    get:
+      tags: [dashboard]
+      summary: What the pipeline gave up on (failed rows of the extraction, embedding and classification queues)
+      description: |
+        One entry per failed row, the latest attempt first, for the files and folders the caller can browse. An extraction
+        or embedding failure is about a blob: `path` is its first visible live path (by source code, folder and name) and
+        `path_count` how many it has; a classification failure is about a folder (`blake3`, `size`, `mime_type` and
+        `path_count` are null). `error` is what the stage recorded, cut to 500 characters: it can name a path or quote a
+        tool's output, so it is for the person who owns the file. Capability `index.failures`.
+        Paged by `cursor` (the `next_cursor` of the previous page): a row that fails meanwhile never shifts the page.
+      parameters:
+        - { name: stage, in: query, schema: { type: string, enum: [extraction, embedding, classification] }, description: Only this stage }
+        - { name: source, in: query, schema: { type: string }, description: "Only files and folders of this source (code). An unknown or invisible source gives an empty list" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200": { description: A page, content: { application/json: { schema: { $ref: "#/components/schemas/IndexFailureList" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /api/v1/stats:
     get:
       tags: [sources]
@@ -1427,6 +1447,27 @@ components:
         unassigned: { type: array, items: { $ref: "#/components/schemas/TaxonomyLabel" } }
         vocabulary: { type: array, items: { type: string }, description: The validated categories offered to the model }
         can_consolidate: { type: boolean }
+    IndexFailure:
+      type: object
+      required: [stage, source, path, path_count, blake3, size, mime_type, attempts, error, last_attempt_at]
+      properties:
+        stage: { type: string, enum: [extraction, embedding, classification] }
+        source: { type: string, description: Source code }
+        path: { type: string, description: "Path of the file (blob stages) or of the folder (classification), relative to the source" }
+        path_count: { type: integer, nullable: true, description: Visible live paths of the blob }
+        blake3: { type: string, nullable: true }
+        size: { type: integer, format: int64, nullable: true }
+        mime_type: { type: string, nullable: true }
+        attempts: { type: integer }
+        error: { type: string, nullable: true, maxLength: 500 }
+        last_attempt_at: { type: string, format: date-time }
+    IndexFailureList:
+      type: object
+      required: [total, items, next_cursor]
+      properties:
+        total: { type: integer, description: All the failures that match the filters, whatever the page }
+        items: { type: array, items: { $ref: "#/components/schemas/IndexFailure" } }
+        next_cursor: { type: string, nullable: true }
     Dashboard:
       type: object
       required: [source, inventory, extraction, embedding, classification, llm, rescan]
