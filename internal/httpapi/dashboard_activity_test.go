@@ -60,6 +60,19 @@ func TestDashboardSaysWhetherTheQueuesMove(t *testing.T) {
 	if q := ex["queue"].(map[string]any); q["awaiting_source"] != float64(2) {
 		t.Fatalf("the counts still say what they said: %v", q)
 	}
+	// A pending blob that only a client can supply (no local copy) is named too: it waits for a session, not for a
+	// worker. One with a local copy is not.
+	if got := list(ex["waiting_for_client"]); len(got) != 0 {
+		t.Fatalf("nothing waits for a client yet: %v", got)
+	}
+	if _, err := e.d.Pool.Exec(ctx, `UPDATE index_queue SET route = -1 WHERE blob_id IN (SELECT id FROM blobs WHERE blake3 = 'blobD')`); err != nil {
+		t.Fatal(err)
+	}
+	wc := list(e.dashboardPart("extraction", e.token)["waiting_for_client"])
+	if len(wc) != 1 || wc[0].(map[string]any)["source"] != "home" || wc[0].(map[string]any)["blobs"] != float64(1) ||
+		wc[0].(map[string]any)["since"] != "2024-04-02T12:00:00Z" || wc[0].(map[string]any)["online"] != false {
+		t.Fatalf("waiting for a client: %v", wc)
+	}
 	// A client attached for nas: it is online, and still named while its blobs wait.
 	granted := map[string]int{"home": e.home, "nas": e.nas}
 	attach(t, relay, granted, func() bool { return relay.Online(e.nas) }, []string{download.PresenceCapability}, 0, "nas")

@@ -4422,6 +4422,20 @@ export interface components {
                     /** @description A client is attached for the source now (same meaning as `online` of `GET /sources`) */
                     online: boolean;
                 }[];
+                /** @description The sources of the blobs that are `pending` but can only be read through a client (they have no local copy): they are fetched during a session of that client, so they do not move until one opens (after a server restart, for example, the rows that were being fetched wait again). Most blobs first; a blob held by several visible sources is counted under each. `online` says whether a client is attached now */
+                waiting_for_client: {
+                    /** @description Source code */
+                    source: string;
+                    /** Format: int64 */
+                    blobs: number;
+                    /**
+                     * Format: date-time
+                     * @description When the oldest of these blobs was last queued or put back
+                     */
+                    since: string;
+                    /** @description A client is attached for the source now (same meaning as `online` of `GET /sources`) */
+                    online: boolean;
+                }[];
             };
             embedding: {
                 enabled: boolean;
