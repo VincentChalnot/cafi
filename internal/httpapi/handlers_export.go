@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/VincentChalnot/cafi/internal/db"
+	"golang.org/x/sync/errgroup"
 )
 
 const exportMaxNodes = 3000
@@ -172,25 +173,37 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 			return errf(http.StatusNotFound, CodeSourceNotFound, "no such source").with("source", source)
 		}
 	}
-	st, err := s.cfg.DB.GetIndexStats(ctx, p.Access)
-	if err != nil {
-		return internalErr(err)
-	}
-	cp, err := s.cfg.DB.ClassificationProgress(ctx, p.Access, source)
-	if err != nil {
-		return internalErr(err)
-	}
-	folders, err := s.cfg.DB.CountFolders(ctx, p.Access, source)
-	if err != nil {
+	// The aggregates are independent and the slow ones (seconds on a million files) are all there is to wait for:
+	// they run side by side, so the dashboard takes as long as the slowest instead of the sum (D298).
+	var (
+		st       *db.IndexStats
+		cp       *db.ClassificationProgress
+		folders  int64
+		es       db.EmbedStats
+		model    *db.EmbedModel
+		rescanR  *db.RescanEntry
+		eg, gctx = errgroup.WithContext(ctx)
+	)
+	eg.Go(func() (err error) { st, err = s.cfg.DB.GetIndexStats(gctx, p.Access); return })
+	eg.Go(func() (err error) { cp, err = s.cfg.DB.ClassificationProgress(gctx, p.Access, source); return })
+	eg.Go(func() (err error) { folders, err = s.cfg.DB.CountFolders(gctx, p.Access, source); return })
+	eg.Go(func() error {
+		if m, err := s.cfg.DB.ActiveModel(gctx); err != nil || m == nil {
+			return nil // no model: embedding is off, as before
+		} else if es, err = s.cfg.DB.EmbedStats(gctx, p.Access, m.ID); err != nil {
+			return err
+		} else {
+			model = m
+		}
+		return nil
+	})
+	eg.Go(func() (err error) { rescanR, err = s.cfg.DB.LastRescan(gctx, p.Access, source); return })
+	if err := eg.Wait(); err != nil {
 		return internalErr(err)
 	}
 	embedding := map[string]any{"enabled": false}
-	if m, err := s.cfg.DB.ActiveModel(ctx); err == nil && m != nil {
-		es, err := s.cfg.DB.EmbedStats(ctx, p.Access, m.ID)
-		if err != nil {
-			return internalErr(err)
-		}
-		embedding = map[string]any{"enabled": true, "model": m.Code, "vectors": es.Vectors, "queue": es.Queue,
+	if model != nil {
+		embedding = map[string]any{"enabled": true, "model": model.Code, "vectors": es.Vectors, "queue": es.Queue,
 			"last_progress_at": rfc3339Ptr2(es.Activity.LastProgressAt), "oldest_pending_at": rfc3339Ptr2(es.Activity.OldestPendingAt)}
 		service := map[string]any{"state": "unknown"}
 		if ss, err := s.cfg.DB.GetEmbeddingServiceState(ctx); err != nil {
@@ -223,9 +236,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 	awaiting, waiting := sourcesOf(st.AwaitingSources), sourcesOf(st.WaitingForClient)
 	eligible := cp.Eligible
 	var rescan any
-	if lr, err := s.cfg.DB.LastRescan(ctx, p.Access, source); err != nil {
-		return internalErr(err)
-	} else if lr != nil {
+	if lr := rescanR; lr != nil {
 		rescan = map[string]any{"at": lr.At.UTC().Format(time.RFC3339), "changed": lr.Changed, "requeued": lr.Requeued, "flagged": lr.Flagged, "baselined": lr.Baseline}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
