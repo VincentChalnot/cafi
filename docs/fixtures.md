@@ -98,6 +98,12 @@ are expected to fail extraction or previews, or to yield nothing, without stoppi
 built from fixtures shows processing errors from real backend behaviour. They count in statistics and in exact groups
 like any file, and carry no picture or PDF label.
 
+With the reference processors and toolchain (`config/processors.toml`, `images/toolchain`), five of the nine end in `failed` in
+the content queue, with the tool's message: the garbage, truncated and encrypted PDFs (`pdftotext` and `pdf2md`: "Couldn't
+find trailer dictionary", "Incorrect password"…), the truncated JPEG ("Premature end of JPEG file") and the corrupt PNG
+(`tesseract`). The empty file, the corrupt archive, the garbage video and the Latin-1 text do not fail: they are skipped or
+yield nothing, which is also what a processor must be able to do. (Observed on `large`, one run.)
+
 ## Manifest format
 
 `<out>.manifest.json`, version 1:

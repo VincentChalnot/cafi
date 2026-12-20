@@ -2606,7 +2606,8 @@ record the design of the three specs; nothing is implemented by them.
   files without extension, zip archives. Everything is labelled in the manifest and is a pure function of the seed; pictures
   are drawn, encoded and decoded on every CPU and emitted in index order, so the output does not depend on scheduling.
   `--broken` (always on in `medium` and `large`) adds `Téléchargements/Interrompus/`: nine files damaged in nine ways
-  (`FileLabel.Broken`), so processing errors come from real backend behaviour. The pictures of the bulk are 640x480 for events
+  (`FileLabel.Broken`), so processing errors come from real backend behaviour: against the reference toolchain five of them end in
+  `failed` in the content queue (garbage, truncated and encrypted PDFs, truncated JPEG, corrupt PNG), four do not fail. The pictures of the bulk are 640x480 for events
   (a preview worth looking at) and 320x240 for the thousands of the phone import.
 - **Measured** on this machine (24 CPUs, 30 GiB, local Docker, `cafi-client` and `cafi-server` + toolchain images built from
   this branch, ParadeDB 0.22.2, source strategy `remote`, one run each, nothing else loaded unless stated):
