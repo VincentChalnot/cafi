@@ -503,7 +503,8 @@ implementation made a choice the spec left open (full rationale in
 - **No `source_stats` table.** The per-source counters of §4.2 are read from the
   source's root folder, which already holds them; `folders_built_at` and
   `folders_stale` tell how fresh they are. `sources.last_seen_at` is updated on
-  handshake.
+  handshake. `sources.sync_*` record the
+  sync sessions: `sync` on `GET /sources` (D282).
 - **Capabilities** advertised: `search.filename`, `folders`.
 - **Search** implements the `filename` mode (and `auto`, which resolves to it)
   with `pg_search`, the filters of §4.4, the three facets over a capped window of

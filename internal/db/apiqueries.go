@@ -25,6 +25,20 @@ type SourceWithStats struct {
 	Roots []string
 	// Owner is the username of the owner of the source.
 	Owner string
+	// Sync is the state of the sync sessions of the source.
+	Sync SyncState
+}
+
+// SyncState is what the sync sessions of a source did: open now, and the last burst of them.
+type SyncState struct {
+	Active     bool
+	StartedAt  *time.Time
+	FinishedAt *time.Time
+	// FilesReceived counts the events recorded by the burst, for the whole source: nil when the caller sees only part
+	// of it (the figure would tell what happened outside their view).
+	FilesReceived *int64
+	// Error is the class of the failure that ended a session of the burst; nil when none failed.
+	Error *string
 }
 
 // ListSourcesWithStats returns the sources the scope shows, ordered by code. Counters
@@ -35,7 +49,8 @@ func (d *DB) ListSourcesWithStats(ctx context.Context, sc authz.Scope) ([]Source
 	var a sqlArgs
 	rows, err := d.Pool.Query(ctx,
 		`SELECT s.id, s.code, s.strategy, s.path, coalesce(f.file_count, 0), coalesce(f.total_size, 0),
-		        s.last_seen_at, s.index_changed_at, s.folders_built_at, u.username
+		        s.last_seen_at, s.index_changed_at, s.folders_built_at, u.username,
+		        s.sync_active > 0, s.sync_started_at, s.sync_finished_at, s.sync_files_received, s.sync_error
 		   FROM sources s JOIN users u ON u.id = s.user_id LEFT JOIN folders f ON f.source_id = s.id AND f.depth = 0
 		  WHERE `+sc.SourceCond(authz.Browse, a.add, "s.id")+` ORDER BY s.code, (s.user_id = `+a.add(sc.UserID)+`) DESC, s.id`, a.vals...)
 	if err != nil {
@@ -44,11 +59,14 @@ func (d *DB) ListSourcesWithStats(ctx context.Context, sc authz.Scope) ([]Source
 	var out []SourceWithStats
 	for rows.Next() {
 		var s SourceWithStats
+		var received int64
 		if err := rows.Scan(&s.ID, &s.Code, &s.Strategy, &s.Path, &s.FileCount, &s.TotalSize,
-			&s.LastSeenAt, &s.IndexChangedAt, &s.FoldersBuiltAt, &s.Owner); err != nil {
+			&s.LastSeenAt, &s.IndexChangedAt, &s.FoldersBuiltAt, &s.Owner,
+			&s.Sync.Active, &s.Sync.StartedAt, &s.Sync.FinishedAt, &received, &s.Sync.Error); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		s.Sync.FilesReceived = &received
 		out = append(out, s)
 	}
 	rows.Close()
@@ -63,6 +81,7 @@ func (d *DB) ListSourcesWithStats(ctx context.Context, sc authz.Scope) ([]Source
 		if sc.Full(authz.Browse, s.ID) {
 			continue
 		}
+		s.Sync.FilesReceived = nil
 		if roots := sc.Roots(authz.Browse, s.ID); len(roots) != 1 || roots[0] != "" {
 			s.Roots = roots
 		}

@@ -131,7 +131,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 |---|---|
 | `GET /healthz`, `GET /readyz` | Liveness; readiness (database). No authentication |
 | `GET /api/v1/session` | Validates the token; user, scope, expiry, server version and `capabilities` (`search.filename`, `folders`) |
-| `GET /api/v1/sources` | The user's sources, by code, with `file_count`, `total_size`, `last_seen_at`, `online` (a client is attached for the source right now, serving downloads or only present: `cafi-client daemon --presence`; says nothing about originals, whose availability is per file), `folders_built_at`, `folders_stale` |
+| `GET /api/v1/sources` | The user's sources, by code, with `file_count`, `total_size`, `last_seen_at`, `online` (a client is attached for the source right now, serving downloads or only present: `cafi-client daemon --presence`; says nothing about originals, whose availability is per file), `folders_built_at`, `folders_stale`, `sync` (the scans of the source: `state` `idle`\|`syncing`, `started_at`, `finished_at`, `files_received` (null when the caller sees only part of the source), `error`: the class of a failure, never a path) |
 | `GET /api/v1/stats` | Index-wide counters: paths, blobs, bytes, deduplicated bytes, queue by status, extraction coverage |
 | `GET /api/v1/sources/{code}/folder?path=` | The folder at `path` (the source root when empty) |
 | `GET /api/v1/sources/{code}/folder/chain?path=&order=&limit=` | The folders from the top of what the caller sees (the source root, or the first folder of their grant) down to `path`, each with its first `limit` sub-folders (≤ 500, 100) in `order` (as for `children`) and their `total`: a tree opened on a deep path in one request |

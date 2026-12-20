@@ -3810,6 +3810,36 @@ export interface components {
             owner: string;
             /** @description Folders the visible tree starts at when the caller sees only part of the source (prefix grants, hidden subtrees); null when all of it. `path` is shown to administrators of the source only. */
             roots: string[] | null;
+            sync: components["schemas"]["SourceSync"];
+        };
+        /**
+         * @description What the scans of the source are doing. A scan is a sync session of `cafi-client` (a stream of file events, from its handshake
+         *     to its end-of-queue, or to the failure that cut it short). Several sessions on one source count as one burst.
+         *     Content pulling that follows a scan is not part of it (see the extraction queue in `/dashboard`).
+         */
+        SourceSync: {
+            /**
+             * @description `syncing`: a session is open now
+             * @enum {string}
+             */
+            state: "idle" | "syncing";
+            /**
+             * Format: date-time
+             * @description When the current or the latest burst began; null if the source never synced
+             */
+            started_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the latest burst ended; null while syncing or if it never synced
+             */
+            finished_at: string | null;
+            /**
+             * Format: int64
+             * @description Events (new or changed files, deletions) recorded since `started_at`; refreshed every few seconds while syncing. Null when the caller sees only part of the source
+             */
+            files_received: number | null;
+            /** @description The class of the failure that ended a session of the burst (for example `grpc canceled`, `grpc unavailable`, `sqlstate 40001`, `server restarted`); never a path or a message from the data. Null when none failed */
+            error: string | null;
         };
         Marker: {
             /** @description File name */

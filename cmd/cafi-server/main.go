@@ -111,6 +111,10 @@ func serveCmd() *cobra.Command {
 				log.Fatal(err)
 			}
 			defer pool.Close()
+			// Sessions left open by a server that stopped are over: their streams are gone.
+			if err := database.InterruptSourceSyncs(ctx); err != nil {
+				log.Printf("Closing the sync sessions of the previous run: %v", err)
+			}
 
 			// The embedding service (CAFI_AI_FILE): vectors of the extracted content,
 			// and the semantic arms of the search.
