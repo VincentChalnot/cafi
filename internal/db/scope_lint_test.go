@@ -261,6 +261,10 @@ var unscopedMethods = map[string]string{
 	"Vocabulary":                   "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"WakeAwaiting":                 "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
 	"WakeLocalAwaiting":            "system pipelines (indexing, embedding, classification, folders, rescan, duplicates): run as the system on every source",
+
+	// The stored current decision of the folders (a derived table, D301).
+	"RebuildFolderCurrentDecisions": "maintenance command: recomputes a derived table for one source or all, as the system",
+	"FolderCurrentDecisionsDrift":   "maintenance command: counts the folders where a derived table differs from the history, as the system",
 }
 
 func TestDataFunctionsTakeAScope(t *testing.T) {

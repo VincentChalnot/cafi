@@ -137,8 +137,8 @@ func (s *Store) coverage(ctx context.Context, sc authz.Scope, ids []int, c *Cove
 	srcs := a.add(ids)
 	q := `
 WITH hdtop AS MATERIALIZED (
-    SELECT c.source_id, c.path FROM current_decisions c
-     WHERE c.node_type = 'folder' AND c.source = 'human' AND c.kind IN ('thematic_block', 'project') AND c.source_id = ANY(` + srcs + `)
+    SELECT c.source_id, c.path FROM folder_current_decisions c JOIN decisions d ON d.id = c.decision_id
+     WHERE d.source = 'human' AND d.kind IN ('thematic_block', 'project') AND c.source_id = ANY(` + srcs + `)
 ), imm AS MATERIALIZED (
     SELECT DISTINCT im.source_id, i.folder FROM imported_files i JOIN imports im ON im.id = i.import_id WHERE im.kind = 'immich' AND im.source_id = ANY(` + srcs + `)
 ), ` + db.FolderDecisionsCTE(srcs) + `
