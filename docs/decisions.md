@@ -2773,3 +2773,13 @@ record the design of the three specs; nothing is implemented by them.
   - `state=unresolved|decided` does not join the decisions when the caller has none: nothing is decided then.
 - **Alternatives rejected.** An index only (the cost is the pass over the members, not the sort); caching the figures in memory (they would need the invalidation that `index_changed_at` already gives, in a second place); always reading the stored figures (a path deleted since the build would still count in a list that the cluster page contradicts).
 - **Limits.** After a rescan that changed paths the list is computed live (4.7 s on this corpus) until the next `duplicates build`.
+
+### D293. A cluster decision replaces the previous one; `retract` takes it back
+
+- **Context.** `ResolveCluster` only added: a `keep_all` after a `keep` left the first operations `accepted` in the plan (seen in the demo, exact cluster 36), and nothing could take a decision back. Spec 10 §B says a decision is the owner's and survives rebuilds, spec 09 that a revision is immutable and later changes never alter it.
+- **Decision.**
+  - Any new decision (also `keep_all`, `not_duplicates`) first withdraws the caller's active `delete_copy` operations of this cluster (found by `rationale.cluster_key`, which survives rebuilds, in their own non-quarantined plans) that the new decision does not repeat: state `rejected`, a `rejected` event with reason `decision_superseded`, the plans recomputed. Operations the new decision repeats are left alone, so the same decision twice is still a no-op (`already_planned`).
+  - A new action `retract` withdraws the operations and records a review row (migration `00093` widens the check constraint; `dedup_reviews` stays append-only). The latest row being `retract` reads as "no decision" in the cluster list and detail (`decision: null`, `state=unresolved`), in `GET /duplicates/reviews` and in `clusters_resolved` of the triage stats. Retracting with no decision is `409`.
+  - An operation an approved revision carries (it has an `approved` event) is never withdrawn: the revision is immutable and the executor would still do what it says. It is counted in `operations_approved`; a `keep` that would keep a path such an operation quarantines is `409`, because the two would contradict each other.
+- **Alternatives rejected.** Deleting the review rows (the table is append-only on purpose); withdrawing approved operations too (it would not change the revision, only hide it); making the client reject each operation (it cannot know which operations a cluster created).
+- **Migration down.** Drops the retraction rows (they cannot satisfy the old constraint); the decisions they took back stay.

@@ -191,7 +191,8 @@ Today's view (C12) lists clusters and members. The workflow adds **a decision pe
 - A cluster decision is the owner's, stored in `dedup_reviews` with the source-qualified locations it names (D248), and **survives rebuilds**: the key of a cluster is the sorted
   set of its BLAKE3s (near/visual) or the blob (exact), so a rebuild with a moved threshold that yields the same
   set finds the decision; a changed set is a new cluster.
-- API: `POST /api/v1/duplicates/clusters/{id}/decision` `{action: keep|keep_all|not_duplicates, keep: [blake3|path…],
+- A new decision **replaces** the old one and withdraws its operations that no approved revision carries; `retract` takes a decision back (the cluster is unresolved again; D293).
+- API: `POST /api/v1/duplicates/clusters/{id}/decision` `{action: keep|keep_all|not_duplicates|retract, keep: [blake3|path…],
   plan_id?}` — the plan defaults to the user's active plan, created on demand. `GET /api/v1/duplicates/reviews`.
   Capability `duplicates.decide`. Needs `decide` (the review) and `plan` (the operations).
 - **Success**: GB planned (operations accepted) and GB applied (v2), clusters resolved per minute, share of recoverable

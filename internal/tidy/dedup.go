@@ -23,6 +23,9 @@ const (
 	DedupKeep          = "keep"
 	DedupKeepAll       = "keep_all"
 	DedupNotDuplicates = "not_duplicates"
+	// DedupRetract takes back the caller's decision: its operations that no revision carries are withdrawn and the
+	// cluster is unresolved again.
+	DedupRetract = "retract"
 )
 
 // ManualPlanName is the plan that holds the operations people create one by one (resolved duplicate
@@ -40,14 +43,19 @@ type ResolveRequest struct {
 
 // ResolveResult reports a decision.
 type ResolveResult struct {
-	ReviewID   int64          `json:"review_id"`
-	ClusterKey string         `json:"cluster_key"`
-	Kind       string         `json:"kind"`
-	Action     string         `json:"action"`
-	PlanID     int64          `json:"plan_id,omitempty"`
-	Created    int            `json:"operations_created"`
-	Skipped    map[string]int `json:"skipped"`
-	Kept       []string       `json:"kept"`
+	ReviewID   int64  `json:"review_id"`
+	ClusterKey string `json:"cluster_key"`
+	Kind       string `json:"kind"`
+	Action     string `json:"action"`
+	PlanID     int64  `json:"plan_id,omitempty"`
+	Created    int    `json:"operations_created"`
+	// Withdrawn counts the operations of the caller's earlier decision on this cluster that this one replaced or
+	// took back (rejected, with the reason in their history). Approved counts those a revision carries, which
+	// stay: an approved revision is immutable (spec 09 §6.3).
+	Withdrawn int            `json:"operations_withdrawn"`
+	Approved  int            `json:"operations_approved"`
+	Skipped   map[string]int `json:"skipped"`
+	Kept      []string       `json:"kept"`
 }
 
 // Paths come from a single owner, sorted by digest. Never compute a key
@@ -139,9 +147,9 @@ func (s *Store) clusterPaths(ctx context.Context, sc authz.Scope, clusterID int6
 // conflicts are computed). The decision survives rebuilds of the clusters.
 func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, dups *duplicates.Store, clusterID int64, req ResolveRequest) (*ResolveResult, error) {
 	switch req.Action {
-	case DedupKeep, DedupKeepAll, DedupNotDuplicates:
+	case DedupKeep, DedupKeepAll, DedupNotDuplicates, DedupRetract:
 	default:
-		return nil, invalid("action must be keep, keep_all or not_duplicates")
+		return nil, invalid("action must be keep, keep_all, not_duplicates or retract")
 	}
 	if userID != sc.UserID || !sc.CanSomewhere(authz.Decide) {
 		return nil, fmt.Errorf("%w: resolving a duplicate cluster needs the decide permission", ErrForbidden)
@@ -166,6 +174,7 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 	res := &ResolveResult{ClusterKey: key, Kind: detail.Kind, Action: req.Action, Skipped: map[string]int{}, Kept: []string{}}
 	var remove []copyPath
 	var keptBlobs []string
+	var keptKeys []string // "<source id>:<path>" of what stays
 	var keptRef *copyPath
 	var keptLocations []byte
 	if req.Action == DedupKeep {
@@ -180,6 +189,7 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 		keepSet := map[string]bool{}
 		for _, c := range kept {
 			keepSet[fmt.Sprint(c.Source, ":", c.path())] = true
+			keptKeys = append(keptKeys, fmt.Sprint(c.Source, ":", c.path()))
 			res.Kept = append(res.Kept, c.Code+":"+c.path())
 			keptBlobs = append(keptBlobs, c.Blake3)
 		}
@@ -234,6 +244,21 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 		if err != nil {
 			return nil, err
 		}
+		// The earlier decision on this cluster is replaced: its operations that this one does not repeat are
+		// withdrawn (the repeated ones stay, so deciding the same twice changes nothing).
+		desired := map[string]bool{}
+		for _, c := range remove {
+			desired[fmt.Sprint(planID, ":", c.Source, ":", c.path())] = true
+		}
+		approved, err := s.withdrawDecisionOps(ctx, tx, userID, key, clusterID, desired, res, "decision_superseded")
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range keptKeys {
+			if approved[k] {
+				return nil, fmt.Errorf("%w: a path to keep is quarantined by an operation an approved revision carries; that revision is immutable", ErrConflict)
+			}
+		}
 		for _, c := range remove {
 			switch {
 			case prot(c.Code, c.Folder):
@@ -272,6 +297,21 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 			return nil, fmt.Errorf("%w: the decision would leave a cluster member with no live path; nothing was kept in the plan as accepted", ErrConflict)
 		}
 	}
+	if req.Action != DedupKeep {
+		if req.Action == DedupRetract {
+			var last string
+			err := tx.QueryRow(ctx, `SELECT action FROM dedup_reviews WHERE decided_by = $1 AND cluster_key = $2 ORDER BY id DESC LIMIT 1`, userID, key).Scan(&last)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && last == DedupRetract) {
+				return nil, fmt.Errorf("%w: there is no decision on this cluster to retract", ErrConflict)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := s.withdrawDecisionOps(ctx, tx, userID, key, clusterID, nil, res, "decision_superseded"); err != nil {
+			return nil, err
+		}
+	}
 	var pid *int64
 	if planID != 0 {
 		pid = &planID
@@ -284,6 +324,90 @@ func (s *Store) ResolveCluster(ctx context.Context, sc authz.Scope, userID int, 
 		return nil, err
 	}
 	return res, nil
+}
+
+// withdrawDecisionOps rejects the active delete_copy operations of the caller's earlier decision on the cluster
+// (found by its key, which survives rebuilds) that no revision carries and that desired, the "<plan>:<source>:<path>"
+// of the operations the new decision wants, does not name; each gets a "rejected" event with the reason. The ones an
+// approved revision carries stay and are counted in res.Approved; their "<source>:<path>" are returned. Plans other
+// than the one the decision writes to are recomputed here.
+func (s *Store) withdrawDecisionOps(ctx context.Context, tx pgx.Tx, userID int, key string, clusterID int64, desired map[string]bool, res *ResolveResult, reason string) (map[string]bool, error) {
+	approved := map[string]bool{}
+	const mine = ` FROM tidy_ops o JOIN tidy_plans p ON p.id = o.plan_id
+	  WHERE o.kind = 'delete_copy' AND o.state IN ` + activeStates + ` AND o.rationale->>'cluster_key' = $1 AND p.created_by = $2 AND NOT p.quarantined`
+	prows, err := tx.Query(ctx, `SELECT DISTINCT o.plan_id`+mine+` ORDER BY o.plan_id`, key, userID)
+	if err != nil {
+		return nil, err
+	}
+	var plans []int64
+	for prows.Next() {
+		var id int64
+		if err := prows.Scan(&id); err != nil {
+			prows.Close()
+			return nil, err
+		}
+		plans = append(plans, id)
+	}
+	prows.Close()
+	if err := prows.Err(); err != nil {
+		return nil, err
+	}
+	for _, id := range plans {
+		if err := lockPlan(ctx, tx, id); err != nil {
+			return nil, err
+		}
+	}
+	type op struct {
+		id, plan  int64
+		src       int
+		path, old string
+		approved  bool
+	}
+	rows, err := tx.Query(ctx, `SELECT o.id, o.plan_id, o.src_source_id, o.src_path, o.state,
+	       EXISTS (SELECT 1 FROM tidy_op_events e WHERE e.op_id = o.id AND e.event = 'approved')`+mine+` ORDER BY o.plan_id, o.id FOR UPDATE OF o`, key, userID)
+	if err != nil {
+		return nil, err
+	}
+	var ops []op
+	for rows.Next() {
+		var o op
+		if err := rows.Scan(&o.id, &o.plan, &o.src, &o.path, &o.old, &o.approved); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ops = append(ops, o)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	touched := map[int64]bool{}
+	for _, o := range ops {
+		switch {
+		case o.approved:
+			res.Approved++
+			approved[fmt.Sprint(o.src, ":", o.path)] = true
+			continue
+		case desired[fmt.Sprint(o.plan, ":", o.src, ":", o.path)]:
+			continue
+		}
+		if _, err := tx.Exec(ctx, `UPDATE tidy_ops SET state = 'rejected', state_by = $2, state_at = now() WHERE id = $1`, o.id, userID); err != nil {
+			return nil, err
+		}
+		if err := event(ctx, tx, o.id, userID, "rejected", o.old, StateRejected, map[string]any{"reason": reason, "cluster_id": clusterID}, nil); err != nil {
+			return nil, err
+		}
+		res.Withdrawn++
+		touched[o.plan] = true
+	}
+	for _, id := range plans {
+		if touched[id] && id != res.PlanID {
+			if err := s.recomputeTx(ctx, tx, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return approved, nil
 }
 
 func (s *Store) codeMap(cs []copyPath) map[int]string {
@@ -431,7 +555,7 @@ func (s *Store) Reviews(ctx context.Context, sc authz.Scope, dups *duplicates.St
 	rows, err := s.Pool.Query(ctx, `SELECT latest.id, latest.cluster_key, latest.kind, latest.action, latest.keep, latest.plan_id, latest.username, latest.decided_at FROM (
 		SELECT DISTINCT ON (r.cluster_key) r.id, r.cluster_key, r.kind, r.action, r.keep, r.plan_id, u.username, r.decided_at, r.locations
 		  FROM dedup_reviews r JOIN users u ON u.id = r.decided_by WHERE r.decided_by = `+owner+where+` ORDER BY r.cluster_key, r.id DESC) latest
-		WHERE `+db.DuplicateLocationsVisible(sc, a.add, "latest.locations")+` ORDER BY latest.id DESC`+page, a.vals...)
+		WHERE latest.action <> 'retract' AND `+db.DuplicateLocationsVisible(sc, a.add, "latest.locations")+` ORDER BY latest.id DESC`+page, a.vals...)
 	if err != nil {
 		return nil, err
 	}

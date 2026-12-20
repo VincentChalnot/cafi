@@ -106,7 +106,7 @@ func (s *Store) Stats(ctx context.Context, sc authz.Scope, userID int, source st
 	// Duplicates: clusters resolved in the period and the bytes their accepted operations put in quarantine.
 	var r sqlArgs
 	if err := s.Pool.QueryRow(ctx, `SELECT count(DISTINCT r.cluster_key) FROM dedup_reviews r
-		 WHERE r.decided_at >= `+r.add(since)+` AND r.decided_by = `+r.add(sc.UserID)+` AND `+db.DuplicateLocationsVisible(sc, r.add, "r.locations"), r.vals...).Scan(&st.Dedup.ClustersResolved); err != nil {
+		 WHERE r.action <> 'retract' AND r.decided_at >= `+r.add(since)+` AND r.decided_by = `+r.add(sc.UserID)+` AND `+db.DuplicateLocationsVisible(sc, r.add, "r.locations"), r.vals...).Scan(&st.Dedup.ClustersResolved); err != nil {
 		return nil, err
 	}
 	var a sqlArgs
