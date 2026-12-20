@@ -131,7 +131,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 |---|---|
 | `GET /healthz`, `GET /readyz` | Liveness; readiness (database). No authentication |
 | `GET /api/v1/session` | Validates the token; user, scope, expiry, server version and `capabilities` (`search.filename`, `folders`) |
-| `GET /api/v1/sources` | The user's sources, by code, with `file_count`, `total_size`, `last_seen_at`, `online` (a client is attached for the source right now, serving downloads or only present: `cafi-client daemon --presence`; says nothing about originals, whose availability is per file), `folders_built_at`, `folders_stale` |
+| `GET /api/v1/sources` | The user's sources, by code, with `file_count`, `total_size`, `last_seen_at`, `online` (a client is attached for the source right now, serving downloads or only present: `cafi-client daemon --presence`; says nothing about originals, whose availability is per file), `folders_built_at`, `folders_stale`. Carries an `ETag` and `Cache-Control: private, no-cache`; `If-None-Match` with it answers `304` until the answer changes (poll with it) |
 | `GET /api/v1/stats` | Index-wide counters: paths, blobs, bytes, deduplicated bytes, queue by status, extraction coverage |
 | `GET /api/v1/sources/{code}/folder?path=` | The folder at `path` (the source root when empty) |
 | `GET /api/v1/folders/{id}` | One folder |
@@ -164,7 +164,7 @@ after a rescan; it stands, but is to confirm again) and the coherence `score`, `
 | `PATCH /api/v1/taxonomy/categories/{id}` | `{canonical?, status?}`: rename; `validated` offers it to the model, `rejected` hides it |
 | `POST /api/v1/taxonomy/categories/{id}/merge` | `{into}`: move its labels to another category (pinned) |
 | `POST /api/v1/taxonomy/labels/move` | `{label, category_id \| null}`: put a label in a category (pinned) or in none |
-| `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it for the caller's folders, and the latest rescan (what changed, what was queued, which human decisions were flagged) |
+| `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it for the caller's folders, and the latest rescan (what changed, what was queued, which human decisions were flagged). Carries an `ETag` and `Cache-Control: private, no-cache`; `If-None-Match` with it answers `304` until the answer changes (poll with it) |
 
 All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
 `classification.edit`, `taxonomy`, `dashboard`, `export`.
