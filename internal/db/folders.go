@@ -637,16 +637,20 @@ func (d *DB) ListChildFolders(ctx context.Context, sc authz.Scope, parent *Folde
 		}
 	}
 	var a sqlArgs
-	q := `SELECT ` + folderColumns + ` ` + folderFrom + `
-		  WHERE f.parent_id = ` + a.add(parent.ID) + ` AND ` + sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")
+	where := `f.parent_id = ` + a.add(parent.ID) + ` AND ` + sc.Cond(authz.Browse, a.add, "f.source_id", "f.path")
 	if !holey {
-		rows, err := d.Pool.Query(ctx, q+` ORDER BY `+orderSQL+` LIMIT `+a.add(limit)+` OFFSET `+a.add(offset), a.vals...)
+		// The page is chosen among the folders first and only then given its decisions: the lookup is per folder
+		// of the page (50), not of the 44 000 children a folder may have (D291).
+		rows, err := d.Pool.Query(ctx, `SELECT `+folderColumns+` FROM (SELECT f.* FROM folders f WHERE `+where+` ORDER BY `+orderSQL+` LIMIT `+a.add(limit)+` OFFSET `+a.add(offset)+`) f
+		  JOIN sources s ON s.id = f.source_id `+FolderDecisionLateral+`
+		  LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path
+		 ORDER BY `+orderSQL, a.vals...)
 		if err != nil {
 			return nil, err
 		}
 		return d.collectFolders(ctx, sc, rows)
 	}
-	rows, err := d.Pool.Query(ctx, q, a.vals...)
+	rows, err := d.Pool.Query(ctx, `SELECT `+folderColumns+` `+folderFrom+` WHERE `+where, a.vals...)
 	if err != nil {
 		return nil, err
 	}

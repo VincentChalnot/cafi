@@ -77,14 +77,31 @@ func (d *DB) ListReview(ctx context.Context, sc authz.Scope, f ReviewFilter, lim
 	if err != nil {
 		return nil, 0, err
 	}
-	with := withDecisions(sc, &a)
-	var total int64
-	if err := d.Pool.QueryRow(ctx, with+`SELECT count(*) `+folderFromSet+` WHERE `+w, a.vals...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
 	order := visCol(sc, &a, "f", "file_count") + ` DESC, f.path COLLATE "C", f.id`
 	if f.Filter == ReviewLowConfidence {
 		order = `cd.confidence, ` + order
+	}
+	var total int64
+	if f.Kind == "" && (f.Filter == "" || f.Filter == ReviewAll) {
+		// Nothing in the filter reads a decision: count the folders, pick the page, and only then look up the
+		// decisions of the page (D291).
+		if err := d.Pool.QueryRow(ctx, `SELECT count(*) FROM folders f JOIN sources s ON s.id = f.source_id WHERE `+w, a.vals...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+		rows, err := d.Pool.Query(ctx, `SELECT `+folderColumns+` FROM (SELECT f.* FROM folders f JOIN sources s ON s.id = f.source_id WHERE `+w+
+			` ORDER BY `+order+` LIMIT `+a.add(limit)+` OFFSET `+a.add(offset)+`) f
+		  JOIN sources s ON s.id = f.source_id `+FolderDecisionLateral+`
+		  LEFT JOIN coherence co ON co.source_id = f.source_id AND co.path = f.path
+		 ORDER BY `+order, a.vals...)
+		if err != nil {
+			return nil, 0, err
+		}
+		out, err := d.collectFolders(ctx, sc, rows)
+		return out, total, err
+	}
+	with := withDecisions(sc, &a)
+	if err := d.Pool.QueryRow(ctx, with+`SELECT count(*) `+folderFromSet+` WHERE `+w, a.vals...).Scan(&total); err != nil {
+		return nil, 0, err
 	}
 	rows, err := d.Pool.Query(ctx, with+`SELECT `+folderColumns+` `+folderFromSet+` WHERE `+w+
 		` ORDER BY `+order+` LIMIT `+a.add(limit)+` OFFSET `+a.add(offset), a.vals...)
