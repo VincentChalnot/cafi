@@ -219,8 +219,9 @@ func TestIndexFailuresHideServerPathsAndSayTheClass(t *testing.T) {
 	if ex[0]["error_class"] != "tool_error" || ex[1]["error_class"] != nil {
 		t.Fatalf("classes: %v / %v", ex[0]["error_class"], ex[1]["error_class"])
 	}
-	if got := ex[1]["error"].(string); strings.Contains(got, "/var/lib") || !strings.HasSuffix(got, " <server path>") {
-		t.Fatalf("a path at the cut: %q", got)
+	// A path that starts before the 500-character cut is replaced before the cut, not shown half.
+	if got := ex[1]["error"].(string); strings.Contains(got, "/var") || strings.Contains(got, "staging") || len([]rune(got)) != 500 {
+		t.Fatalf("a path at the cut: %q", got[len(got)-30:])
 	}
 	if c := byStage["classification"][0]; c["error_class"] != nil || c["error"] != "the model answered nothing usable" {
 		t.Fatalf("classification: %v", c)
