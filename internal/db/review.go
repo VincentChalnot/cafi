@@ -260,6 +260,8 @@ type ClassificationProgress struct {
 	Files        int64 // file decisions
 	Prompts      map[string]int64
 	Queue        map[string]int64
+	// Activity says whether the classification queue moves.
+	Activity QueueActivity
 }
 
 // ClassificationProgress computes the classification dashboard of the sources a
@@ -323,7 +325,7 @@ func (d *DB) ClassificationProgress(ctx context.Context, sc authz.Scope, source 
 		return nil, err
 	}
 	var g sqlArgs
-	qr, err := d.Pool.Query(ctx, `SELECT q.status, count(*) FROM classify_queue q JOIN sources s ON s.id = q.source_id
+	qr, err := d.Pool.Query(ctx, `SELECT q.status, count(*), max(q.updated_at), min(q.created_at) FROM classify_queue q JOIN sources s ON s.id = q.source_id
 		 WHERE `+sc.Cond(authz.Browse, g.add, "q.source_id", "q.path")+` AND (`+g.add(source)+` = '' OR s.code = `+g.add(source)+`) GROUP BY 1`, g.vals...)
 	if err != nil {
 		return nil, err
@@ -332,10 +334,12 @@ func (d *DB) ClassificationProgress(ctx context.Context, sc authz.Scope, source 
 	for qr.Next() {
 		var st string
 		var n int64
-		if err := qr.Scan(&st, &n); err != nil {
+		var updated, created time.Time
+		if err := qr.Scan(&st, &n, &updated, &created); err != nil {
 			return nil, err
 		}
 		p.Queue[st] = n
+		p.Activity.note(st, updated, created)
 	}
 	return p, qr.Err()
 }

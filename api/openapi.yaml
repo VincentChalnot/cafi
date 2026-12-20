@@ -1485,6 +1485,15 @@ components:
         unassigned: { type: array, items: { $ref: "#/components/schemas/TaxonomyLabel" } }
         vocabulary: { type: array, items: { type: string }, description: The validated categories offered to the model }
         can_consolidate: { type: boolean }
+    QueueTime:
+      type: string
+      format: date-time
+      nullable: true
+      description: |
+        A queue's own activity, over the rows the caller sees, to tell a stage that moves from one that does not
+        (the counts alone cannot). As `last_progress_at`: when a row last reached `done`, null if none has.
+        As `oldest_pending_at`: when the oldest row still `pending` was queued, null if none waits. A row waiting
+        for its source (`awaiting_source`) is not `pending`: see `extraction.awaiting_sources`.
     Dashboard:
       type: object
       required: [source, inventory, extraction, embedding, classification, llm, rescan]
@@ -1507,15 +1516,37 @@ components:
           properties: { paths: { type: integer, format: int64 }, blobs: { type: integer, format: int64 }, total_bytes: { type: integer, format: int64 }, folders: { type: integer, format: int64 }, folders_stale_sources: { type: integer } }
         extraction:
           type: object
-          required: [blobs_with_content, blobs, queue]
-          properties: { blobs_with_content: { type: integer, format: int64 }, blobs: { type: integer, format: int64 }, queue: { type: object, additionalProperties: { type: integer, format: int64 } } }
+          required: [blobs_with_content, blobs, queue, last_progress_at, oldest_pending_at, awaiting_sources]
+          properties:
+            blobs_with_content: { type: integer, format: int64 }
+            blobs: { type: integer, format: int64 }
+            queue: { type: object, additionalProperties: { type: integer, format: int64 } }
+            last_progress_at: { $ref: "#/components/schemas/QueueTime" }
+            oldest_pending_at: { $ref: "#/components/schemas/QueueTime" }
+            awaiting_sources:
+              type: array
+              description: "The sources the blobs in `queue.awaiting_source` wait for (a copy is needed from a client that is not there), most blobs first. A blob held by several visible sources is counted under each"
+              items:
+                type: object
+                required: [source, blobs, since, online]
+                properties:
+                  source: { type: string, description: Source code }
+                  blobs: { type: integer, format: int64 }
+                  since: { type: string, format: date-time, description: When the oldest of these blobs began to wait }
+                  online: { type: boolean, description: "A client is attached for the source now (same meaning as `online` of `GET /sources`)" }
         embedding:
           type: object
           required: [enabled]
-          properties: { enabled: { type: boolean }, model: { type: string }, vectors: { type: integer, format: int64 }, queue: { type: object, additionalProperties: { type: integer, format: int64 } } }
+          properties:
+            enabled: { type: boolean }
+            model: { type: string }
+            vectors: { type: integer, format: int64 }
+            queue: { type: object, additionalProperties: { type: integer, format: int64 } }
+            last_progress_at: { $ref: "#/components/schemas/QueueTime" }
+            oldest_pending_at: { $ref: "#/components/schemas/QueueTime" }
         classification:
           type: object
-          required: [eligible, decided, unclassified, by_kind, by_source, needs_review, candidates, disagreements, file_decisions, prompts, queue]
+          required: [eligible, decided, unclassified, by_kind, by_source, needs_review, candidates, disagreements, file_decisions, prompts, queue, last_progress_at, oldest_pending_at]
           properties:
             eligible: { type: integer, format: int64, description: Folders worth a verdict (they hold files, not inside a project) }
             decided: { type: integer, format: int64 }
@@ -1528,6 +1559,8 @@ components:
             file_decisions: { type: integer, format: int64 }
             prompts: { type: object, description: Decisions per prompt version, additionalProperties: { type: integer, format: int64 } }
             queue: { type: object, additionalProperties: { type: integer, format: int64 } }
+            last_progress_at: { $ref: "#/components/schemas/QueueTime" }
+            oldest_pending_at: { $ref: "#/components/schemas/QueueTime" }
         llm:
           type: object
           required: [configured, state]

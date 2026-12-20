@@ -35,7 +35,7 @@ var scopedMethods = []string{
 	"DecisionReasons",
 	"Decisions",
 	"DescendantsForExport",
-	"EmbedCounts",
+	"EmbedStats",
 	"EnqueueClassificationFor",
 	"FileDecisions",
 	"GetBlobDetail",

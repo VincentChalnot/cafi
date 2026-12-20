@@ -434,46 +434,56 @@ func (d *DB) ResetEmbedInFlight(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), err
 }
 
-// EmbedCounts returns the embed queue by status for a model, and the number of
+// EmbedStats are the figures of the embed queue of a model.
+type EmbedStats struct {
+	Queue    map[string]int64
+	Vectors  int64
+	Activity QueueActivity
+}
+
+// EmbedStats returns the embed queue by status for a model, whether it moves, and the number of
 // vectors, over the blobs the scope shows: counters of other people's files are not a
 // user's to see.
-func (d *DB) EmbedCounts(ctx context.Context, sc authz.Scope, modelID int) (queue map[string]int64, vectors int64, err error) {
-	return d.embedCounts(ctx, sc, modelID, false)
+func (d *DB) EmbedStats(ctx context.Context, sc authz.Scope, modelID int) (EmbedStats, error) {
+	return d.embedStats(ctx, sc, modelID, false)
 }
 
-// EmbedCountsAll is EmbedCounts for the operator (the CLI), over everything.
+// EmbedCountsAll is the queue by status and the vector count for the operator (the CLI), over everything.
 func (d *DB) EmbedCountsAll(ctx context.Context, modelID int) (queue map[string]int64, vectors int64, err error) {
-	return d.embedCounts(ctx, authz.Scope{}, modelID, true)
+	st, err := d.embedStats(ctx, authz.Scope{}, modelID, true)
+	return st.Queue, st.Vectors, err
 }
 
-func (d *DB) embedCounts(ctx context.Context, sc authz.Scope, modelID int, global bool) (queue map[string]int64, vectors int64, err error) {
+func (d *DB) embedStats(ctx context.Context, sc authz.Scope, modelID int, global bool) (EmbedStats, error) {
+	st := EmbedStats{Queue: map[string]int64{}}
 	var a sqlArgs
 	model := a.add(modelID)
 	visible := "TRUE"
 	if !global {
 		visible = `EXISTS (SELECT 1 FROM file_paths fp WHERE fp.blob_id = b.id AND fp.deleted_at IS NULL AND ` + sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder") + `)`
 	}
-	rows, err := d.Pool.Query(ctx, `SELECT q.status, count(*) FROM embed_queue q JOIN blobs b ON b.id = q.blob_id WHERE q.model_id = `+model+` AND `+visible+` GROUP BY 1`, a.vals...)
+	rows, err := d.Pool.Query(ctx, `SELECT q.status, count(*), max(q.updated_at), min(q.created_at) FROM embed_queue q JOIN blobs b ON b.id = q.blob_id WHERE q.model_id = `+model+` AND `+visible+` GROUP BY 1`, a.vals...)
 	if err != nil {
-		return nil, 0, err
+		return st, err
 	}
 	defer rows.Close()
-	queue = map[string]int64{}
 	for rows.Next() {
 		var s string
 		var n int64
-		if err := rows.Scan(&s, &n); err != nil {
-			return nil, 0, err
+		var updated, created time.Time
+		if err := rows.Scan(&s, &n, &updated, &created); err != nil {
+			return st, err
 		}
-		queue[s] = n
+		st.Queue[s] = n
+		st.Activity.note(s, updated, created)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return st, err
 	}
 	rows.Close()
 	err = d.Pool.QueryRow(ctx, `SELECT count(*) FROM blob_embeddings e JOIN blob_content c ON c.id = e.content_id JOIN blobs b ON b.id = c.blob_id
-		WHERE e.model_id = `+model+` AND `+visible, a.vals...).Scan(&vectors)
-	return queue, vectors, err
+		WHERE e.model_id = `+model+` AND `+visible, a.vals...).Scan(&st.Vectors)
+	return st, err
 }
 
 // UpsertLabelEmbeddings stores the vectors of theme labels for a model.
