@@ -55,8 +55,8 @@ func TestPrefixesAndAuth(t *testing.T) {
 	defer ts.Close()
 	if _, err := NewClient(cfgFor(ts.URL, "openai", 8), "").Embed(context.Background(), []string{"a"}); err == nil {
 		t.Fatal("a missing key was accepted")
-	} else if re, ok := err.(*RequestError); !ok || re.Status != 401 || Transient(err) || !Rejected(err) {
-		t.Errorf("401: %v", err)
+	} else if re, ok := err.(*RequestError); !ok || re.Status != 401 || !Transient(err) || Rejected(err) {
+		t.Errorf("401: %v", err) // refused credentials say nothing about the text: the service is unavailable to this worker
 	}
 	c := NewClient(cfgFor(ts.URL, "openai", 8), "secret")
 	if _, err := c.Query(context.Background(), "voiture de société"); err != nil {
