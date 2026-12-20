@@ -254,7 +254,7 @@ are used for verification.
 
 | Variable       | Default | Meaning                                  |
 |----------------|---------|------------------------------------------|
-| `DATABASE_URL` | —       | PostgreSQL connection string (required). |
+| `DATABASE_URL` | —       | PostgreSQL connection string (required). Sessions run with `jit=off` and `plan_cache_mode=force_custom_plan` unless the string sets them (D289). |
 | `PORT`         | `50051` | gRPC listen port.                        |
 | `HTTP_PORT`    | `8080`  | HTTP API listen port.                    |
 | `HTTP_CORS_ORIGINS` | *(empty)* | Comma-separated allowed browser origins. |
