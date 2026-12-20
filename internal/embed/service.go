@@ -30,7 +30,13 @@ type Service struct {
 	// died or hung stops renewing and is reclaimed.
 	Lease time.Duration
 
-	cfg      aiconfig.Embedder
+	cfg  aiconfig.Embedder
+	seen struct {
+		sync.Mutex
+		known bool
+		up    bool
+		at    time.Time
+	}
 	instance string
 	wake     chan struct{}
 	wg       sync.WaitGroup
@@ -251,9 +257,12 @@ func (s *Service) Step(ctx context.Context) (int, error) {
 			texts[i] = it.text
 		}
 		vecs, failed, err := s.embedIsolating(ctx, texts)
+		var dim *DimensionError
+		if ctx.Err() == nil { // a shutdown is not the service's doing
+			s.noteService(ctx, err == nil || errors.As(err, &dim)) // an answer of the wrong size is still an answer
+		}
 		if err != nil {
 			// Not the blobs' fault: give back those not stored yet, to be tried later.
-			var dim *DimensionError
 			if errors.As(err, &dim) {
 				for _, c := range claims {
 					_ = s.DB.HardFailEmbed(bg, c, err.Error())
@@ -275,6 +284,30 @@ func (s *Service) Step(ctx context.Context) (int, error) {
 		}
 	}
 	return len(claims), nil
+}
+
+// serviceNoteEvery is how often the state of the service is written when it has not changed.
+const serviceNoteEvery = time.Minute
+
+// noteService records whether the service answered the batch just sent, for the dashboard. It costs no request: the
+// outcome of the work is the signal. The state is written when it changes and then at most once a minute.
+func (s *Service) noteService(ctx context.Context, up bool) {
+	s.seen.Lock()
+	skip := s.seen.known && s.seen.up == up && time.Since(s.seen.at) < serviceNoteEvery
+	if !skip {
+		s.seen.known, s.seen.up, s.seen.at = true, up, time.Now()
+	}
+	s.seen.Unlock()
+	if skip {
+		return
+	}
+	msg := ""
+	if !up {
+		msg = "embedding service unavailable"
+	}
+	if err := s.DB.SetEmbeddingServiceState(context.WithoutCancel(ctx), up, s.cfg.Model, aiconfig.PublicEndpoint(s.cfg.Endpoint), msg); err != nil {
+		s.Log.Warn("embedding: cannot record the state of the embedding service", "error", err)
+	}
 }
 
 // keepLeases renews the leases of the claims while the caller works, so that a
