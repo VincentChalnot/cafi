@@ -69,7 +69,7 @@ func initDBNoMigrate(ctx context.Context) (*db.DB, *pgxpool.Pool, *config.Config
 		return nil, nil, nil, fmt.Errorf("failed to load config: %w", err)
 	}
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	pool, err := db.NewPool(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
