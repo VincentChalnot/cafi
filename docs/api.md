@@ -167,6 +167,8 @@ after a rescan; it stands, but is to confirm again) and the coherence `score`, `
 | `POST /api/v1/taxonomy/changes/{id}/undo` | Put back the merge or move `undo_id` named: the category returns with its id, name, status and the labels that are still where the merge put them; a label returns to its category, pin and spelling. `409` if already undone or the taxonomy changed since (name taken, target gone, label moved again) |
 | `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it for the caller's folders, and the latest rescan (what changed, what was queued, which human decisions were flagged) |
 
+**Breaking for API clients (taxonomy):** `POST /api/v1/taxonomy/categories/{id}/merge` and `POST /api/v1/taxonomy/labels/move` answer `200` with a JSON body (`{dry_run, undo_id, moves, folders, removed_category}`) where they used to answer `204 No Content`. A client that treats only `204` as success must accept any `2xx`.
+
 All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
 `classification.edit`, `taxonomy`, `dashboard`, `export`.
 
