@@ -205,10 +205,14 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 		llmState["model"] = ls.Model
 		llmState["endpoint"] = ls.Endpoint
 	}
-	awaiting := make([]map[string]any, 0, len(st.AwaitingSources))
-	for _, as := range st.AwaitingSources {
-		awaiting = append(awaiting, map[string]any{"source": as.Code, "blobs": as.Blobs, "since": as.Since.UTC().Format(time.RFC3339), "online": s.sourceOnline(as.ID)})
+	sourcesOf := func(list []db.AwaitingSource) []map[string]any {
+		out := make([]map[string]any, 0, len(list))
+		for _, as := range list {
+			out = append(out, map[string]any{"source": as.Code, "blobs": as.Blobs, "since": as.Since.UTC().Format(time.RFC3339), "online": s.sourceOnline(as.ID)})
+		}
+		return out
 	}
+	awaiting, waiting := sourcesOf(st.AwaitingSources), sourcesOf(st.WaitingForClient)
 	eligible := cp.Eligible
 	var rescan any
 	if lr, err := s.cfg.DB.LastRescan(ctx, p.Access, source); err != nil {
@@ -222,7 +226,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 			"paths": st.Paths, "blobs": st.Blobs, "total_bytes": st.TotalBytes, "folders": folders, "folders_stale_sources": st.FoldersStaleCount,
 		},
 		"extraction": map[string]any{"blobs_with_content": st.BlobsWithContent, "blobs": st.Blobs, "queue": st.QueueByStatus,
-			"last_progress_at": rfc3339Ptr2(st.Extraction.LastProgressAt), "oldest_pending_at": rfc3339Ptr2(st.Extraction.OldestPendingAt), "awaiting_sources": awaiting},
+			"last_progress_at": rfc3339Ptr2(st.Extraction.LastProgressAt), "oldest_pending_at": rfc3339Ptr2(st.Extraction.OldestPendingAt), "awaiting_sources": awaiting, "waiting_for_client": waiting},
 		"embedding": embedding,
 		"classification": map[string]any{
 			"eligible": eligible, "decided": cp.Decided, "unclassified": eligible - cp.Decided,

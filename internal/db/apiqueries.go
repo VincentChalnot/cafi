@@ -84,7 +84,10 @@ type IndexStats struct {
 	// blob has been waiting.
 	Extraction QueueActivity
 	// AwaitingSources are the sources the blobs waiting for their source (status awaiting_source) are held by.
-	AwaitingSources   []AwaitingSource
+	AwaitingSources []AwaitingSource
+	// WaitingForClient are the sources of the blobs that are pending and can only be read through a client (route -1:
+	// no local copy): they move when a client of the source opens a session, which nothing here can start.
+	WaitingForClient  []AwaitingSource
 	BlobsWithContent  int64
 	FoldersStaleCount int
 }
@@ -157,25 +160,10 @@ func (d *DB) GetIndexStats(ctx context.Context, sc authz.Scope) (*IndexStats, er
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var w sqlArgs
-	wrows, err := d.Pool.Query(ctx, `SELECT s.id, s.code, count(DISTINCT q.blob_id), min(q.updated_at)
-		   FROM index_queue q JOIN file_paths fp ON fp.blob_id = q.blob_id AND fp.deleted_at IS NULL
-		   JOIN sources s ON s.id = fp.source_id
-		  WHERE q.status = 'awaiting_source' AND `+sc.Cond(authz.Browse, w.add, "fp.source_id", "fp.folder")+`
-		  GROUP BY s.id, s.code ORDER BY 3 DESC, s.code, s.id`, w.vals...)
-	if err != nil {
+	if st.AwaitingSources, err = d.queueSources(ctx, sc, `q.status = 'awaiting_source'`); err != nil {
 		return nil, err
 	}
-	for wrows.Next() {
-		var as AwaitingSource
-		if err := wrows.Scan(&as.ID, &as.Code, &as.Blobs, &as.Since); err != nil {
-			wrows.Close()
-			return nil, err
-		}
-		st.AwaitingSources = append(st.AwaitingSources, as)
-	}
-	wrows.Close()
-	if err := wrows.Err(); err != nil {
+	if st.WaitingForClient, err = d.queueSources(ctx, sc, `q.status = 'pending' AND q.route < 0`); err != nil {
 		return nil, err
 	}
 	if err := d.Pool.QueryRow(ctx,
@@ -190,6 +178,29 @@ func (d *DB) GetIndexStats(ctx context.Context, sc authz.Scope) (*IndexStats, er
 		return nil, err
 	}
 	return &st, nil
+}
+
+// queueSources groups the queue rows matching cond (on q) by the visible source that holds them, most blobs first.
+func (d *DB) queueSources(ctx context.Context, sc authz.Scope, cond string) ([]AwaitingSource, error) {
+	var w sqlArgs
+	rows, err := d.Pool.Query(ctx, `SELECT s.id, s.code, count(DISTINCT q.blob_id), min(q.updated_at)
+		   FROM index_queue q JOIN file_paths fp ON fp.blob_id = q.blob_id AND fp.deleted_at IS NULL
+		   JOIN sources s ON s.id = fp.source_id
+		  WHERE `+cond+` AND `+sc.Cond(authz.Browse, w.add, "fp.source_id", "fp.folder")+`
+		  GROUP BY s.id, s.code ORDER BY 3 DESC, s.code, s.id`, w.vals...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AwaitingSource
+	for rows.Next() {
+		var as AwaitingSource
+		if err := rows.Scan(&as.ID, &as.Code, &as.Blobs, &as.Since); err != nil {
+			return nil, err
+		}
+		out = append(out, as)
+	}
+	return out, rows.Err()
 }
 
 // BlobPath is one path of a blob.
