@@ -186,11 +186,12 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 	}
 	embedding := map[string]any{"enabled": false}
 	if m, err := s.cfg.DB.ActiveModel(ctx); err == nil && m != nil {
-		queue, vectors, err := s.cfg.DB.EmbedCounts(ctx, p.Access, m.ID)
+		es, err := s.cfg.DB.EmbedStats(ctx, p.Access, m.ID)
 		if err != nil {
 			return internalErr(err)
 		}
-		embedding = map[string]any{"enabled": true, "model": m.Code, "vectors": vectors, "queue": queue}
+		embedding = map[string]any{"enabled": true, "model": m.Code, "vectors": es.Vectors, "queue": es.Queue,
+			"last_progress_at": rfc3339Ptr2(es.Activity.LastProgressAt), "oldest_pending_at": rfc3339Ptr2(es.Activity.OldestPendingAt)}
 	}
 	llmState := map[string]any{"configured": s.cfg.LLMConfigured, "state": "unknown"}
 	if ls, err := s.cfg.DB.GetLLMState(ctx, p.UserID); err != nil {
@@ -204,6 +205,10 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 		llmState["model"] = ls.Model
 		llmState["endpoint"] = ls.Endpoint
 	}
+	awaiting := make([]map[string]any, 0, len(st.AwaitingSources))
+	for _, as := range st.AwaitingSources {
+		awaiting = append(awaiting, map[string]any{"source": as.Code, "blobs": as.Blobs, "since": as.Since.UTC().Format(time.RFC3339), "online": s.sourceOnline(as.ID)})
+	}
 	eligible := cp.Eligible
 	var rescan any
 	if lr, err := s.cfg.DB.LastRescan(ctx, p.Access, source); err != nil {
@@ -216,12 +221,14 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, p *authn.Prin
 		"inventory": map[string]any{
 			"paths": st.Paths, "blobs": st.Blobs, "total_bytes": st.TotalBytes, "folders": folders, "folders_stale_sources": st.FoldersStaleCount,
 		},
-		"extraction": map[string]any{"blobs_with_content": st.BlobsWithContent, "blobs": st.Blobs, "queue": st.QueueByStatus},
-		"embedding":  embedding,
+		"extraction": map[string]any{"blobs_with_content": st.BlobsWithContent, "blobs": st.Blobs, "queue": st.QueueByStatus,
+			"last_progress_at": rfc3339Ptr2(st.Extraction.LastProgressAt), "oldest_pending_at": rfc3339Ptr2(st.Extraction.OldestPendingAt), "awaiting_sources": awaiting},
+		"embedding": embedding,
 		"classification": map[string]any{
 			"eligible": eligible, "decided": cp.Decided, "unclassified": eligible - cp.Decided,
 			"by_kind": cp.ByKind, "by_source": cp.BySource, "needs_review": cp.NeedsReview, "candidates": cp.Candidates,
 			"disagreements": cp.Disagreement, "file_decisions": cp.Files, "prompts": cp.Prompts, "queue": cp.Queue,
+			"last_progress_at": rfc3339Ptr2(cp.Activity.LastProgressAt), "oldest_pending_at": rfc3339Ptr2(cp.Activity.OldestPendingAt),
 		},
 		"llm":    llmState,
 		"rescan": rescan,

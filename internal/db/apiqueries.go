@@ -75,13 +75,45 @@ func (d *DB) ListSourcesWithStats(ctx context.Context, sc authz.Scope) ([]Source
 
 // IndexStats are index-wide counters.
 type IndexStats struct {
-	Paths             int64
-	Blobs             int64
-	TotalBytes        int64 // sum over paths: what the sources hold
-	DedupBytes        int64 // sum over distinct blobs: what the content weighs once
-	QueueByStatus     map[string]int64
+	Paths         int64
+	Blobs         int64
+	TotalBytes    int64 // sum over paths: what the sources hold
+	DedupBytes    int64 // sum over distinct blobs: what the content weighs once
+	QueueByStatus map[string]int64
+	// Extraction says whether the extraction queue moves: when it last finished a blob, and how long the oldest
+	// blob has been waiting.
+	Extraction QueueActivity
+	// AwaitingSources are the sources the blobs waiting for their source (status awaiting_source) are held by.
+	AwaitingSources   []AwaitingSource
 	BlobsWithContent  int64
 	FoldersStaleCount int
+}
+
+// QueueActivity tells whether a queue is moving, from the rows the caller sees.
+type QueueActivity struct {
+	// LastProgressAt is when a row last reached `done`; nil when none has.
+	LastProgressAt *time.Time
+	// OldestPendingAt is when the oldest row still `pending` was queued; nil when none waits.
+	OldestPendingAt *time.Time
+}
+
+// note records a status group of a queue (the latest update and the oldest creation among its rows).
+func (a *QueueActivity) note(status string, updated, created time.Time) {
+	switch status {
+	case "done":
+		a.LastProgressAt = &updated
+	case "pending":
+		a.OldestPendingAt = &created
+	}
+}
+
+// AwaitingSource is a source the blobs waiting for it are held by: the extraction of each needs a copy from it.
+type AwaitingSource struct {
+	ID    int
+	Code  string
+	Blobs int64
+	// Since is when the oldest of them began to wait.
+	Since time.Time
 }
 
 // GetIndexStats returns index-wide counters for what the scope shows. Path and
@@ -106,21 +138,44 @@ func (d *DB) GetIndexStats(ctx context.Context, sc authz.Scope) (*IndexStats, er
 	}
 	st.QueueByStatus = map[string]int64{}
 	rows, err := d.Pool.Query(ctx,
-		`SELECT q.status, count(*) FROM index_queue q JOIN blobs b ON b.id = q.blob_id WHERE `+visible+` GROUP BY q.status`, a.vals...)
+		`SELECT q.status, count(*), max(q.updated_at), min(q.created_at) FROM index_queue q JOIN blobs b ON b.id = q.blob_id WHERE `+visible+` GROUP BY q.status`, a.vals...)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var status string
 		var n int64
-		if err := rows.Scan(&status, &n); err != nil {
+		var updated, created time.Time
+		if err := rows.Scan(&status, &n, &updated, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		st.QueueByStatus[status] = n
+		st.Extraction.note(status, updated, created)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var w sqlArgs
+	wrows, err := d.Pool.Query(ctx, `SELECT s.id, s.code, count(DISTINCT q.blob_id), min(q.updated_at)
+		   FROM index_queue q JOIN file_paths fp ON fp.blob_id = q.blob_id AND fp.deleted_at IS NULL
+		   JOIN sources s ON s.id = fp.source_id
+		  WHERE q.status = 'awaiting_source' AND `+sc.Cond(authz.Browse, w.add, "fp.source_id", "fp.folder")+`
+		  GROUP BY s.id, s.code ORDER BY 3 DESC, s.code, s.id`, w.vals...)
+	if err != nil {
+		return nil, err
+	}
+	for wrows.Next() {
+		var as AwaitingSource
+		if err := wrows.Scan(&as.ID, &as.Code, &as.Blobs, &as.Since); err != nil {
+			wrows.Close()
+			return nil, err
+		}
+		st.AwaitingSources = append(st.AwaitingSources, as)
+	}
+	wrows.Close()
+	if err := wrows.Err(); err != nil {
 		return nil, err
 	}
 	if err := d.Pool.QueryRow(ctx,

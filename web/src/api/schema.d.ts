@@ -4000,6 +4000,14 @@ export interface components {
             vocabulary: string[];
             can_consolidate: boolean;
         };
+        /**
+         * Format: date-time
+         * @description A queue's own activity, over the rows the caller sees, to tell a stage that moves from one that does not
+         *     (the counts alone cannot). As `last_progress_at`: when a row last reached `done`, null if none has.
+         *     As `oldest_pending_at`: when the oldest row still `pending` was queued, null if none waits. A row waiting
+         *     for its source (`awaiting_source`) is not `pending`: see `extraction.awaiting_sources`.
+         */
+        QueueTime: string | null;
         Dashboard: {
             source: string;
             /** @description The latest rescan of the user's sources (what changed since classification, queued for it) */
@@ -4031,6 +4039,22 @@ export interface components {
                 queue: {
                     [key: string]: number;
                 };
+                last_progress_at: components["schemas"]["QueueTime"];
+                oldest_pending_at: components["schemas"]["QueueTime"];
+                /** @description The sources the blobs in `queue.awaiting_source` wait for (a copy is needed from a client that is not there), most blobs first. A blob held by several visible sources is counted under each */
+                awaiting_sources: {
+                    /** @description Source code */
+                    source: string;
+                    /** Format: int64 */
+                    blobs: number;
+                    /**
+                     * Format: date-time
+                     * @description When the oldest of these blobs began to wait
+                     */
+                    since: string;
+                    /** @description A client is attached for the source now (same meaning as `online` of `GET /sources`) */
+                    online: boolean;
+                }[];
             };
             embedding: {
                 enabled: boolean;
@@ -4040,6 +4064,8 @@ export interface components {
                 queue?: {
                     [key: string]: number;
                 };
+                last_progress_at?: components["schemas"]["QueueTime"];
+                oldest_pending_at?: components["schemas"]["QueueTime"];
             };
             classification: {
                 /**
@@ -4072,6 +4098,8 @@ export interface components {
                 queue: {
                     [key: string]: number;
                 };
+                last_progress_at: components["schemas"]["QueueTime"];
+                oldest_pending_at: components["schemas"]["QueueTime"];
             };
             llm: {
                 configured: boolean;
