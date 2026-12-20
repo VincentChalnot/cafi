@@ -1458,7 +1458,7 @@ components:
           properties: { paths: { type: integer, format: int64 }, blobs: { type: integer, format: int64 }, total_bytes: { type: integer, format: int64 }, folders: { type: integer, format: int64 }, folders_stale_sources: { type: integer } }
         extraction:
           type: object
-          required: [blobs_with_content, blobs, queue, last_progress_at, oldest_pending_at, awaiting_sources]
+          required: [blobs_with_content, blobs, queue, last_progress_at, oldest_pending_at, awaiting_sources, waiting_for_client]
           properties:
             blobs_with_content: { type: integer, format: int64 }
             blobs: { type: integer, format: int64 }
@@ -1475,6 +1475,17 @@ components:
                   source: { type: string, description: Source code }
                   blobs: { type: integer, format: int64 }
                   since: { type: string, format: date-time, description: When the oldest of these blobs began to wait }
+                  online: { type: boolean, description: "A client is attached for the source now (same meaning as `online` of `GET /sources`)" }
+            waiting_for_client:
+              type: array
+              description: "The sources of the blobs that are `pending` but can only be read through a client (they have no local copy): they are fetched during a session of that client, so they do not move until one opens (after a server restart, for example, the rows that were being fetched wait again). Most blobs first; a blob held by several visible sources is counted under each. `online` says whether a client is attached now"
+              items:
+                type: object
+                required: [source, blobs, since, online]
+                properties:
+                  source: { type: string, description: Source code }
+                  blobs: { type: integer, format: int64 }
+                  since: { type: string, format: date-time, description: When the oldest of these blobs was last queued or put back }
                   online: { type: boolean, description: "A client is attached for the source now (same meaning as `online` of `GET /sources`)" }
         embedding:
           type: object
