@@ -48,6 +48,8 @@ var scopedMethods = []string{
 	"ListFolderFiles",
 	"CountFolderFiles",
 	"FolderAncestors",
+
+	"ListIndexFailures",
 	"ListReview",
 	"ListSourcesWithStats",
 	"PrioritizeSubtreeFor",

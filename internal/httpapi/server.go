@@ -35,7 +35,7 @@ var Version = "dev"
 
 // Capabilities advertised by this server. The UI branches on this list, never
 // on the version. It grows as phases land (spec 02 §4.1).
-var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "export", "duplicates", "duplicates.decide", "tidy", "triage", "spaces"}
+var Capabilities = []string{"search.filename", "search.content", "folders", "projects", "classification", "classification.edit", "taxonomy", "dashboard", "index.failures", "export", "duplicates", "duplicates.decide", "tidy", "triage", "spaces"}
 
 // capabilities are those of this server: the semantic ones need an embedding
 // service.
@@ -245,6 +245,7 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/v1/taxonomy/categories/{id}/merge", h: s.mergeCategory},
 		{pattern: "POST /api/v1/taxonomy/labels/move", h: s.moveLabel},
 		{pattern: "GET /api/v1/dashboard", h: s.dashboard},
+		{pattern: "GET /api/v1/index/failures", h: s.indexFailures},
 	}
 	routes = append(routes, s.authRoutes()...)
 	routes = append(routes, s.tidyRoutes()...)
