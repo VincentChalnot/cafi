@@ -68,6 +68,12 @@ up to `index_max_rows` vectors, beyond that by `embed index`, run after the
 backfill. An unreachable service is polled every `poll_interval`; nothing fails
 because of it.
 
+A worker stores a blob as soon as all its chunks are embedded (the `done` count
+moves while a batch runs), and renews the leases of its batch every third of the
+lease (15 minutes) while it works, so a batch with many chunks is not reclaimed
+under a live worker; a worker that died stops renewing and its rows go back to
+pending after the lease (`decisions.md` D273).
+
 ## Capacity
 
 2.3 M chunks of 384 dimensions: 1.8 GB of `halfvec`, ~3.5 GB with HNSW (768

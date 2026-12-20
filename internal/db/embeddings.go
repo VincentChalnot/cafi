@@ -396,7 +396,28 @@ func (d *DB) HardFailEmbed(ctx context.Context, c EmbedClaim, msg string) error 
 	return err
 }
 
-// ReclaimStaleEmbeds puts back to pending the rows whose lease expired.
+// RenewEmbedClaims extends the lease of the rows still owned by the claims and
+// returns how many it renewed. A row is renewed only while it is processing
+// under the very claim_id: one that was reclaimed (claim cleared), claimed
+// again (another claim_id), re-queued, settled or failed is left untouched, so
+// a lease can never be revived for a worker that no longer owns it.
+func (d *DB) RenewEmbedClaims(ctx context.Context, claims []EmbedClaim) (int64, error) {
+	if len(claims) == 0 {
+		return 0, nil
+	}
+	ids, keys := make([]int, len(claims)), make([]string, len(claims))
+	for i, c := range claims {
+		ids[i], keys[i] = c.BlobID, c.ClaimID
+	}
+	tag, err := d.Pool.Exec(ctx, `
+		UPDATE embed_queue q SET locked_at = now()
+		  FROM unnest($1::int[], $2::text[]) AS c(blob_id, claim_id)
+		 WHERE q.blob_id = c.blob_id AND q.claim_id = c.claim_id AND q.status = 'processing'`, ids, keys)
+	return tag.RowsAffected(), err
+}
+
+// ReclaimStaleEmbeds puts back to pending the rows whose lease expired (not
+// renewed by RenewEmbedClaims for that long: the worker died or hung).
 func (d *DB) ReclaimStaleEmbeds(ctx context.Context, lease time.Duration) (int64, error) {
 	tag, err := d.Pool.Exec(ctx, `
 		UPDATE embed_queue SET status = 'pending', locked_by = NULL, claim_id = NULL, locked_at = NULL, updated_at = now()
