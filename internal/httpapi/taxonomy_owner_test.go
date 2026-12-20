@@ -57,6 +57,17 @@ func TestEachUserHasTheirOwnTaxonomy(t *testing.T) {
 		t.Errorf("%d categories named Comptabilité, want one per owner", n)
 	}
 
+	// A change is its owner's: the partner cannot put back what the owner merged, nor read that it exists.
+	a, _ := w.d.CreateCategory(ctx, w.userID, "Archive A")
+	b, _ := w.d.CreateCategory(ctx, w.userID, "Archive B")
+	merged := w.do("POST", fmt.Sprintf("/api/v1/taxonomy/categories/%d/merge", a), fmt.Sprintf(`{"into":%d}`, b), w.token)
+	w.expect(merged, 200, "")
+	undo := fmt.Sprintf("/api/v1/taxonomy/changes/%v/undo", merged.body["undo_id"])
+	w.expect(w.do("POST", undo, ``, w.partner), 404, CodeNotFound)
+	w.expect(w.do("POST", undo, ``, w.stranger), 403, CodeForbidden)
+	w.expect(w.do("POST", undo, ``, w.readToken()), 403, CodeForbidden)
+	w.expect(w.do("POST", undo, ``, w.token), 200, "")
+
 	// Without a source of one's own there is nothing to organise.
 	w.expect(w.do("PATCH", fmt.Sprintf("/api/v1/taxonomy/categories/%d", mine), `{"status":"rejected"}`, w.stranger), 403, CodeForbidden)
 

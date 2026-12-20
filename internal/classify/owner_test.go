@@ -107,7 +107,7 @@ func TestEachOwnerHasTheirOwnTaxonomyAndNobodyElseCanEditIt(t *testing.T) {
 	if err := s.d.AssignLabel(ctx, b, "x", "x", &ca, nil, true); !errors.Is(err, db.ErrNotFound) {
 		t.Errorf("assign into: %v", err)
 	}
-	if err := (&Curator{DB: s.d}).MoveLabel(ctx, b, "loyer", ca); !errors.Is(err, db.ErrNotFound) {
+	if _, err := (&Curator{DB: s.d}).MoveLabel(ctx, b, "loyer", ca); !errors.Is(err, db.ErrNotFound) {
 		t.Errorf("move: %v", err)
 	}
 	cats, _, _ = s.d.Taxonomy(ctx, a)

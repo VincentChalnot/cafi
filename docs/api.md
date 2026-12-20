@@ -159,12 +159,15 @@ after a rescan; it stands, but is to confirm again) and the coherence `score`, `
 | `POST /api/v1/folders/{id}/classification/prioritize` | Queue the subtree and put it ahead `{priority 0–99 (default 10), force}` |
 | `GET /api/v1/classification/review` | Folders to review: `filter` = `unclassified`, `low_confidence` (`max_confidence`, default 0.6), `disagreement`, `needs_review`, `candidates`, `all`; `source`, `path` (and below), `kind`, `limit`, `offset`. `counts` gives every filter's size in the same scope |
 | `GET /api/v1/folders/{id}/export?depth=&reasons=` | Markdown of the structure under a folder: statistics, decisions, reasons. No file names, no content. At most 3 000 folders |
-| `GET /api/v1/taxonomy` | The caller's own theme categories with their synonyms and use counts, labels in no category, the vocabulary offered to the model (another user's categories are never listed; their ids are `404`) |
-| `POST /api/v1/taxonomy/consolidate` | Group the caller's labels in use into pending categories by meaning (needs the embedder: `422 mode_unavailable`, `503 embedder_unavailable`; `403` for a credential narrowed to part of the archive) |
+| `GET /api/v1/taxonomy` | The caller's own theme categories with their synonyms and use counts, labels in no category, the vocabulary offered to the model (another user's categories are never listed; their ids are `404`). `?similar=N` (0-10) adds to each category `similar_categories`, the N others whose names are the closest (`{id, canonical, similarity}`, the cosine of the embeddings), left out when the embedding service does not answer |
+| `POST /api/v1/taxonomy/consolidate` | Group the caller's labels in use into pending categories by meaning (needs the embedder: `422 mode_unavailable`, `503 embedder_unavailable`; `403` for a credential narrowed to part of the archive). `?dry_run=true` attaches and creates nothing and lists in `moves` what a run would do, label by label, with the folders each covers |
 | `PATCH /api/v1/taxonomy/categories/{id}` | `{canonical?, status?}`: rename; `validated` offers it to the model, `rejected` hides it |
-| `POST /api/v1/taxonomy/categories/{id}/merge` | `{into}`: move its labels to another category (pinned) |
-| `POST /api/v1/taxonomy/labels/move` | `{label, category_id \| null}`: put a label in a category (pinned) or in none |
+| `POST /api/v1/taxonomy/categories/{id}/merge` | `{into}`: move its labels to another category (pinned). Answers `{dry_run, undo_id, moves, folders, removed_category}`; `?dry_run=true` previews it and records nothing |
+| `POST /api/v1/taxonomy/labels/move` | `{label, category_id \| null}`: put a label in a category (pinned) or in none. Answers like a merge; `?dry_run=true` previews it |
+| `POST /api/v1/taxonomy/changes/{id}/undo` | Put back the merge or move `undo_id` named: the category returns with its id, name, status and the labels that are still where the merge put them; a label returns to its category, pin and spelling. `409` if already undone or the taxonomy changed since (name taken, target gone, label moved again) |
 | `GET /api/v1/dashboard?source=` | Pipeline progress: inventoried, extracted, embedded, classified, the queues, and the state of the model endpoint as the last worker saw it for the caller's folders, and the latest rescan (what changed, what was queued, which human decisions were flagged) |
+
+**Breaking for API clients (taxonomy):** `POST /api/v1/taxonomy/categories/{id}/merge` and `POST /api/v1/taxonomy/labels/move` answer `200` with a JSON body (`{dry_run, undo_id, moves, folders, removed_category}`) where they used to answer `204 No Content`. A client that treats only `204` as success must accept any `2xx`.
 
 All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
 `classification.edit`, `taxonomy`, `dashboard`, `export`.

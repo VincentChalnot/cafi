@@ -161,16 +161,30 @@ func (c *Curator) TaxonomyView(ctx context.Context, sc authz.Scope) ([]CategoryV
 
 // MoveLabel puts a theme label (normalised or as written) of an owner's taxonomy
 // in one of their categories, or in none (categoryID 0). The label is pinned
-// there: consolidation leaves it alone.
-func (c *Curator) MoveLabel(ctx context.Context, ownerID int, label string, categoryID int) error {
-	key := Normalize(label)
-	if key == "" {
-		return fmt.Errorf("empty label")
+// there: consolidation leaves it alone. It returns the id of the recorded change,
+// which UndoTaxonomyChange puts back.
+func (c *Curator) MoveLabel(ctx context.Context, ownerID int, label string, categoryID int) (int64, error) {
+	key, display, err := c.labelForMove(ctx, ownerID, label, categoryID)
+	if err != nil {
+		return 0, err
 	}
-	display := label
+	var to *int
+	if categoryID != 0 {
+		to = &categoryID
+	}
+	return c.DB.MoveLabelRecorded(ctx, ownerID, ownerID, key, display, to)
+}
+
+// labelForMove checks the destination of a move and returns the label's key and how it is spelled.
+func (c *Curator) labelForMove(ctx context.Context, ownerID int, label string, categoryID int) (key, display string, err error) {
+	key = Normalize(label)
+	if key == "" {
+		return "", "", fmt.Errorf("empty label")
+	}
+	display = label
 	cats, _, err := c.DB.Taxonomy(ctx, ownerID)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	found := categoryID == 0
 	for _, cat := range cats {
@@ -184,13 +198,11 @@ func (c *Curator) MoveLabel(ctx context.Context, ownerID int, label string, cate
 		}
 	}
 	if !found {
-		return db.ErrNotFound
+		return "", "", db.ErrNotFound
 	}
-	if categoryID == 0 {
-		return c.DB.AssignLabel(ctx, ownerID, key, display, nil, nil, true)
-	}
-	return c.DB.AssignLabel(ctx, ownerID, key, display, &categoryID, nil, true)
+	return key, display, nil
 }
+
 func (s *Curator) vocabulary(ctx context.Context, ownerID int) ([]string, error) {
 	v, err := s.DB.Vocabulary(ctx, ownerID)
 	if err != nil {

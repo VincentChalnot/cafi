@@ -1725,7 +1725,10 @@ export interface paths {
         /** The caller's theme categories with their synonyms, the labels in use that belong to none, and the vocabulary offered to the model */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description With N > 0, each category lists the N others whose names are the closest by embedding (`similar_categories`); left out when the embedding service does not answer */
+                    similar?: number;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
@@ -1763,30 +1766,31 @@ export interface paths {
         /**
          * Group the caller's theme labels in use into pending categories by the meaning of their embeddings
          * @description Needs a credential that is not narrowed to part of the archive (403 otherwise).
+         *     With `dry_run=true` nothing is attached or created: `moves` lists, label by label, what a run would do now
+         *     (a category with id 0 is one the run would create), with the folders that carry the label. A run lists no
+         *     `moves`. The vectors of the labels are cached either way.
          */
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    dry_run?: "true" | "false";
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description What changed */
+                /** @description What changed (or would) */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            labels: number;
-                            attached: number;
-                            new_categories: number;
-                            unchanged: number;
-                        };
+                        "application/json": components["schemas"]["ConsolidateResult"];
                     };
                 };
+                400: components["responses"]["Error"];
                 403: components["responses"]["Error"];
                 /** @description `mode_unavailable`: no embedding service is configured */
                 422: {
@@ -1874,10 +1878,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Merge a category into another (its labels move there, pinned) */
+        /**
+         * Merge a category into another (its labels move there, pinned)
+         * @description Answers what moved, and `undo_id`, which `POST /taxonomy/changes/{id}/undo` puts back. With `dry_run=true`
+         *     nothing is changed or recorded and `undo_id` is null. Only the labels used under folders the caller can
+         *     browse are listed, with the folders they cover.
+         */
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    dry_run?: "true" | "false";
+                };
                 header?: never;
                 path: {
                     id: number;
@@ -1892,13 +1903,16 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Done */
-                204: {
+                /** @description What moved (or would) */
+                200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["TaxonomyChange"];
+                    };
                 };
+                400: components["responses"]["Error"];
                 403: components["responses"]["Error"];
                 404: components["responses"]["Error"];
                 422: components["responses"]["Error"];
@@ -1919,10 +1933,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Put a theme label in a category, or in none (the label is pinned there) */
+        /**
+         * Put a theme label in a category, or in none (the label is pinned there)
+         * @description As for a merge, the answer says what moved and carries an `undo_id`; `dry_run=true` changes nothing.
+         */
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    dry_run?: "true" | "false";
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
@@ -1936,16 +1955,67 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Done */
-                204: {
+                /** @description What moved (or would) */
+                200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["TaxonomyChange"];
+                    };
                 };
+                400: components["responses"]["Error"];
                 403: components["responses"]["Error"];
                 404: components["responses"]["Error"];
                 422: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/taxonomy/changes/{id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Put back a merge or a move of the caller's taxonomy
+         * @description A merge brings the category back (same id, name, status and dates) with the labels it held that are still
+         *     where the merge put them, as pinned as they were; a move puts the label back where it was. 409 when the change
+         *     was undone already, or the taxonomy changed in a way that makes it unsafe (the name was taken, the target category
+         *     is gone, the label moved again).
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description What was put back */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TaxonomyUndo"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
             };
         };
         delete?: never;
@@ -3992,6 +4062,71 @@ export interface components {
             /** Format: int64 */
             uses: number;
             labels: components["schemas"]["TaxonomyLabel"][];
+            /** @description Only with `?similar=N`. The N other categories whose names are the closest, closest first. */
+            similar_categories?: {
+                id: number;
+                canonical: string;
+                /** @description Cosine of the embeddings of the two names */
+                similarity: number;
+            }[];
+        };
+        TaxonomyCategoryRef: {
+            /** @description 0 for a category a preview says would be created */
+            id: number;
+            canonical: string;
+        };
+        TaxonomyMove: {
+            /** @description Normalised label */
+            label: string;
+            display: string;
+            /**
+             * Format: int64
+             * @description Folders the caller can browse that carry the label
+             */
+            folders: number;
+            /** @description null for a label in no category */
+            from: components["schemas"]["TaxonomyCategoryRef"] | null;
+            /** @description null for a label taken out of its category */
+            to: components["schemas"]["TaxonomyCategoryRef"] | null;
+            /** @description For a consolidation */
+            similarity: number | null;
+        };
+        TaxonomyChange: {
+            dry_run: boolean;
+            /**
+             * Format: int64
+             * @description The change to give to `POST /taxonomy/changes/{id}/undo`; null for a preview
+             */
+            undo_id: number | null;
+            moves: components["schemas"]["TaxonomyMove"][];
+            /**
+             * Format: int64
+             * @description Folders the caller can browse that carry a moved label
+             */
+            folders: number;
+            /** @description The category a merge removes */
+            removed_category: components["schemas"]["TaxonomyCategoryRef"] | null;
+        };
+        ConsolidateResult: {
+            labels: number;
+            attached: number;
+            new_categories: number;
+            unchanged: number;
+            dry_run: boolean;
+            /** @description What a preview would do */
+            moves: components["schemas"]["TaxonomyMove"][];
+            /**
+             * Format: int64
+             * @description Folders that carry a label in `moves`
+             */
+            folders: number;
+        };
+        TaxonomyUndo: {
+            /** @enum {string} */
+            kind: "merge" | "move";
+            restored: number;
+            /** @description Labels of a merge that someone moved elsewhere since; they stay where they are */
+            skipped: number;
         };
         Taxonomy: {
             categories: components["schemas"]["TaxonomyCategory"][];
