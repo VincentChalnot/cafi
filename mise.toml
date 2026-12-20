@@ -76,7 +76,7 @@ description = "Generate the fixture tree and its manifest (usage: mise run fixtu
 run = "go run ./cmd/cafi-fixtures"
 
 [tasks.fakellm]
-description = "Run the fake OpenAI-compatible LLM server (usage: mise run fakellm -- --listen :8089)"
+description = "Run the fake OpenAI-compatible LLM server (usage: mise run fakellm -- --listen :8089 [--manifest m.json])"
 run = "go run ./cmd/cafi-fakellm"
 
 [tasks.verify-client-migration]

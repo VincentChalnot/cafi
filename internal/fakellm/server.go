@@ -177,11 +177,10 @@ func WithAPIKey(key string) Option { return func(s *Server) { s.apiKey = key } }
 // New returns a server that answers every chat completion with a value
 // generated from the request's JSON schema (see Generate), or "ok" without one.
 func New(opts ...Option) *Server {
-	s := &Server{models: []string{DefaultModel}, embedDim: 64}
+	s := &Server{models: []string{DefaultModel}, embedDim: 64, fallback: defaultReply}
 	for _, o := range opts {
 		o(s)
 	}
-	s.fallback = defaultReply
 	return s
 }
 

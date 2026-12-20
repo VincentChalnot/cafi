@@ -126,9 +126,42 @@ A script file (`ScriptFile` in `internal/fakellm/script.go`) is JSON:
 {
   "models": ["qwen-fake"], "embedding_dim": 64, "latency": "50ms",
   "queue": [ {"json": {"kind": "mixed", "theme": "x", "confidence": 1}}, {"fault": "unavailable"} ],
-  "rules": [ {"contains": "Factures", "reply": {"json": {"kind": "thematic_block"}}} ]
+  "rules": [ {"contains": "Factures", "reply": {"json": {"kind": "thematic_block"}}} ],
+  "embedding_concepts": [["voyage", "voyages", "vacances"]]
 }
 ```
+
+`embedding_concepts` are groups of words that mean the same to the embedding routes (`WithEmbeddingConcepts`): texts that
+share a concept but no word get close vectors, which is what the taxonomy consolidation compares.
+
+### Answering like an imperfect model: the manifest oracle
+
+With the generated default, every classification gets the schema's smallest values (confidence 0, theme "exemple"):
+nothing the review screens can use. `--manifest FILE` (Go: `s.UseOracle(fakellm.NewOracle(manifest, opts))`) answers the
+folder and file classification requests from a fixtures manifest ([fixtures.md](fixtures.md)) instead: the labelled kind and
+theme of the folder named in the request, with reasons (a project's reasons name its markers), as a model that has read
+the answer key and is not always right. Requests are recognised by their response schema (`kind` and `theme`, or `files`),
+anything else keeps the default answer, and a queued reply, a rule or a fault still comes first.
+
+| Flag (`OracleOptions`) | Default of the CLI | Effect |
+|---|---|---|
+| `--seed` (`Seed`) | 42 | Seed of all the noise. |
+| `--disagree-rate` (`DisagreeRate`) | 0.10 | Share of folders answered wrongly: another kind, or another theme of the manifest, with a confidence of 0.55 to 0.90. |
+| `--low-confidence-rate` (`LowConfidenceRate`) | 0.20 | Share of the right answers given with a confidence of 0.30 to 0.58 (the others: 0.78 to 0.98). |
+| `--alias-rate` (`AliasRate`) | 0.25 | Share of right themes worded as one of the label's aliases ("Voyages" for "Voyage au Japon"): synonyms for the taxonomy to consolidate. |
+| `--invalid-rate` (`InvalidRate`) | 0.02 | Share of requests whose first answer is cut off; 30 % of the retries too (the folder then goes to review as `unknown`). |
+| `Confidence` (Go only) | 0 | A constant confidence for right answers: a perfect, constantly sure model. |
+| `WrongKinds` (Go only) | | Answer another kind for named folders. |
+
+All the noise is a function of the seed, the folder path and what the number is for: two runs with the same seed, a request
+and its retry, and two servers give the same answers. The files of a mixed folder get a theme from their name and type
+(pictures, documents, archives, media, installers, texts, "Divers") with a varying confidence. The embeddings of a server that
+uses an oracle know the single-word aliases of each theme as synonyms of the first word of the theme (`Oracle.Concepts`), unless
+the script gave its own concepts.
+
+`internal/fakellm/oracle_test.go` checks the shape of the noise on a hand-made manifest (rates, bands, reproducibility, the
+retry, the files batch, the embeddings); `TestAnImperfectModelGivesReviewSomethingToDo` in `internal/classify` runs the real
+service against it and checks that review has something to do and that a second run gives the same figures.
 
 ## The client migration lock
 

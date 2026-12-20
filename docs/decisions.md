@@ -2643,3 +2643,26 @@ record the design of the three specs; nothing is implemented by them.
   suite); a single `--scale N` multiplier (the shapes would not change with it: a folder of thousands of children does not come out of
   doubling a tree of dozens); keeping the damaged files out of the generator and breaking files in the demo repository (every
   deployment that wants to see an error state would repeat it, and the manifest could not label them).
+### D277. The fake LLM can answer from a fixtures manifest, with deterministic noise
+
+- **Context.** `cafi-fakellm` answers a classification request with a value generated from the response schema: confidence 0 (the
+  schema's minimum), theme "exemple". An instance built on it (the demo environment of the web UI) has no usable classification: no
+  right verdicts, no low-confidence ones, no disagreement, no synonym for the taxonomy to consolidate. The classification tests had
+  their own manifest-reading oracle, private to `internal/classify`, with a constant confidence and no noise. `WithEmbeddingConcepts`
+  existed in Go but not on the command line, so the theme labels of such an instance were never close to one another.
+- **Decision.** `fakellm.Oracle` (in `internal/fakellm`, over `fixtures.Manifest`) answers folder and file requests from the manifest
+  and is switched on with `cafi-fakellm --manifest` or `Server.UseOracle`. It sits at the *default* position (after the queue and the
+  rules, before nothing), so scripted replies and faults still win. Requests are recognised by their response schema, not by prompt
+  text, so a deployment's prompt overrides do not break it. Imperfection is explicit and seeded: `DisagreeRate`, `LowConfidenceRate`,
+  `AliasRate`, `InvalidRate`; each is a hash of the seed, the folder and the purpose, so a retry, a second run and a second server agree.
+  The embeddings get concept groups derived from the manifest's themes and single-word aliases (`Oracle.Concepts`), and script files
+  accept `embedding_concepts`. Defaults on the command line are a plausible model (10 % wrong, 20 % unsure, 25 % synonyms, 2 % cut);
+  the Go options default to perfect.
+- **Why.** The brief for the demo is real backend behaviour, not mocks in the front end: the states of the review screens must come from
+  the classification pipeline. The oracle is a few hundred lines in the fake, nothing in the product.
+- **Alternatives rejected.** Scripting per-folder rules in a JSON script (`contains` matches the whole message, children names
+  included, and 167 folders is a file nobody maintains); making the classify test helper public (it is a perfect model, and test code); a
+  random answer instead of a hash (not reproducible across runs, so no stable demo state); using alias words at the embedding level only
+  (the theme labels the model writes must differ for consolidation to have anything to do).
+- **Not done.** The classify test helper `oracle()` is left as it is (constant confidence 0.9, files all "Divers"): several
+  tests depend on those values.
