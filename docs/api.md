@@ -393,6 +393,39 @@ advertises the endpoint in `capabilities` (`projects`).
 - In `hybrid`, a file whose name is exactly the query (whole name, ignoring case)
   comes first, then the fused order; it has no need of extracted content.
 
+#### Operator note: rebuilding the filename search index
+
+The filename search reads the BM25 index `file_paths_search_idx` (migration 00003). On a corpus of about a million
+paths that was filled by a long scan, **rebuilding that index made filename searches 2 to 3 times faster** in one
+measurement, and the index went from 62 MB to 40 MB (huge fixture profile, 995,822 paths; 50 requests after 5
+warm-ups, p50 / p95 in ms, the same server build before and after):
+
+| query | before | after |
+|---|---|---|
+| `IMG_1234` | 356 / 506 | 107 / 118 |
+| `rapport` | 184 / 209 | 108 / 129 |
+| `Договор` | 164 / 192 | 92 / 102 |
+| `facture` (111,295 matching paths) | 490 / 538 | 412 / 456 |
+| `facture` with facets | 970 / 1073 | 778 / 847 |
+
+The queries that scan the most paths (`path_prefix`, a deep `offset`) did not move. The rebuild took 2.8 s on that
+corpus (two parallel workers). The command that was run, as the database owner:
+
+```sql
+DROP INDEX file_paths_search_idx;
+CREATE INDEX file_paths_search_idx ON file_paths
+USING bm25 (id, (filename::pdb.source_code('ascii_folding=true')), (folder::pdb.source_code('ascii_folding=true')))
+WITH (key_field = 'id');
+```
+
+Run it when nobody searches: `[INFERENCE]` filename search is unavailable between the two statements, and inserts into
+`file_paths` during the build are blocked (not measured). The measurement was made once, on one machine, and the cause
+of the difference (an index grown by inserts against one built in a single pass) is `[INFERENCE]`: it was not checked,
+nor how fast a rebuilt index degrades under later scans, nor whether `REINDEX INDEX` gives the same result. Nothing
+rebuilds the index by itself and no `cafi-server` command does it: the statement repeats the index definition of the
+migration, and a second copy of it in the code could drift from the schema (D302). The content index
+(`blob_content`, migration 00005) was not measured.
+
 ### Blob detail
 
 `GET /api/v1/blobs/{blake3}`: `paths` (all of them, no cap), `metadata`,
