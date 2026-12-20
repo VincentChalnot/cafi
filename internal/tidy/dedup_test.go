@@ -286,6 +286,8 @@ func TestNearClustersNeedAnExplicitChoice(t *testing.T) {
 	}
 }
 
+// A decision that contradicts operations a revision already carries is refused whole: before an approval a new
+// decision replaces the old one (TestANewDecisionReplacesTheOldOne), after it the approved operations stand.
 func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
 	w, dups := dupWorld(t)
 	ctx := context.Background()
@@ -293,6 +295,10 @@ func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
 	first, err := w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep})
 	if err != nil {
 		t.Fatal(err)
+	}
+	res, err := w.store.Approve(ctx, w.sc, w.vincent, first.PlanID, ApproveRequest{})
+	if err != nil || len(res.Revision.Ops) != 2 || len(res.Excluded) != 0 {
+		t.Fatalf("%+v %v", res, err)
 	}
 	count := func(q string) int {
 		var n int
@@ -302,7 +308,7 @@ func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
 		return n
 	}
 	ops, reviews, events := count(`SELECT count(*) FROM tidy_ops`), count(`SELECT count(*) FROM dedup_reviews`), count(`SELECT count(*) FROM tidy_op_events`)
-	// Contradicts the first decision: the path it keeps is quarantined by the first, the others by this one.
+	// Contradicts the first decision: the path it keeps is quarantined by the approved revision.
 	_, err = w.store.ResolveCluster(ctx, w.sc, w.vincent, dups, id, ResolveRequest{Action: DedupKeep, PlanID: first.PlanID, Keep: []string{"home:Downloads/facture.pdf"}})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("a contradictory decision: %v", err)
@@ -313,11 +319,7 @@ func TestARefusedKeepDecisionLeavesNothingAccepted(t *testing.T) {
 	if count(`SELECT count(*) FROM dedup_reviews`) != reviews || count(`SELECT count(*) FROM tidy_op_events`) != events {
 		t.Fatal("a refused decision left a review or history behind")
 	}
-	// What the plan holds is still exactly the first decision and still approvable.
-	res, err := w.store.Approve(ctx, w.sc, w.vincent, first.PlanID, ApproveRequest{})
-	if err != nil || len(res.Revision.Ops) != 2 || len(res.Excluded) != 0 {
-		t.Fatalf("%+v %v", res, err)
-	}
+	// What the revision holds is still exactly the first decision.
 	for _, o := range res.Revision.Ops {
 		if o.SrcPath == "Documents/Factures/facture.pdf" {
 			t.Fatalf("the exported revision quarantines the path the first decision kept")
