@@ -202,6 +202,11 @@ cancellation.
   project list and its filters, and a changed marker table making the source
   stale.
 - `internal/httpapi` `TestProjectsEndpoint`: filters, orders, facets, errors.
+- `internal/db/folder_current_test.go` (D301): `TestStoredCurrentDecisionsFollowTheHistory` runs twelve seeded random
+  histories (model and human verdicts of two people, batches, file decisions, repeated writes, undo, batch undo, policy
+  changes) and compares the stored `folder_current_decisions` to the view `current_decisions` after every step, then
+  repairs a deleted and a wrong row with the rebuild; `TestStoredCurrentDecisionOfAFolderDecidedConcurrently` has eight
+  writers decide the same folders at once. `TestFolderDecisionsInOneGoAreThoseOfTheLateral` compares the two readers.
 - `TestFolderTreeMatchesManifest` also checks, for every folder, the `project`
   object against the manifest (100 % of the marker-detectable projects, nested
   ones as sub-projects, nothing on thematic blocks, the marker-less project not

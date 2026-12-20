@@ -458,7 +458,37 @@ func classifyCmd() *cobra.Command {
 	}
 	rescan.Flags().StringVar(&source, "source", "", "Source code (default: every source)")
 
-	root.AddCommand(enqueue, run, rescan, status, prio, correct, reclass, compare, prompts, summary, eval, taxonomyCmd(with, plain, &owner))
+	var check bool
+	current := &cobra.Command{
+		Use:   "rebuild-current",
+		Short: "Recompute the stored current decision of every folder from the decisions history (it is derived; --check only counts the folders where it differs)",
+	}
+	current.RunE = plain(func(ctx context.Context, out io.Writer, database *db.DB) error {
+		ids, err := sourceIDs(ctx, database, source, owner)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if check {
+				n, err := database.FolderCurrentDecisionsDrift(ctx, id)
+				if err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(out, "source %d: %d folder(s) whose stored decision differs from the history\n", id, n)
+				continue
+			}
+			n, err := database.RebuildFolderCurrentDecisions(ctx, id)
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(out, "source %d: %d folder(s) with a current decision\n", id, n)
+		}
+		return nil
+	})
+	current.Flags().StringVar(&source, "source", "", "Source code (default: every source)")
+	current.Flags().BoolVar(&check, "check", false, "Only count the folders where the stored decision differs from the history; change nothing")
+
+	root.AddCommand(enqueue, run, rescan, current, status, prio, correct, reclass, compare, prompts, summary, eval, taxonomyCmd(with, plain, &owner))
 	return root
 }
 
