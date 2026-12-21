@@ -1679,9 +1679,18 @@ components:
         blake3: { type: string }
         size: { type: integer, format: int64 }
         mime_type: { type: string, nullable: true }
+    DuplicateOriginalPath:
+      type: object
+      nullable: true
+      description: "Where the likely original is shown from: the first live path of that member that the caller's scope shows (oldest mtime), the one `members[0].paths[0]` of the cluster's detail. null when `original` is null."
+      required: [source, folder, filename]
+      properties:
+        source: { type: string, description: Source code }
+        folder: { type: string, description: Empty for the source root }
+        filename: { type: string }
     DuplicateClusterRow:
       type: object
-      required: [id, kind, member_count, reclaimable_bytes, max_distance, original]
+      required: [id, kind, member_count, reclaimable_bytes, max_distance, original, original_path]
       properties:
         id: { type: integer, format: int64 }
         kind: { type: string, enum: [exact, near, visual] }
@@ -1689,6 +1698,7 @@ components:
         reclaimable_bytes: { type: integer, format: int64 }
         max_distance: { type: integer, nullable: true, description: "Largest pairwise pHash distance (near clusters)" }
         original: { allOf: [{ $ref: "#/components/schemas/DuplicateBlob" }], nullable: true }
+        original_path: { $ref: "#/components/schemas/DuplicateOriginalPath" }
     DuplicateClusterList:
       type: object
       required: [total, order, clusters]
@@ -1718,7 +1728,7 @@ components:
         path_count: { type: integer }
     DuplicateCluster:
       type: object
-      required: [id, kind, member_count, reclaimable_bytes, max_distance, original, members]
+      required: [id, kind, member_count, reclaimable_bytes, max_distance, original, original_path, members]
       properties:
         id: { type: integer, format: int64 }
         kind: { type: string, enum: [exact, near, visual] }
@@ -1726,6 +1736,7 @@ components:
         reclaimable_bytes: { type: integer, format: int64 }
         max_distance: { type: integer, nullable: true }
         original: { allOf: [{ $ref: "#/components/schemas/DuplicateBlob" }], nullable: true }
+        original_path: { $ref: "#/components/schemas/DuplicateOriginalPath" }
         members: { type: array, items: { $ref: "#/components/schemas/DuplicateMember" } }
     DuplicateNeighbour:
       type: object

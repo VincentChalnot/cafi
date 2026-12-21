@@ -173,7 +173,11 @@ All the `POST`/`PATCH` need the `admin` scope. Capabilities: `classification`,
 
 `GET /api/v1/duplicates` (summary), `GET /api/v1/duplicates/clusters` (`kind`
 `exact`/`near`/`visual`, paging), `GET /api/v1/duplicates/clusters/{id}` (members,
-likely original and why), `GET /api/v1/blobs/{blake3}/duplicates`. Read-only,
+likely original and why), `GET /api/v1/blobs/{blake3}/duplicates`. Every cluster row (list,
+detail, clusters of a blob) names its likely original twice: `original` (the blob: hash, size,
+type) and `original_path` (`{source, folder, filename}` of the first live path of that member the
+caller's scope shows, oldest first; null when `original` is), so a list needs no request per row
+(D303). Read-only,
 scoped to the user's sources, capability `duplicates`; clusters are built by
 `cafi-server duplicates build` (`docs/specs/08-duplicates.md`).
 

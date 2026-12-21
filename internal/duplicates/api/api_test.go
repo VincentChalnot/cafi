@@ -67,6 +67,15 @@ func setup(t *testing.T) (*httptest.Server, *importertest.World, map[string]int)
 			return authztest.Scope(t, w.DB, u1), true
 		case "u2":
 			return authztest.Scope(t, w.DB, uid2), true
+		case "narrow": // u1, narrowed to two folders that leave out the file at the root
+			sc, err := w.DB.LoadScope(context.Background(), u1, []authz.Narrow{
+				{SourceID: w.SourceID, Prefix: "a", Perms: []authz.Perm{authz.Browse}},
+				{SourceID: w.SourceID, Prefix: "b", Perms: []authz.Perm{authz.Browse}},
+			}, false)
+			if err != nil {
+				t.Error(err)
+			}
+			return sc, true
 		}
 		return authz.Scope{}, false
 	}}
@@ -251,3 +260,94 @@ func TestErrors(t *testing.T) {
 func itoa(n int64) string { return strings.TrimSpace(strings.Join([]string{jsonInt(n)}, "")) }
 
 func jsonInt(n int64) string { b, _ := json.Marshal(n); return string(b) }
+
+// A row names where its likely original is shown from, so that a list needs no request per row; the path is the one
+// the detail lists first, and only ever one the caller's scope shows.
+func TestOriginalPathOfAClusterRow(t *testing.T) {
+	ts, _, _ := setup(t)
+	var list struct {
+		Clusters []duplicates.ClusterRow `json:"clusters"`
+	}
+	get(t, ts, "u1", "/api/v1/duplicates/clusters", &list)
+	if len(list.Clusters) != 2 {
+		t.Fatalf("clusters: %+v", list.Clusters)
+	}
+	for _, c := range list.Clusters {
+		var d duplicates.ClusterDetail
+		get(t, ts, "u1", "/api/v1/duplicates/clusters/"+itoa(c.ID), &d)
+		first := d.Members[0].Paths[0]
+		want := &duplicates.OriginalPath{Source: first.Source, Folder: first.Folder, Filename: first.Filename}
+		if c.OriginalPath == nil || *c.OriginalPath != *want || d.OriginalPath == nil || *d.OriginalPath != *want {
+			t.Errorf("cluster %d (%s): row %+v, detail %+v, first path of its first member %+v", c.ID, c.Kind, c.OriginalPath, d.OriginalPath, want)
+		}
+		switch c.Kind {
+		case "exact": // the oldest copy, at the root of the source
+			if want.Folder != "" || want.Filename != "doc.txt" {
+				t.Errorf("exact original path %+v", want)
+			}
+		case "near": // the larger picture
+			if want.Folder != "Photos" || want.Filename != "IMG_1.jpg" {
+				t.Errorf("near original path %+v", want)
+			}
+		}
+	}
+	// The clusters of a blob carry it too.
+	var bd duplicates.BlobDuplicates
+	get(t, ts, "u1", "/api/v1/blobs/"+strings64('1')+"/duplicates", &bd)
+	if len(bd.Clusters) != 1 || bd.Clusters[0].OriginalPath == nil || bd.Clusters[0].OriginalPath.Filename != "IMG_1.jpg" {
+		t.Errorf("clusters of a blob: %+v", bd.Clusters)
+	}
+	// With the list filtered to a source the path is still one of that source.
+	get(t, ts, "u1", "/api/v1/duplicates/clusters?kind=exact&source=home", &list)
+	if len(list.Clusters) != 1 || list.Clusters[0].OriginalPath == nil {
+		t.Errorf("filtered list: %+v", list.Clusters)
+	}
+}
+
+// A caller who cannot see the file the cluster was built around is shown another path: never the hidden one.
+func TestOriginalPathNeverNamesAHiddenFile(t *testing.T) {
+	ts, _, _ := setup(t)
+	var list struct {
+		Clusters []duplicates.ClusterRow `json:"clusters"`
+	}
+	if code := get(t, ts, "narrow", "/api/v1/duplicates/clusters?kind=exact", &list); code != 200 || len(list.Clusters) != 1 {
+		t.Fatalf("status %d: %+v", code, list.Clusters)
+	}
+	c := list.Clusters[0]
+	if c.MemberCount != 2 || c.OriginalPath == nil {
+		t.Fatalf("row: %+v", c)
+	}
+	// The copy at the root (the real original) is outside the scope.
+	if c.OriginalPath.Folder != "a" && c.OriginalPath.Folder != "b" {
+		t.Errorf("original path %+v is outside what the scope shows", *c.OriginalPath)
+	}
+	var d duplicates.ClusterDetail
+	get(t, ts, "narrow", "/api/v1/duplicates/clusters/"+itoa(c.ID), &d)
+	first := d.Members[0].Paths[0]
+	if d.OriginalPath == nil || c.OriginalPath.Folder != first.Folder || c.OriginalPath.Filename != first.Filename {
+		t.Errorf("row %+v is not the first path of the first member %+v", *c.OriginalPath, first)
+	}
+}
+
+// The two pictures of the near cluster also live in the two folders the narrowed scope shows; the larger one, the
+// original, has an older copy under Photos that the scope hides. A near member is a blob, not a path, so the
+// path shown is chosen among the visible ones.
+func TestOriginalPathOfANearClusterIsAVisibleCopy(t *testing.T) {
+	ts, w, _ := setup(t)
+	w.IndexMime("a/IMG_1 copy.jpg", strings64('1'), "image/jpeg", 400_000, 500) // newer than Photos/IMG_1.jpg (mtime 100)
+	w.IndexMime("b/IMG_1 small copy.jpg", strings64('2'), "image/jpeg", 40_000, 600)
+	var list struct {
+		Clusters []duplicates.ClusterRow `json:"clusters"`
+	}
+	get(t, ts, "u1", "/api/v1/duplicates/clusters?kind=near", &list)
+	if len(list.Clusters) != 1 || list.Clusters[0].OriginalPath == nil || list.Clusters[0].OriginalPath.Folder != "Photos" {
+		t.Fatalf("whole scope: %+v", list.Clusters)
+	}
+	get(t, ts, "narrow", "/api/v1/duplicates/clusters?kind=near", &list)
+	if len(list.Clusters) != 1 {
+		t.Fatalf("narrowed scope: %+v", list.Clusters)
+	}
+	if got := list.Clusters[0].OriginalPath; got == nil || got.Folder != "a" || got.Filename != "IMG_1 copy.jpg" {
+		t.Errorf("original path %+v: want the copy in a/, not the hidden one under Photos", got)
+	}
+}
