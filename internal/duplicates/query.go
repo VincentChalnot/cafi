@@ -61,7 +61,8 @@ func scopedClusters(sc authz.Scope, a *args, source, kind string, clusterID int6
          CASE WHEN v.kind = 'exact' THEN (count(*) - 1) * max(v.size)
               ELSE coalesce(sum(v.size) FILTER (WHERE v.rn > 1), 0) END::bigint AS reclaimable,
          CASE WHEN count(*) = max(v.stored_count) THEN max(v.stored_distance) END AS max_distance,
-         (array_agg(v.blob_id ORDER BY v.rn))[1] AS original_blob
+         (array_agg(v.blob_id ORDER BY v.rn))[1] AS original_blob,
+         (array_agg(v.file_path_id ORDER BY v.rn))[1] AS original_path_id
     FROM vis v GROUP BY v.cluster_id, v.kind
   -- Fewer than two visible members is not a group of duplicates from where the caller
   -- stands: showing it would tell them that a copy exists where they cannot look.
@@ -77,7 +78,7 @@ func storedClusters(sc authz.Scope, a *args, kind string) string {
 		where += " AND c.kind = " + a.add(kind)
 	}
 	return `WITH agg AS (
-  SELECT c.id AS cluster_id, c.kind, c.member_count, c.reclaimable_bytes AS reclaimable, c.max_distance, c.original_blob_id AS original_blob
+  SELECT c.id AS cluster_id, c.kind, c.member_count, c.reclaimable_bytes AS reclaimable, c.max_distance, c.original_blob_id AS original_blob, c.original_file_path_id AS original_path_id
     FROM duplicate_clusters c WHERE ` + where + ` AND c.member_count >= 2
 )`
 }
@@ -200,6 +201,30 @@ type ClusterRow struct {
 	Original         *Blobby `json:"original"`
 	// Decision is the caller's latest decision on the cluster; null when there is none.
 	Decision *Decision `json:"decision"`
+	// OriginalPath is where the likely original is shown from: the first live path of that member
+	// the caller's scope shows (oldest mtime), the one a detail lists first. Nil when the original is nil.
+	OriginalPath *OriginalPath `json:"original_path"`
+}
+
+// OriginalPath names a file for display: its source code, folder and file name.
+type OriginalPath struct {
+	Source   string `json:"source"`
+	Folder   string `json:"folder"`
+	Filename string `json:"filename"`
+}
+
+// originalPathJoin is the SQL join that gives each row of the clusters named `a` the display path of its original, as
+// `op.src`, `op.folder`, `op.filename`. Put it where only the rows of a page are left (a lateral lookup on file_paths'
+// blob index), under the same authz condition as every other path of a cluster, and under the list's source filter.
+func originalPathJoin(sc authz.Scope, a *args, source string) string {
+	cond := sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder")
+	if source != "" {
+		cond += " AND fp.source_id IN (SELECT id FROM sources WHERE code = " + a.add(source) + ")"
+	}
+	return `LEFT JOIN LATERAL (
+  SELECT s.code AS src, fp.folder, fp.filename FROM file_paths fp JOIN sources s ON s.id = fp.source_id
+   WHERE fp.blob_id = a.original_blob AND fp.deleted_at IS NULL AND (a.original_path_id IS NULL OR fp.id = a.original_path_id) AND ` + cond + `
+   ORDER BY fp.mtime, fp.id LIMIT 1) op ON true`
 }
 
 // Decision is what the caller last decided about a cluster (the tidy package records it).
@@ -219,7 +244,7 @@ type Blobby struct {
 
 // clusterColumns are the columns scanClusterRow reads: a cluster of agg (alias a), its original (ob) and its decision (dc).
 const clusterColumns = `a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type,
-  dc.id, dc.action, dc.plan_id, dc.decided_at`
+  dc.id, dc.action, dc.plan_id, dc.decided_at, op.src, op.folder, op.filename`
 
 func scanClusterRow(row pgx.Row, extra ...any) (ClusterRow, error) {
 	var r ClusterRow
@@ -230,7 +255,8 @@ func scanClusterRow(row pgx.Row, extra ...any) (ClusterRow, error) {
 	var action *string
 	var plan *int64
 	var at *time.Time
-	if err := row.Scan(append([]any{&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime, &did, &action, &plan, &at}, extra...)...); err != nil {
+	var src, folder, filename *string
+	if err := row.Scan(append([]any{&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime, &did, &action, &plan, &at, &src, &folder, &filename}, extra...)...); err != nil {
 		return r, err
 	}
 	if b3 != nil {
@@ -238,6 +264,9 @@ func scanClusterRow(row pgx.Row, extra ...any) (ClusterRow, error) {
 	}
 	if did != nil {
 		r.Decision = &Decision{ReviewID: *did, Action: *action, PlanID: plan, DecidedAt: *at}
+	}
+	if src != nil {
+		r.OriginalPath = &OriginalPath{Source: *src, Folder: *folder, Filename: *filename}
 	}
 	return r, nil
 }
@@ -283,6 +312,7 @@ SELECT `+clusterColumns+`, a.total
   FROM (SELECT p.*, count(*) OVER () AS total FROM (`+page+`) p ORDER BY `+strings.ReplaceAll(order, "a.", "p.")+` LIMIT `+a.add(f.Limit)+` OFFSET `+a.add(f.Offset)+`) a
   LEFT JOIN blobs ob ON ob.id = a.original_blob
   `+decisionJoin(f.Scope, &a, "a")+`
+  `+originalPathJoin(f.Scope, &a, f.Source)+`
  ORDER BY `+order, a.vals...)
 	if err != nil {
 		return nil, 0, err
@@ -345,7 +375,8 @@ func (s *Store) Cluster(ctx context.Context, sc authz.Scope, id int64) (*Cluster
 	rows, err := s.Pool.Query(ctx, cte+`
 SELECT `+clusterColumns+`
   FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob
-  `+decisionJoin(sc, &a, "a"), a.vals...)
+  `+decisionJoin(sc, &a, "a")+`
+  `+originalPathJoin(sc, &a, ""), a.vals...)
 	if err != nil {
 		return nil, err
 	}
@@ -472,6 +503,7 @@ SELECT b.id FROM blobs b WHERE b.blake3 = `+ba.add(blake3)+` AND b.owner_id = `+
 SELECT `+clusterColumns+`
   FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob
   `+decisionJoin(sc, &ca, "a")+`
+  `+originalPathJoin(sc, &ca, "")+`
  WHERE EXISTS (SELECT 1 FROM vis v WHERE v.cluster_id = a.cluster_id AND v.blob_id = `+ca.add(blobID)+`)
  ORDER BY a.kind, a.cluster_id`, ca.vals...)
 	if err != nil {
