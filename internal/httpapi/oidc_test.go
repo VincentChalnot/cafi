@@ -194,6 +194,13 @@ func (b *browser) followFromProvider(authURL string) *http.Response {
 	return b.callback(res.Header.Get("Location"))
 }
 
+// getURL is a GET of an absolute URL (the callback address the provider gave).
+func (b *browser) getURL(u string) (*http.Response, []byte) {
+	b.t.Helper()
+	req, _ := http.NewRequest("GET", u, nil)
+	return b.do(req)
+}
+
 func (b *browser) callback(loc string) *http.Response {
 	b.t.Helper()
 	req, _ := http.NewRequest("GET", loc, nil)
@@ -884,6 +891,28 @@ func TestTheProviderDiesAfterTheServerStarted(t *testing.T) {
 	}
 	if res, _ := e.browser().get("/auth/login"); res.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("login with the provider gone: %d", res.StatusCode)
+	}
+}
+
+// The provider dies between the redirect and the callback: the token exchange has nobody to talk to. That is the
+// same 503 as the other outages, not an internal error, and no session is created.
+func TestTheProviderDiesBetweenTheRedirectAndTheCallback(t *testing.T) {
+	e := newOIDCEnv(t, oidcOpts{})
+	b := e.browser()
+	res, _ := b.get("/auth/login")
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("login start: %d", res.StatusCode)
+	}
+	callback := b.followFromProviderNoCallback(res.Header.Get("Location"))
+	e.idp.Server.Close()
+	cb, body := b.getURL(callback)
+	var m struct{ Error struct{ Code string } }
+	_ = json.Unmarshal(body, &m)
+	if cb.StatusCode != http.StatusServiceUnavailable || m.Error.Code != CodeAuthUnavailable {
+		t.Errorf("callback with the provider gone: %d %s", cb.StatusCode, body)
+	}
+	if code, _ := b.session(); code == http.StatusOK {
+		t.Error("a session was created")
 	}
 }
 
