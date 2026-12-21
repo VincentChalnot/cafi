@@ -77,7 +77,8 @@ Browser login (all outside the bearer scheme, never cached): `GET /auth/login[?r
 starts the authorization-code flow with PKCE, `GET /auth/callback` finishes it and sets the
 session, `POST /auth/logout` ends it and returns the provider's logout URL,
 `GET /auth/logout/callback` is where the provider sends the browser back, and the public
-`GET /api/v1/auth/config` tells a client which methods the server offers.
+`GET /api/v1/auth/config` tells a client which methods the server offers and, for OIDC, whether
+the provider answers now (`status`: `ok` or `unavailable`, at most five seconds behind: D304).
 
 Requests are rate limited per token (20 requests/s, burst 50): `429` with
 `Retry-After`.
@@ -122,7 +123,7 @@ Requests are rate limited per token (20 requests/s, burst 50): `429` with
 | 429 | `rate_limited` | `Retry-After` in seconds |
 | 500 | `internal` | Unexpected server failure; the answer carries only `request_id`: the cause is in the server log (redacted) |
 | 503 | `not_ready` | `/readyz`: the database does not answer |
-| 503 | `auth_unavailable` | The identity provider cannot be reached (login only: web tokens and live sessions keep working) |
+| 503 | `auth_unavailable` | The identity provider cannot be reached, at boot or since (login only: web tokens and live sessions keep working); `GET /auth/login` answers it with `Retry-After`, never a redirect (D304) |
 | 503 | `embedder_unavailable` | `mode: semantic` and the embedding service does not answer (`hybrid` degrades instead) |
 
 ## Endpoints
