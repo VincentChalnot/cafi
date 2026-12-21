@@ -33,15 +33,17 @@ summary):
 | `protected` | it is under `protected` in the layout, or Immich manages it (the `skip_paths` of the processors file, and every folder Immich imported from) |
 | `covered_by_an_ancestor` | its parent already moves: only the topmost folder is an operation |
 | `inside_project` | it lives in a detected project: projects move as a block |
+| `project_verdict_without_project_root` | its verdict says *project* but detection finds no project root there (it is not in a project, nor a subproject of one: for instance the markers are gone since the verdict, or a person called it a project): a project moves as a block from its detected root, so there is nothing to move until the root is detected again or the verdict is corrected |
 | `no_decision`, `unknown`, `mixed` | there is no placeable verdict |
 | `needs_review` | a person flagged it |
 | `low_confidence` | a model verdict is under `min_confidence` (a human verdict never is) |
+| `kind_not_in_scope` | the plan was created with a `scope.kinds` that does not include the kind of its verdict (`project`, `thematic_block`) |
 | `theme_not_validated` | its theme is not in a validated taxonomy category yet: consolidating the themes unlocks the proposal |
 | `no_rule`, `empty_target` | no rule of the layout places it, or a variable of the target is empty |
 | `already_placed` | it is the target or below it: a tidy tree gives an empty plan |
 
 A human decision is never overridden. A project move needs the folder to be a detected project
-root.
+root (`project_verdict_without_project_root` counts the folders with a project verdict that are not).
 
 ### The layout
 
