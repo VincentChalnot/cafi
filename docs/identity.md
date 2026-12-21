@@ -53,6 +53,10 @@ who may sign in at all. A new user owns nothing and sees nothing until they add 
   ends their session within that delay. A provider that cannot be reached does not end sessions.
 - Login is the authorization-code flow with PKCE (S256), `state` and `nonce`, bound to the
   browser by a short-lived cookie, single use. `return` accepts only paths of this site.
+- The cookies are named `cafi_session` and `cafi_flow` (`__Host-` in front on https), followed by
+  `_<port>` when `public_url` names a port: a browser keeps cookies per host name, whatever the
+  port, so two instances on one host (`127.0.0.1:18080` and `127.0.0.1:18082`) must not share names.
+  Changing the port of `public_url` signs everyone out once.
 - State-changing requests of a session need the CSRF token and a same-origin `Origin`.
 - Signing out ends the session here and at the provider (RP-initiated logout).
 - Access tokens presented as `Authorization: Bearer` are validated as a resource server:

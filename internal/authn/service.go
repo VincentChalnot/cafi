@@ -147,20 +147,22 @@ func (s *Service) Status(ctx context.Context) string {
 // ---- cookies ----
 
 // SessionCookieName is the cookie of the session: __Host- (so Secure, Path=/,
-// no Domain) when the public URL is https.
+// no Domain) when the public URL is https, and ending in _<port> when the public
+// URL names one (cookies ignore ports: another instance on the same host must not
+// read or replace this one's, D306).
 func (s *Service) SessionCookieName() string {
 	if s.St.Secure {
-		return "__Host-cafi_session"
+		return "__Host-cafi_session" + s.St.CookieSuffix
 	}
-	return "cafi_session"
+	return "cafi_session" + s.St.CookieSuffix
 }
 
-// FlowCookieName is the cookie binding a login to its browser.
+// FlowCookieName is the cookie binding a login to its browser (named like the session cookie).
 func (s *Service) FlowCookieName() string {
 	if s.St.Secure {
-		return "__Host-cafi_flow"
+		return "__Host-cafi_flow" + s.St.CookieSuffix
 	}
-	return "cafi_flow"
+	return "cafi_flow" + s.St.CookieSuffix
 }
 
 func (s *Service) cookie(name, value string, maxAge int) *http.Cookie {

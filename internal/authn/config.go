@@ -67,8 +67,11 @@ type SessionConf struct {
 type Settings struct {
 	PublicURL string
 	Secure    bool // the public URL is https: cookies are __Host- and Secure
-	OIDC      OIDC
-	Enabled   bool
+	// CookieSuffix is "_<port>" when the public URL names a port, else empty: cookies are kept per host name, not per
+	// port, so two Cafi instances on one host (127.0.0.1:18080 and :18082) would otherwise share and overwrite them.
+	CookieSuffix string
+	OIDC         OIDC
+	Enabled      bool
 
 	ClockSkew                             time.Duration
 	AbsoluteTTL, IdleTTL, RevalidateAfter time.Duration
@@ -130,6 +133,9 @@ func ParseConfig(data []byte, name string, getenv func(string) string) (*Setting
 	}
 	s.PublicURL = strings.TrimRight(a.PublicURL, "/")
 	s.Secure = pu.Scheme == "https"
+	if port := pu.Port(); port != "" {
+		s.CookieSuffix = "_" + port
+	}
 	if o.ClientSecretEnv != "" {
 		s.ClientSecret = getenv(o.ClientSecretEnv)
 		if s.ClientSecret == "" {
