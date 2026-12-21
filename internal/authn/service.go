@@ -329,7 +329,13 @@ func (s *Service) CompleteLogin(ctx context.Context, q url.Values, flowCookie, i
 		return nil, err
 	}
 	state := q.Get("state")
-	if state == "" || flowCookie == "" || subtle.ConstantTimeCompare([]byte(state), []byte(flowCookie)) != 1 {
+	if state != "" && flowCookie == "" {
+		// The usual cause is a page opened on another address than the public URL (localhost for 127.0.0.1, an
+		// internal name behind a proxy): the browser kept the flow cookie for the address it started from and sends
+		// nothing to the one the provider sends it back to. Say so, as a person can act on it (D305).
+		return nil, &LoginDenied{Reason: "this browser has no sign-in in progress for this address: open Cafi at " + s.St.PublicURL + " (the address registered with the identity provider) and sign in from there; cookies are kept per address, so a sign-in started on another one cannot finish here"}
+	}
+	if state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(flowCookie)) != 1 {
 		return nil, &LoginDenied{Reason: "state does not match this browser"}
 	}
 	flow, err := s.DB.ConsumeAuthFlow(ctx, sha(state), s.now())

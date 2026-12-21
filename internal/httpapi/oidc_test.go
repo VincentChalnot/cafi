@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -1114,5 +1116,61 @@ func TestAuthEventsAreAudited(t *testing.T) {
 	var via, ip string
 	if err := e.d.Pool.QueryRow(ctx, `SELECT via, coalesce(host(ip), '') FROM audit_log WHERE action = 'login' ORDER BY id LIMIT 1`).Scan(&via, &ip); err != nil || !strings.HasPrefix(via, "session:") || ip == "" {
 		t.Errorf("login row: via %q ip %q (%v)", via, ip, err)
+	}
+}
+
+// TestSignInStartedOnAnotherAddressSaysSo is what a person gets who opens Cafi at localhost when its public URL (the
+// redirect URI registered with the provider) is 127.0.0.1: the flow cookie is kept for localhost, the provider sends the
+// browser back to 127.0.0.1, and the callback sees no cookie. It must say what to do, not "state does not match".
+// The client is a real cookie jar that follows redirects on its own, so cookies are kept per host name, as a browser does.
+func TestSignInStartedOnAnotherAddressSaysSo(t *testing.T) {
+	e := newOIDCEnv(t, oidcOpts{})
+	pu, _ := url.Parse(e.url)
+	dial := &net.Dialer{}
+	client := func() *http.Client {
+		jar, _ := cookiejar.New(nil)
+		return &http.Client{Jar: jar, Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, _ := net.SplitHostPort(addr)
+			if host == "localhost" {
+				host = "127.0.0.1" // the same listener, under another name
+			}
+			return dial.DialContext(ctx, network, net.JoinHostPort(host, port))
+		}}}
+	}
+	signIn := func(c *http.Client, start string) (*http.Response, string) {
+		t.Helper()
+		res, err := c.Get(start + "/auth/login")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return res, string(body)
+	}
+
+	// The same address as the public URL: signed in.
+	good := client()
+	signIn(good, e.url)
+	if res, err := good.Get(e.url + "/api/v1/session"); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("sign-in on the public address: %v %v", res, err)
+	}
+
+	// Started on localhost: the callback is refused, with the address to use.
+	other := client()
+	res, body := signIn(other, "http://localhost:"+pu.Port())
+	if res.StatusCode != http.StatusForbidden || res.Request.URL.Host != pu.Host {
+		t.Fatalf("the callback should land on the public address and be refused: %d %s", res.StatusCode, res.Request.URL)
+	}
+	var out struct {
+		Error struct{ Code, Message string }
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || out.Error.Code != "login_denied" {
+		t.Fatalf("answer: %s", body)
+	}
+	if !strings.Contains(out.Error.Message, e.url) || strings.Contains(out.Error.Message, "state does not match") {
+		t.Errorf("the message must name the public URL to use: %q", out.Error.Message)
+	}
+	if res, err := other.Get(e.url + "/api/v1/session"); err != nil || res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("nothing is signed in after a refused callback: %v %v", res, err)
 	}
 }
