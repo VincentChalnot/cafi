@@ -57,7 +57,8 @@ func scopedClusters(sc authz.Scope, a *args, source, kind string, clusterID int6
          CASE WHEN v.kind = 'exact' THEN (count(*) - 1) * max(v.size)
               ELSE coalesce(sum(v.size) FILTER (WHERE v.rn > 1), 0) END::bigint AS reclaimable,
          CASE WHEN count(*) = max(v.stored_count) THEN max(v.stored_distance) END AS max_distance,
-         (array_agg(v.blob_id ORDER BY v.rn))[1] AS original_blob
+         (array_agg(v.blob_id ORDER BY v.rn))[1] AS original_blob,
+         (array_agg(v.file_path_id ORDER BY v.rn))[1] AS original_path_id
     FROM vis v GROUP BY v.cluster_id, v.kind
   -- Fewer than two visible members is not a group of duplicates from where the caller
   -- stands: showing it would tell them that a copy exists where they cannot look.
@@ -128,6 +129,47 @@ type ClusterRow struct {
 	ReclaimableBytes int64   `json:"reclaimable_bytes"`
 	MaxDistance      *int    `json:"max_distance"`
 	Original         *Blobby `json:"original"`
+	// OriginalPath is where the likely original is shown from: the first live path of that member
+	// the caller's scope shows (oldest mtime), the one a detail lists first. Nil when the original is nil.
+	OriginalPath *OriginalPath `json:"original_path"`
+}
+
+// OriginalPath names a file for display: its source code, folder and file name.
+type OriginalPath struct {
+	Source   string `json:"source"`
+	Folder   string `json:"folder"`
+	Filename string `json:"filename"`
+}
+
+// originalPathJoin is the SQL join that gives each row of `agg` the display path of its original, as `op.src`,
+// `op.folder`, `op.filename`. It is read only for the rows of a page (a lateral lookup on file_paths' blob index),
+// under the same authz condition as every other path of a cluster, and under the list's source filter.
+func originalPathJoin(sc authz.Scope, a *args, source string) string {
+	cond := sc.Cond(authz.Browse, a.add, "fp.source_id", "fp.folder")
+	if source != "" {
+		cond += " AND fp.source_id IN (SELECT id FROM sources WHERE code = " + a.add(source) + ")"
+	}
+	return `LEFT JOIN LATERAL (
+  SELECT s.code AS src, fp.folder, fp.filename FROM file_paths fp JOIN sources s ON s.id = fp.source_id
+   WHERE fp.blob_id = a.original_blob AND fp.deleted_at IS NULL AND (a.original_path_id IS NULL OR fp.id = a.original_path_id) AND ` + cond + `
+   ORDER BY fp.mtime, fp.id LIMIT 1) op ON true`
+}
+
+// scanRow reads the columns of a list row: the cluster's figures, its original blob and the original's path.
+func scanRow(rows pgx.Rows, r *ClusterRow) error {
+	var b3 *string
+	var size *int64
+	var mime, src, folder, filename *string
+	if err := rows.Scan(&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime, &src, &folder, &filename); err != nil {
+		return err
+	}
+	if b3 != nil {
+		r.Original = &Blobby{Blake3: *b3, Size: *size, MimeType: mime}
+	}
+	if src != nil {
+		r.OriginalPath = &OriginalPath{Source: *src, Folder: *folder, Filename: *filename}
+	}
+	return nil
 }
 
 // Blobby identifies a blob in a response.
@@ -149,10 +191,13 @@ func (s *Store) Clusters(ctx context.Context, f ClusterFilter) ([]ClusterRow, in
 	if err := s.Pool.QueryRow(ctx, cte+` SELECT count(*) FROM agg`, a.vals...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.Pool.Query(ctx, cte+`
-SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type
-  FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob
- ORDER BY `+order+` LIMIT `+a.add(f.Limit)+` OFFSET `+a.add(f.Offset), a.vals...)
+	// The page is cut first and only its rows look up their original's path (not every cluster of the build).
+	rows, err := s.Pool.Query(ctx, cte+`, page AS (
+  SELECT a.* FROM agg a ORDER BY `+order+` LIMIT `+a.add(f.Limit)+` OFFSET `+a.add(f.Offset)+`
+)
+SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type, op.src, op.folder, op.filename
+  FROM page a LEFT JOIN blobs ob ON ob.id = a.original_blob `+originalPathJoin(f.Scope, &a, f.Source)+`
+ ORDER BY `+order, a.vals...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -160,14 +205,8 @@ SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int,
 	out := []ClusterRow{}
 	for rows.Next() {
 		var r ClusterRow
-		var b3 *string
-		var size *int64
-		var mime *string
-		if err := rows.Scan(&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime); err != nil {
+		if err := scanRow(rows, &r); err != nil {
 			return nil, 0, err
-		}
-		if b3 != nil {
-			r.Original = &Blobby{Blake3: *b3, Size: *size, MimeType: mime}
 		}
 		out = append(out, r)
 	}
@@ -295,6 +334,11 @@ SELECT v.mid, v.blob_id, v.file_path_id, v.is_original, v.score, m.details, b.bl
 			return nil, err
 		}
 	}
+	// The first member is the likely original and its first path is the one shown: the list's `original_path`.
+	if len(d.Members) > 0 && len(d.Members[0].Paths) > 0 {
+		p := d.Members[0].Paths[0]
+		d.OriginalPath = &OriginalPath{Source: p.Source, Folder: p.Folder, Filename: p.Filename}
+	}
 	return &d, nil
 }
 
@@ -337,8 +381,8 @@ SELECT b.id FROM blobs b WHERE b.blake3 = `+ba.add(blake3)+` AND b.owner_id = `+
 
 	var ca args
 	rows, err := s.Pool.Query(ctx, scopedClusters(sc, &ca, "", "", 0)+`
-SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type
-  FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob
+SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int, ob.blake3, ob.size, ob.mime_type, op.src, op.folder, op.filename
+  FROM agg a LEFT JOIN blobs ob ON ob.id = a.original_blob `+originalPathJoin(sc, &ca, "")+`
  WHERE EXISTS (SELECT 1 FROM vis v WHERE v.cluster_id = a.cluster_id AND v.blob_id = `+ca.add(blobID)+`)
  ORDER BY a.kind, a.cluster_id`, ca.vals...)
 	if err != nil {
@@ -346,15 +390,9 @@ SELECT a.cluster_id, a.kind, a.member_count, a.reclaimable, a.max_distance::int,
 	}
 	for rows.Next() {
 		var r ClusterRow
-		var b3 *string
-		var size *int64
-		var mime *string
-		if err := rows.Scan(&r.ID, &r.Kind, &r.MemberCount, &r.ReclaimableBytes, &r.MaxDistance, &b3, &size, &mime); err != nil {
+		if err := scanRow(rows, &r); err != nil {
 			rows.Close()
 			return nil, err
-		}
-		if b3 != nil {
-			r.Original = &Blobby{Blake3: *b3, Size: *size, MimeType: mime}
 		}
 		out.Clusters = append(out.Clusters, r)
 	}
