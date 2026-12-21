@@ -229,7 +229,7 @@ func (b *browser) csrf() string {
 
 func (b *browser) sessionCookie() string {
 	for k, v := range b.cookies {
-		if strings.HasSuffix(k, "cafi_session") {
+		if strings.Contains(k, "cafi_session") {
 			return v
 		}
 	}
@@ -266,7 +266,7 @@ func TestBrowserLoginFlow(t *testing.T) {
 	// The session cookie: HttpOnly, opaque, and not what the database stores.
 	var sc *http.Cookie
 	for _, c := range res.Cookies() {
-		if strings.HasSuffix(c.Name, "cafi_session") {
+		if strings.Contains(c.Name, "cafi_session") {
 			sc = c
 		}
 	}

@@ -62,6 +62,10 @@ who may sign in at all. A new user owns nothing and sees nothing until they add 
   Open Cafi at its `public_url` and sign in from there: the provider sends the browser back to that
   address (the registered redirect URI) and cookies are kept per host name, so a sign-in started
   on `localhost` cannot finish on `127.0.0.1`. The callback then answers `403 login_denied` naming the address to use.
+- The cookies are named `cafi_session` and `cafi_flow` (`__Host-` in front on https), followed by
+  `_<port>` when `public_url` names a port: a browser keeps cookies per host name, whatever the
+  port, so two instances on one host (`127.0.0.1:18080` and `127.0.0.1:18082`) must not share names.
+  Changing the port of `public_url` signs everyone out once.
 - State-changing requests of a session need the CSRF token and a same-origin `Origin`.
 - Signing out ends the session here and at the provider (RP-initiated logout).
 - Access tokens presented as `Authorization: Bearer` are validated as a resource server:

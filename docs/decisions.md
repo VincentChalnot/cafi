@@ -2866,3 +2866,11 @@ record the design of the three specs; nothing is implemented by them.
 - **Why `/auth/login` does not refuse or redirect a request whose `Host` differs from `public_url`.** Behind a proxy that rewrites `Host` that would refuse or loop every login. A login that cannot finish is told at its end instead.
 - **Test.** `TestSignInStartedOnAnotherAddressSaysSo`: a cookie jar that follows redirects (cookies per host name, as a browser) signs in at the public address, then starts at `localhost` and must get the 403 naming the public URL; it fails without the change ("state does not match this browser").
 
+### D306. The session and flow cookies carry the port of the public URL in their name
+
+- **Context.** A browser keeps cookies per host name and sends them to every port of it. The two demos run at `127.0.0.1:18080` and `127.0.0.1:18082`, both with `cafi_session` and `cafi_flow` at `Path=/`: measured in Chromium, a `cafi_session` set by an instance on `:18090` is sent as is to another listener on `:18091` of the same host. Signing in to one instance replaces the session cookie of the other, and a login started on one then finished on the other (flow cookie replaced) fails with "state does not match this browser".
+- **Decision.** `Settings.CookieSuffix` is `_<port>` when `public_url` has an explicit port, else empty; both cookie names end with it (`cafi_session_18082`, `__Host-cafi_flow_8443`). A public URL without a port (the production case, `https://cafi.example.net`) keeps today's names.
+- **Cost.** A deployment whose `public_url` has a port is signed out once at the upgrade (the old cookie is no longer read; it expires on its own). Nothing else reads these cookies: the UI never sees them (`HttpOnly`).
+- **Alternatives rejected.** A `Domain` attribute (it widens the scope, and `__Host-` forbids it). A per-instance random name (every restart would sign everyone out). Documenting "one instance per host" (the demos are exactly two).
+- **Test.** `TestTwoInstancesOnOneHostKeepTheirOwnCookies` puts the cookies of two instances in one cookie jar, as the browser does, and checks that each reads its own; it fails without the suffix (A reads `session-of-b`).
+
