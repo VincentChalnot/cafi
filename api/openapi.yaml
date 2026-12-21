@@ -59,6 +59,9 @@ paths:
       description: |
         Redirects to the identity provider and sets the flow cookie that binds the
         login to this browser. `return` is a same-origin path to come back to.
+        When the provider does not answer (it was down at boot, or died since: the discovery document is
+        fetched again, at most once every five seconds) it answers `503` `auth_unavailable` with a
+        `Retry-After`, never a redirect to an endpoint that does not answer.
       security: []
       parameters:
         - { name: return, in: query, schema: { type: string }, description: Path to return to after the login (same origin only) }
@@ -1205,7 +1208,7 @@ components:
           required: [login_url, status]
           properties:
             login_url: { type: string }
-            status: { type: string, enum: [ok, unavailable], description: "`unavailable` while the identity provider cannot be discovered; web tokens keep working" }
+            status: { type: string, enum: [ok, unavailable], description: "`unavailable` while the identity provider cannot be discovered, and when it no longer answers (checked again at most every five seconds, so the value can be that far behind); web tokens and live sessions keep working. A client should not offer the sign-in button, or should say why, while it is `unavailable`" }
     Source:
       type: object
       required: [id, code, strategy, path, file_count, total_size, last_seen_at, online, folders_built_at, folders_stale, owner, roots]

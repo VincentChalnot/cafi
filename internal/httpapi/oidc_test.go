@@ -194,6 +194,13 @@ func (b *browser) followFromProvider(authURL string) *http.Response {
 	return b.callback(res.Header.Get("Location"))
 }
 
+// getURL is a GET of an absolute URL (the callback address the provider gave).
+func (b *browser) getURL(u string) (*http.Response, []byte) {
+	b.t.Helper()
+	req, _ := http.NewRequest("GET", u, nil)
+	return b.do(req)
+}
+
 func (b *browser) callback(loc string) *http.Response {
 	b.t.Helper()
 	req, _ := http.NewRequest("GET", loc, nil)
@@ -813,6 +820,99 @@ func TestTheServerBootsWithTheProviderDown(t *testing.T) {
 	}
 	if res := e.browser().login(""); res.StatusCode != http.StatusFound {
 		t.Errorf("login after recovery: %d", res.StatusCode)
+	}
+}
+
+// The provider was up at boot and dies later: the login screen is told (`status`), the login endpoint answers a
+// clear 503 instead of redirecting to an authorization endpoint that does not answer, a live session and a web token
+// keep working, and login works again when the provider is back, with no restart.
+func TestTheProviderDiesAfterTheServerStarted(t *testing.T) {
+	e := newOIDCEnv(t, oidcOpts{})
+	status := func() any {
+		res, err := http.Get(e.url + "/api/v1/auth/config")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&m)
+		return m["oidc"].(map[string]any)["status"]
+	}
+	alice := e.browser()
+	if res := alice.login(""); res.StatusCode != http.StatusFound {
+		t.Fatalf("login while the provider is up: %d", res.StatusCode)
+	}
+	if st := status(); st != "ok" {
+		t.Fatalf("status while up = %v", st)
+	}
+
+	e.idp.SetDiscoveryUp(false)
+	// The answer of a probe is kept for a few seconds: the screen may be that long behind.
+	if st := status(); st != "ok" {
+		t.Errorf("status inside the probe window = %v (the last probe is kept)", st)
+	}
+	e.clock.Advance(authn.ProviderProbeEvery + time.Second)
+	if st := status(); st != "unavailable" {
+		t.Errorf("status after the provider died = %v", st)
+	}
+	res, body := e.browser().get("/auth/login")
+	var m struct {
+		Error struct{ Code, Message string }
+	}
+	_ = json.Unmarshal(body, &m)
+	if res.StatusCode != http.StatusServiceUnavailable || m.Error.Code != CodeAuthUnavailable || res.Header.Get("Location") != "" || res.Header.Get("Retry-After") == "" {
+		t.Errorf("login with the provider dead: %d %s location=%q retry-after=%q", res.StatusCode, body, res.Header.Get("Location"), res.Header.Get("Retry-After"))
+	}
+	if res.Header.Get("Set-Cookie") != "" {
+		t.Errorf("a failed login start left a flow cookie: %q", res.Header.Get("Set-Cookie"))
+	}
+	// The live session and the web token do not depend on the provider.
+	if code, _ := alice.session(); code != http.StatusOK {
+		t.Errorf("live session with the provider dead: %d", code)
+	}
+	if code := bearer(e, e.token, "GET", "/api/v1/sources"); code != http.StatusOK {
+		t.Errorf("web token with the provider dead: %d", code)
+	}
+
+	// It comes back: the endpoints discovered at boot are used again, with no restart.
+	e.idp.SetDiscoveryUp(true)
+	e.clock.Advance(authn.ProviderProbeEvery + time.Second)
+	if st := status(); st != "ok" {
+		t.Errorf("status after recovery = %v", st)
+	}
+	if res := e.browser().login(""); res.StatusCode != http.StatusFound {
+		t.Errorf("login after recovery: %d", res.StatusCode)
+	}
+	// Gone altogether (connection refused, not an error page): the same answers.
+	e.idp.Server.Close()
+	e.clock.Advance(authn.ProviderProbeEvery + time.Second)
+	if st := status(); st != "unavailable" {
+		t.Errorf("status with the provider gone = %v", st)
+	}
+	if res, _ := e.browser().get("/auth/login"); res.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("login with the provider gone: %d", res.StatusCode)
+	}
+}
+
+// The provider dies between the redirect and the callback: the token exchange has nobody to talk to. That is the
+// same 503 as the other outages, not an internal error, and no session is created.
+func TestTheProviderDiesBetweenTheRedirectAndTheCallback(t *testing.T) {
+	e := newOIDCEnv(t, oidcOpts{})
+	b := e.browser()
+	res, _ := b.get("/auth/login")
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("login start: %d", res.StatusCode)
+	}
+	callback := b.followFromProviderNoCallback(res.Header.Get("Location"))
+	e.idp.Server.Close()
+	cb, body := b.getURL(callback)
+	var m struct{ Error struct{ Code string } }
+	_ = json.Unmarshal(body, &m)
+	if cb.StatusCode != http.StatusServiceUnavailable || m.Error.Code != CodeAuthUnavailable {
+		t.Errorf("callback with the provider gone: %d %s", cb.StatusCode, body)
+	}
+	if code, _ := b.session(); code == http.StatusOK {
+		t.Error("a session was created")
 	}
 }
 

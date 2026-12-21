@@ -162,7 +162,17 @@ func mapTokenErr(err error) error {
 func (p *Provider) Exchange(ctx context.Context, code, verifier string) (*Tokens, error) {
 	t, err := p.oauth.Exchange(oidc.ClientContext(ctx, p.client), code, oauth2.VerifierOption(verifier))
 	if err != nil {
-		return nil, mapTokenErr(err)
+		err = mapTokenErr(err)
+		var re *oauth2.RetrieveError
+		switch {
+		case errors.Is(err, ErrInvalidGrant):
+		case errors.As(err, &re) && re.Response != nil && re.Response.StatusCode < 500:
+			// The provider answered and refused (a wrong client, a malformed request): a configuration fault, not an outage.
+		default:
+			// No answer (connection refused, timeout) or a 5xx: the provider died between the redirect and the callback.
+			err = fmt.Errorf("%w: %v", ErrProviderUnavailable, err)
+		}
+		return nil, err
 	}
 	return p.tokens(t), nil
 }
