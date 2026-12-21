@@ -3,6 +3,8 @@ package authn_test
 import (
 	"context"
 	"net/http"
+	"net/http/cookiejar"
+	neturl "net/url"
 	"strings"
 	"testing"
 	"time"
@@ -85,9 +87,54 @@ func TestCookiesAreHostPrefixedOnHTTPS(t *testing.T) {
 	if f := s.FlowCookie("v", 600); f.Name != "__Host-cafi_flow" || !f.Secure || !f.HttpOnly {
 		t.Errorf("flow cookie: %+v", f)
 	}
-	dev := authn.NewService(text("http://localhost:8080"), nil, nil)
+	dev := authn.NewService(text("http://localhost"), nil, nil)
 	if c := dev.SessionCookie("v", 1); c.Name != "cafi_session" || c.Secure || !c.HttpOnly {
 		t.Errorf("dev cookie: %+v", c)
+	}
+}
+
+// Cookies are kept per host name and ignore the port: two instances on 127.0.0.1 (the two demos) share a cookie jar.
+// Each must read only what it set, so that signing in to one does not sign the other out, and a login started on one
+// is not finished with the flow cookie of the other.
+func TestTwoInstancesOnOneHostKeepTheirOwnCookies(t *testing.T) {
+	svc := func(url string) *authn.Service {
+		st, err := authn.ParseConfig([]byte("[auth]\npublic_url = \""+url+"\"\n[auth.oidc]\nissuer = \"https://i.example\"\nclient_id = \"c\"\n"), "t",
+			env(map[string]string{"CAFI_SESSION_KEY": key32}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return authn.NewService(st, nil, nil)
+	}
+	a, b := svc("http://127.0.0.1:18080"), svc("http://127.0.0.1:18082")
+	jar, _ := cookiejar.New(nil)
+	ua, _ := neturl.Parse("http://127.0.0.1:18080/")
+	ub, _ := neturl.Parse("http://127.0.0.1:18082/")
+	jar.SetCookies(ua, []*http.Cookie{a.SessionCookie("session-of-a", 3600), a.FlowCookie("flow-of-a", 600)})
+	jar.SetCookies(ub, []*http.Cookie{b.SessionCookie("session-of-b", 3600), b.FlowCookie("flow-of-b", 600)})
+
+	// What the browser sends to either port is the same jar: each instance reads its own cookies out of it.
+	read := func(name string) string {
+		req, _ := http.NewRequest("GET", ua.String(), nil)
+		for _, c := range jar.Cookies(ua) {
+			req.AddCookie(c)
+		}
+		c, err := req.Cookie(name)
+		if err != nil {
+			return ""
+		}
+		return c.Value
+	}
+	if got := read(a.SessionCookieName()); got != "session-of-a" {
+		t.Errorf("instance A reads session %q after instance B signed in", got)
+	}
+	if got := read(a.FlowCookieName()); got != "flow-of-a" {
+		t.Errorf("instance A reads flow %q after instance B started a login", got)
+	}
+	if got := read(b.SessionCookieName()); got != "session-of-b" {
+		t.Errorf("instance B reads session %q", got)
+	}
+	if a.SessionCookieName() == b.SessionCookieName() || a.FlowCookieName() == b.FlowCookieName() {
+		t.Errorf("the instances share cookie names: %s %s", a.SessionCookieName(), b.SessionCookieName())
 	}
 }
 
