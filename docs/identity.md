@@ -53,6 +53,9 @@ who may sign in at all. A new user owns nothing and sees nothing until they add 
   ends their session within that delay. A provider that cannot be reached does not end sessions.
 - Login is the authorization-code flow with PKCE (S256), `state` and `nonce`, bound to the
   browser by a short-lived cookie, single use. `return` accepts only paths of this site.
+  Open Cafi at its `public_url` and sign in from there: the provider sends the browser back to that
+  address (the registered redirect URI) and cookies are kept per host name, so a sign-in started
+  on `localhost` cannot finish on `127.0.0.1`. The callback then answers `403 login_denied` naming the address to use.
 - State-changing requests of a session need the CSRF token and a same-origin `Origin`.
 - Signing out ends the session here and at the provider (RP-initiated logout).
 - Access tokens presented as `Authorization: Bearer` are validated as a resource server:
