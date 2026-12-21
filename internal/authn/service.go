@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -82,6 +83,11 @@ type Service struct {
 	Client *http.Client
 	Now    func() time.Time
 
+	// probeMu serialises the reachability probe: callers that come while one runs wait for its answer.
+	probeMu  sync.Mutex
+	probedAt time.Time
+	probeErr error
+
 	mu           sync.Mutex
 	prov         *Provider
 	lastDiscover time.Time
@@ -133,12 +139,68 @@ func (s *Service) Provider(ctx context.Context) (*Provider, error) {
 	return p, nil
 }
 
-// Status says whether login is available now ("" when it is).
+// ProviderProbeEvery is how long the answer of a reachability probe is kept; providerProbeTimeout bounds one probe.
+// Both are design parameters (the first matches the retry delay of the discovery), not measured values.
+const (
+	ProviderProbeEvery   = 5 * time.Second
+	providerProbeTimeout = 3 * time.Second
+)
+
+// Reachable says whether the provider still answers, for a provider already discovered: the discovery document is
+// fetched again (with a timeout), at most once per ProviderProbeEvery, and the answer shared. It returns an
+// error wrapping ErrProviderUnavailable when it does not. The discovered endpoints are kept either way: a provider
+// that comes back is used again with no restart. Until it is discovered, Provider reports it.
+func (s *Service) Reachable(ctx context.Context) error {
+	if !s.Enabled() {
+		return ErrDisabled
+	}
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	if !s.probedAt.IsZero() && s.now().Sub(s.probedAt) < ProviderProbeEvery {
+		return s.probeErr
+	}
+	err := s.fetchDiscovery(ctx)
+	if err != nil {
+		err = fmt.Errorf("%w: %v", ErrProviderUnavailable, err)
+		s.Log.Warn("OIDC provider does not answer")
+	}
+	s.probedAt, s.probeErr = s.now(), err
+	return err
+}
+
+func (s *Service) fetchDiscovery(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, providerProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(s.St.OIDC.Issuer, "/")+"/.well-known/openid-configuration", nil)
+	if err != nil {
+		return err
+	}
+	client := s.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("discovery document: HTTP %d", res.StatusCode)
+	}
+	return nil
+}
+
+// Status says whether login is available now: "ok", "unavailable" (not discovered yet, or the provider no longer
+// answers), or "disabled".
 func (s *Service) Status(ctx context.Context) string {
 	if !s.Enabled() {
 		return "disabled"
 	}
 	if _, err := s.Provider(ctx); err != nil {
+		return "unavailable"
+	}
+	if s.Reachable(ctx) != nil {
 		return "unavailable"
 	}
 	return "ok"
@@ -225,6 +287,10 @@ func (s *Service) CheckCSRF(sessionValue string, r *http.Request) error {
 func (s *Service) StartLogin(ctx context.Context, returnTo string) (authURL, flowCookie string, err error) {
 	p, err := s.Provider(ctx)
 	if err != nil {
+		return "", "", err
+	}
+	// A provider discovered at boot may have died since: do not send the browser to its dead authorization endpoint.
+	if err := s.Reachable(ctx); err != nil {
 		return "", "", err
 	}
 	state, err := randomToken(32)

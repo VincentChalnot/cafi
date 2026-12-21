@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/VincentChalnot/cafi/internal/authn"
 )
@@ -51,7 +52,9 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	u, flow, err := s.cfg.Auth.StartLogin(r.Context(), r.URL.Query().Get("return"))
 	if err != nil {
 		if errors.Is(err, authn.ErrProviderUnavailable) {
-			writeAPIError(w, errf(http.StatusServiceUnavailable, CodeAuthUnavailable, "the identity provider is unavailable"))
+			// Never a redirect to an authorization endpoint that does not answer; `GET /api/v1/auth/config` says the same (`status`).
+			w.Header().Set("Retry-After", strconv.Itoa(int(authn.ProviderProbeEvery.Seconds())))
+			writeAPIError(w, errf(http.StatusServiceUnavailable, CodeAuthUnavailable, "the identity provider is unavailable: try again in a moment"))
 			return
 		}
 		writeAPIError(w, internalErr(err))

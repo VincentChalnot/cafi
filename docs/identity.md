@@ -28,7 +28,13 @@ Nothing changes for a single-user deployment that sets no `CAFI_AUTH_FILE`.
    algorithms, the redirect URIs to allow). No secret is printed.
 4. Start the server. It starts even if the provider is down: login answers `503
    auth_unavailable` until it is back (retried every 5 s), live sessions and web tokens keep
-   working.
+   working. The same holds when the provider dies **after** the server started: the discovery
+   document is fetched again at most every 5 s, and while it does not answer
+   `GET /api/v1/auth/config` reports `oidc.status: "unavailable"` and `GET /auth/login` answers
+   `503 auth_unavailable` with `Retry-After`, instead of redirecting the browser to an
+   authorization endpoint that does not answer. When the provider is back, login works again
+   with no restart (the endpoints discovered at boot are kept). A screen that offers the sign-in
+   button should read `status` first (D304).
 
 ## Your existing user
 
